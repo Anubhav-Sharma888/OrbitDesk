@@ -51,11 +51,11 @@ it('routingRulesSaveWithConcurrentVersionChecks',()=>{
 it('repeatedReconcileCreatesOneEvent',()=>{
  const {calendar,reconcile}=fixture();expect(reconcile.reconcile(task(),automatic('D')).status).toBe('synced');
  expect(reconcile.reconcile(task(),automatic('D')).status).toBe('synced');expect(calendar.events.size).toBe(1);expect(calendar.writes.filter(w=>w.method==='POST')).toHaveLength(1);
- const event=[...calendar.events.values()][0];expect(event.id).toMatch(/^[a-v0-9]{5,1024}$/);expect(event.start).toEqual({date:'2026-11-01'});expect(event.end).toEqual({date:'2026-11-02'});
+ const event=[...calendar.events.values()][0];expect(event.id).toMatch(/^[a-v0-9]{5,1024}$/);expect(event.start).toEqual({dateTime:'2026-11-01T14:30:00.000Z',timeZone:'Asia/Kolkata'});expect(event.end).toEqual({dateTime:'2026-11-01T15:00:00.000Z',timeZone:'Asia/Kolkata'});expect(event.description).toContain('8 PM IST default · source time unspecified');
 });
 it('foreignCollisionIsNotAdopted',()=>{
  const {calendar,reconcile}=fixture();const id=managedEventId(task().id,d('D'),ids);
- calendar.events.set(calendar.key(d('D'),id),{id,etag:'"foreign"',summary:'Someone else',start:{date:'2026-11-01'},end:{date:'2026-11-02'}});
+ calendar.events.set(calendar.key(d('D'),id),{id,etag:'"foreign"',summary:'Someone else',start:{dateTime:'2026-11-01T14:30:00.000Z',timeZone:'Asia/Kolkata'},end:{dateTime:'2026-11-01T15:00:00.000Z',timeZone:'Asia/Kolkata'}});
  expect(reconcile.reconcile(task(),automatic('D')).status).toBe('blocked');expect(calendar.writes).toHaveLength(0);
 });
 it('externalMoveChangesPlanNotOfficialDue',()=>{

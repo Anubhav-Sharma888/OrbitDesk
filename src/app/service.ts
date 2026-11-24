@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {AppError,type Activity,type CalendarView,type ChatMessage,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type RecordStore,type ReplyDraft,type RpcResponse,type Settings,type SourceItem,type Task,type UiState} from '../shared/contracts.js';
+import {AppError,type Activity,type CalendarView,type ChatMessage,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type RecordStore,type ReplyDraft,type RpcResponse,type Settings,type SourceItem,type Task,type UiState,type Destination,type RouteDecision,type Category} from '../shared/contracts.js';
 import {TaskService} from '../tasks/task-service.js';
 import {ConversationService} from '../conversations/conversations.js';
 import {DraftService} from '../conversations/drafts.js';
@@ -95,13 +95,15 @@ const commandSchemas:Record<string,z.ZodType>={
  'route.save':z.object({rule,version:z.number().int().min(0).optional()}).strict(),
  'route.preview':z.object({rule}).strict(),
  'settings.save':z.object({settings}).strict(),
+ 'task.addToCalendar':z.object({id:recordId,destination:z.object({connectionId:z.string().min(1).max(150),calendarId:z.string().min(1).max(1024)}).strict()}).strict(),
+ 'category.train':z.object({phrase:z.string().min(2).max(100),category:z.enum(['assignment','book_return','exam','interview','meeting','other'])}).strict(),
  'export.create':z.object({}).strict(),
  'import.preview':z.object({bundle:z.unknown()}).strict(),
  'import.apply':z.object({previewId:recordId}).strict()
 };
 const labels:Record<string,string>={
  'rpc':'Request','state.get':'Workspace opened','sync.now':'Manual sync','scheduledSync':'Scheduled import',
- 'task.create':'Task created','task.update':'Task updated','task.complete':'Task completed','task.dismiss':'Task dismissed','task.restore':'Task restored',
+ 'task.create':'Task created','task.update':'Task updated','task.complete':'Task completed','task.dismiss':'Task dismissed','task.restore':'Task restored','task.addToCalendar':'Added to calendar','category.train':'Category rule saved',
  'conversation.create':'Conversation created','message.append':'Message saved',
  'draft.create':'Reply draft created','draft.save':'Reply draft saved','draft.send':'Reply send','draft.rephrase':'AI rephrase proposed',
  'account.connect':'Google authorization started','account.pause':'Account pause changed','account.disconnect':'Account disconnected',
@@ -203,9 +205,15 @@ export class AppService {
  private withSyncHealth(account:ConnectionView):ConnectionView {
   const health=this.deps.store.get<SyncHealthRecord>('sync_accounts',account.id)?.data;
   if(!health)return account;
+  const now=this.deps.clock.now();
+  let warning:string|undefined;
+  if(account.capabilities.includes('mail.read')&&health.lastSuccessAt){
+   const ageMs=now-Date.parse(health.lastSuccessAt);
+   if(ageMs>2*3600_000)warning='Recent messages may be missing (last sync was over 2 hours ago)';
+  }
   return {...account,
    ...(typeof health.lastSuccessAt==='string'?{lastSync:health.lastSuccessAt}:{}),
-   ...(typeof health.error==='string'&&health.error?{error:health.error}:{})
+   ...(warning?{error:health.error?health.error+' · '+warning:warning}:typeof health.error==='string'&&health.error?{error:health.error}:{})
   };
  }
 
@@ -222,6 +230,22 @@ export class AppService {
    case 'task.complete':return {value:this.tasks.complete(p.id as string,p.version as number),activity:activity('Task marked complete. Coursework is not submitted.')};
    case 'task.dismiss':return {value:this.tasks.dismiss(p.id as string,p.version as number),activity:activity('Task dismissed')};
    case 'task.restore':return {value:this.tasks.restore(p.id as string,p.version as number),activity:activity('Task restored')};
+   case 'task.addToCalendar':{
+    const task=this.tasks.get(p.id as string);
+    const dest=p.destination as Destination;
+    const override:RouteDecision={mode:'automatic',destinations:[dest]};
+    const updated=this.tasks.edit(task.id,task.version,{override});
+    const calendar=writableCalendarPort(this.deps.calendars);
+    if(!calendar)throw new AppError('CALENDAR_UNWRITABLE','No writable calendar port is configured in this environment');
+    const reconciler=new CalendarReconciler(this.deps.store,calendar,this.deps.clock,this.deps.ids);
+    const reconcile=reconciler.reconcile(updated,override);
+    if(reconcile.status==='blocked')throw new AppError('CALENDAR_UNWRITABLE',reconcile.error??'Calendar write was not permitted');
+    return {value:{task:reconcile.task,reconcile},activity:activity('Added to calendar')};
+   }
+   case 'category.train':{
+    const rule=this.tasks.trainCategoryRule(p.phrase as string,p.category as Category);
+    return {value:rule,activity:activity('Category rule saved: '+p.phrase)};
+   }
    case 'conversation.create':return {value:this.conversations.create(p.title as string),activity:activity('Conversation created')};
    case 'message.append':return {value:this.conversations.append(p.conversationId as string,requestId,'user',p.text as string),activity:activity('Message saved')};
    case 'draft.create':{

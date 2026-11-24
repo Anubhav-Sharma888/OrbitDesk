@@ -15,18 +15,30 @@ function timeKey(time:CalendarTime):string {return typeof time.date==='string'?'
 function sameTiming(a:{start:CalendarTime;end:CalendarTime},b:{start:CalendarTime;end:CalendarTime}):boolean{return timeKey(a.start)===timeKey(b.start)&&timeKey(a.end)===timeKey(b.end)}
 function sameBody(a:CalendarEvent,b:ManagedCalendarEvent):boolean{return (a.summary??'')===b.summary&&(a.description??'')===b.description&&sameTiming(a,b)}
 function validDate(date:string):boolean {return /^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date+'T00:00:00.000Z'))&&new Date(date+'T00:00:00.000Z').toISOString().slice(0,10)===date}
-function dueTimes(due:Due):{start:CalendarTime;end:CalendarTime}|null {
+export function dueTimes(due:Due):{start:CalendarTime;end:CalendarTime;isPlaceholder?:boolean}|null {
  if(due.kind==='unknown')return null;
  if(due.kind==='date'){
   if(!validDate(due.date))throw new AppError('INVALID_DUE','The calendar date needs review');
-  return {start:{date:due.date},end:{date:new Date(Date.parse(due.date+'T00:00:00.000Z')+86400000).toISOString().slice(0,10)}};
+  // 8 PM IST default placeholder per docs/spec.md
+  // 8 PM IST = 20:00:00+05:30. In UTC ISO: 14:30:00.000Z.
+  const start=new Date(Date.parse(due.date+'T20:00:00+05:30')).toISOString();
+  const end=new Date(Date.parse(due.date+'T20:30:00+05:30')).toISOString();
+  return {start:{dateTime:start,timeZone:'Asia/Kolkata'},end:{dateTime:end,timeZone:'Asia/Kolkata'},isPlaceholder:true};
  }
  if(typeof due.at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(due.at)||!Number.isFinite(Date.parse(due.at))||!due.zone||!validDate(due.at.slice(0,10)))throw new AppError('INVALID_DUE','The calendar time needs review');
  return {start:{dateTime:new Date(due.at).toISOString(),timeZone:due.zone},end:{dateTime:new Date(Date.parse(due.at)+1800000).toISOString(),timeZone:due.zone}};
 }
 function plannedFrom(event:CalendarEvent):Due {
  if(event.start.date&&validDate(event.start.date)&&event.end.date&&validDate(event.end.date)&&event.end.date>event.start.date)return {kind:'date',date:event.start.date};
- if(event.start.dateTime&&event.end.dateTime&&/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(event.start.dateTime)&&Number.isFinite(Date.parse(event.start.dateTime))&&Date.parse(event.end.dateTime)>Date.parse(event.start.dateTime))return {kind:'instant',at:new Date(event.start.dateTime).toISOString(),zone:event.start.timeZone??'UTC'};
+ if(event.start.dateTime&&event.end.dateTime&&/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(event.start.dateTime)&&Number.isFinite(Date.parse(event.start.dateTime))&&Date.parse(event.end.dateTime)>Date.parse(event.start.dateTime)){
+  const d=new Date(event.start.dateTime);
+  const is8pmIst=d.getUTCHours()===14&&d.getUTCMinutes()===30;
+  if((event.extendedProperties?.private?.sourceTimeUnspecified==='true'||event.description?.includes('8 PM IST default · source time unspecified'))&&is8pmIst){
+   const istDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+   return {kind:'date',date:istDate};
+  }
+  return {kind:'instant',at:new Date(event.start.dateTime).toISOString(),zone:event.start.timeZone??'UTC'};
+ }
  throw new AppError('REMOTE_CONFLICT','The calendar schedule changed into an unsupported time; review it manually');
 }
 export class CalendarReconciler {
@@ -57,7 +69,9 @@ export class CalendarReconciler {
    for(const [id,link] of candidates)if(!selected.has(id))this.remove(link);
    for(const destination of destinations){
     const id=managedEventId(task.id,destination,this.ids);const row=this.store.get<CalendarLink>('calendar_link',id);const owner=ownership(task.id,destination,this.ids);
-    const body:ManagedCalendarEvent={id,summary:result.task.title,description:result.task.notes,...times!,extendedProperties:{private:{...owner}}};
+    const placeholderNotice=times?.isPlaceholder?'\n\n8 PM IST default · source time unspecified':'';
+    const desc=(result.task.notes?result.task.notes+placeholderNotice:(placeholderNotice?placeholderNotice.trim():'')).slice(0,12000);
+    const body:ManagedCalendarEvent={id,summary:result.task.title,description:desc,start:times!.start,end:times!.end,extendedProperties:{private:{...owner,...(times?.isPlaceholder?{sourceTimeUnspecified:'true'}:{})}}};
     if(row&&result.task.plannedDue&&timeKey(body.start)===timeKey(row.data.lastStart))body.end={...row.data.lastEnd};
     const existing=this.calendar.get(destination,id);
     if(existing){

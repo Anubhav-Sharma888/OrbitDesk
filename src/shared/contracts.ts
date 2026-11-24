@@ -1,9 +1,11 @@
 export type Capability = 'mail.read'|'mail.send'|'calendar.list'|'calendar.read'|'calendar.write'|'classroom.read';
+export type Category = 'assignment'|'book_return'|'exam'|'interview'|'meeting'|'other';
 export type Due = {kind:'unknown'}|{kind:'date';date:string}|{kind:'instant';at:string;zone:string};
 export type Destination = {connectionId:string;calendarId:string};
 export type RouteDecision = {mode:'automatic'|'review'|'ignore';destinations:Destination[]};
 export interface SourceRef {connectionId:string;type:'gmail'|'classroom';id:string;courseId?:string;courseworkId?:string;url?:string}
-export interface Task {id:string;version:number;title:string;notes:string;status:'open'|'complete'|'dismissed';kind:'manual'|'gmail'|'classroom';officialDue:Due;plannedDue?:Due;sourceRefs:SourceRef[];confidence:'clear'|'review';override?:RouteDecision;importedUnreviewed?:boolean;createdAt:string;updatedAt:string}
+export interface CategoryRule {id:string;category:Category;phrase:string;createdAt:string}
+export interface Task {id:string;version:number;title:string;notes:string;status:'open'|'complete'|'dismissed';kind:'manual'|'gmail'|'classroom';officialDue:Due;plannedDue?:Due;sourceRefs:SourceRef[];confidence:'clear'|'review';category?:Category;flagReason?:string;override?:RouteDecision;importedUnreviewed?:boolean;createdAt:string;updatedAt:string}
 export interface Conversation {id:string;title:string;version:number;createdAt:string;updatedAt:string}
 export interface ChatMessage {id:string;conversationId:string;role:'user'|'assistant';text:string;version:number;createdAt:string}
 export interface ReplyDraft {id:string;version:number;connectionId:string;sourceId:string;threadId:string;messageId:string;references:string;subject:string;to:string[];body:string;userContent:string;status:'draft'|'authorized'|'pending'|'sent'|'unknown'|'failed';rephrased:boolean;importedUnreviewed?:boolean;createdAt:string;updatedAt:string}
