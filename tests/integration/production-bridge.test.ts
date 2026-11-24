@@ -5,7 +5,7 @@
 // scheduled calendar operations, 4. durable pending operations before
 // provider calls (plus interruption recovery), 6. capability-aware import
 // bridge. These tests FAIL against the current code.
-import {it,expect,beforeAll,afterAll} from 'vitest';
+import {it,expect,beforeAll,afterAll,vi} from 'vitest';
 import {installAppScriptFakes,SHEET_HEADER,type FakeHttpRequest} from '../helpers/appsscript-fakes.js';
 import {AppsSheetPort,SheetRecordStore} from '../../src/storage/sheets-store.js';
 
@@ -51,11 +51,11 @@ function calendarHandler(state:CalendarState,durability?:{pendingAtCall:string[]
 function connection(id:string,serviceName:string,agentServiceName:string|undefined,caps:string[],backgroundCaps:string[]):Record<string,unknown>{
  return {id,subject:id.replace('google:',''),serviceName,agentServiceName,email:'user-'+id.replace('google:','')+'@example.com',label:id,status:'active',capabilities:caps,paused:false,backgroundCapabilities:backgroundCaps};
 }
-function seedWorkspace(){
+function seedWorkspace(automationEnabled=true){
  env.sheetRows.length=0;
  env.httpCalls.length=0; // request assertions are per-test
  env.sheetRows.push(SHEET_HEADER);
- env.sheetRows.push(['settings','owner',1,now,JSON.stringify({timeZone:'Asia/Kolkata',automationEnabled:true,aiEnabled:false,aiConsent:false,accountDefaults:{},retentionDays:90})]);
+ env.sheetRows.push(['settings','owner',1,now,JSON.stringify({timeZone:'Asia/Kolkata',automationEnabled,aiEnabled:false,aiConsent:false,accountDefaults:{},retentionDays:90})]);
  env.properties['STORAGE_SPREADSHEET_ID']='sheet-1';
  // Fresh connection state per test: stale connections from earlier tests
  // would consume the scheduler's bounded page allowance before this test's
@@ -79,6 +79,20 @@ async function runScheduledSync():Promise<{status:string;pages:number;items:numb
  return result;
 }
 const bothCaps=['mail.read','calendar.list','calendar.read','calendar.write','classroom.read'];
+
+it('logs the disabled scheduled result and preserves the last successful sync',async()=>{
+ seedWorkspace(false);
+ seedConnection(connection('google:sub1','svc-manual-1','svc-agent-1',['mail.read'],['mail.read']));
+ env.sheetRows.push(['sync_accounts','google:sub1',1,now,JSON.stringify({checkpoint:null,failures:0,lastSuccessAt:now})]);
+ const before=structuredClone(env.sheetRows);
+ const log=vi.spyOn(console,'info').mockImplementation(()=>{});
+ try{
+  expect(await runScheduledSync()).toEqual({status:'disabled',pages:0,items:0});
+  expect(log.mock.calls).toEqual([['status=disabled pages=0 items=0']]);
+  expect(env.httpCalls).toHaveLength(0);
+  expect(env.sheetRows).toEqual(before);
+ }finally{log.mockRestore()}
+});
 
 it('scheduledReconcileUsesBackgroundGrant',async()=>{
  seedWorkspace();

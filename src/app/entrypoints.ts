@@ -125,6 +125,13 @@ export function authCallback(e:{parameter:Record<string,string>}):GoogleAppsScri
 // settings.automationEnabled gate (default off). Scheduled pages use the
 // 'agent' background grant; overlapping rounds fail with status 'busy'.
 export function scheduledSync(_e?:unknown):unknown {
+ const result=runScheduledSync();
+ const {status,pages,items}=result;
+ console.info(`status=${status} pages=${pages} items=${items}`);
+ return result;
+}
+
+function runScheduledSync() {
  let owner:string;
  try{owner=configuredOwner()}
  catch{return {status:'setup_required',pages:0,items:0}}
