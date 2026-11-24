@@ -3,7 +3,7 @@
 // vitest by installing fakes on globalThis — no Apps Script runtime needed.
 // Everything is local and offline: UrlFetchApp records requests and answers
 // from a configurable handler; no real network call is possible.
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomUUID} from 'node:crypto';
 export interface FakeHttpRequest {url:string;method:string;headers:Record<string,string>;payload?:string}
 export interface FakeHttpResponse {status:number;json:unknown}
 type Handler=(call:FakeHttpRequest)=>FakeHttpResponse|undefined;
@@ -18,6 +18,8 @@ export function installAppScriptFakes(owner:string){
  };
  const sheetRows:unknown[][]=[];
  const tokenRequests:RecordedTokenRequest[]=[];
+ const exchanges:{redirectUri:string;callback:Record<string,string>}[]=[];
+ let activeUser=owner;
  const httpCalls:FakeHttpRequest[]=[];
  let handler:Handler=()=>undefined;
  const fakeSheet={
@@ -45,7 +47,10 @@ export function installAppScriptFakes(owner:string){
   if(id!=='sheet-1')throw new Error('unknown spreadsheet '+id);
   return {getSheets:()=>[fakeSheet]};
  },flush:()=>{}});
- set('Session',{getActiveUser:()=>({getEmail:()=>owner}),getEffectiveUser:()=>({getEmail:()=>owner})});
+ set('Session',{getActiveUser:()=>({getEmail:()=>activeUser}),getEffectiveUser:()=>({getEmail:()=>owner})});
+ const output=(value:string)=>({getContent:()=>value});
+ set('ContentService',{createTextOutput:output});
+ set('HtmlService',{createHtmlOutput:output});
  set('LockService',{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{},waitLock:()=>{}})});
  set('CacheService',{getScriptCache:()=>({get:()=>null,put:()=>{},remove:()=>{}})});
  set('Utilities',{
@@ -53,24 +58,31 @@ export function installAppScriptFakes(owner:string){
   DigestAlgorithm:{SHA_256:'SHA_256'},
   Charset:{UTF_8:'UTF_8'},
   computeDigest:(_alg:unknown,value:string)=>createHash('sha256').update(value,'utf8').digest(),
-  base64EncodeWebSafe:(value:string)=>Buffer.from(value,'utf8').toString('base64url'),
+  computeHmacSha256Signature:(value:string,key:string)=>createHmac('sha256',key).update(value).digest(),
+  base64EncodeWebSafe:(value:string|Buffer)=>Buffer.from(value as string,'utf8').toString('base64').replace(/\+/g,'-').replace(/\//g,'_'),
   base64DecodeWebSafe:(value:string)=>Buffer.from(value,'base64url'),
   base64Encode:(value:string)=>Buffer.from(value,'utf8').toString('base64'),
   newBlob:(bytes:Buffer)=>({getDataAsString:()=>bytes.toString('utf8')})
  });
  // Distinct token per OAuth2 service name so tests can prove WHICH grant a
  // provider request used (manual vs agent workflow).
+ let grantedScope:string|undefined;
  set('OAuth2',{createService:(name:string)=>{
-  const chain={...{}};
-  const service={...chain,
+  const params:Record<string,string>={};
+  let redirectUri='',verifier='',scope='';
+  const service={
    setAuthorizationBaseUrl(){return service},setTokenUrl(){return service},
    setClientId(){return service},setClientSecret(){return service},setCallbackFunction(){return service},
-   setScope(){return service},setParam(){return service},setPropertyStore(){return service},setCache(){return service},setLock(){return service},
+   setScope(value:string){scope=value;return service},setParam(key:string,value:string){params[key]=value;return service},setPropertyStore(){return service},setCache(){return service},setLock(){return service},
+   setRedirectUri(value:string){redirectUri=value;return service},setCodeVerififer(value:string){verifier=value;return service},
    generateCodeVerifier(){return service},setCodeChallengeMethod(){return service},
-   getAuthorizationUrl:(params:Record<string,string>)=>'https://accounts.google.com/o/oauth2/v2/auth?state='+encodeURIComponent(params.pendingId??''),
-   handleCallback:()=>true,
+   getAuthorizationUrl:(args:Record<string,string>)=>'https://accounts.google.com/o/oauth2/v2/auth?'+new URLSearchParams({
+    state:args.pendingId??'',...params,...(redirectUri?{redirect_uri:redirectUri}:{}),
+    ...(verifier?{code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'}:{})
+   }),
+   handleCallback:({parameter}:{parameter:Record<string,string>})=>{exchanges.push({redirectUri,callback:parameter});return true},
    getAccessToken:()=>'token:'+name,
-   getToken:()=>({scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/classroom.coursework.me.readonly'}),
+   getToken:()=>({scope:grantedScope??scope}),
    reset:()=>{}
   };
   return service;
@@ -83,7 +95,9 @@ export function installAppScriptFakes(owner:string){
   return {getResponseCode:()=>body.status,getContentText:()=>JSON.stringify(body.json??{}),getAllHeaders:()=>({})};
  }});
  return {
-  properties,sheetRows,httpCalls,tokenRequests,
+  properties,sheetRows,httpCalls,tokenRequests,exchanges,
+  setActiveUser:(email:string)=>{activeUser=email},
+  setGrantedScope:(s:string|undefined)=>{grantedScope=s},
   sheet:fakeSheet,
   onRequest:(next:Handler)=>{handler=next},
   providerRequests:()=>httpCalls,

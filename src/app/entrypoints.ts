@@ -13,9 +13,16 @@ import type {Clock,Codec,HttpPort,Ids,RecordStore,Capability} from '../shared/co
 import type {OAuthBroker} from '../accounts/oauth.js';
 import type {SyncPort} from '../sync/scheduler.js';
 
-export function doGet(_e?:unknown):GoogleAppsScript.HTML.HtmlOutput {
+export function doGet(event?:{pathInfo?:string;parameter?:Record<string,string>}):GoogleAppsScript.HTML.HtmlOutput|GoogleAppsScript.Content.TextOutput {
+ const path=event?.pathInfo?.replace(/\/+$/,'');
+ if(path==='oauth/secondary'){
+  try{
+   const result=productionBroker().completeSecondaryConnection(configuredOwner(),event?.parameter??{});
+   return ContentService.createTextOutput(result.status==='connected'?'Google account connected. Return to OrbitDesk and refresh account status.':'Access was not granted. Your other accounts were not changed.');
+  }catch{return ContentService.createTextOutput('Connection could not be completed. Return to OrbitDesk and start a new connection request.')}
+ }
  try {requireOwner();return HtmlService.createTemplateFromFile('Index').evaluate().setTitle('OrbitDesk').addMetaTag('viewport','width=device-width, initial-scale=1')}
- catch {return HtmlService.createHtmlOutput('<h1>Owner access required</h1><p>Open OrbitDesk while signed into its owner account.</p>')}
+ catch {return ContentService.createTextOutput('Owner access required. Open OrbitDesk while signed into its owner account.')}
 }
 
 // OrbitDesk storage property: the private Google Sheet holding every

@@ -61,6 +61,15 @@ ORBITDESK_BASE_URL=http://127.0.0.1:4174 npm run test:browser     # window 2
 4. Deploy as web app: execute as **user deploying the script**, access **only myself**. The RPC guard derives the actor from the signed-in session; other Google accounts get a fail-closed page.
 5. Do **not** install a time-driven trigger until the live checklist has passed for every account/destination you intend to automate; automation is off by default and `scheduledSync` honors `settings.automationEnabled`.
 
+### Secondary Google account callback
+
+The Apps Script `/usercallback` can fail before OrbitDesk runs when Google returns the consent response in the secondary account's session. For an explicitly selected secondary email, the optional callback deployment uses the same project and its private Script Properties. It checks a signed, ten-minute, single-use request and exchanges the code with the saved PKCE verifier. It returns plain text. The existing workspace URL and its RPCs stay owner-only. Owner grants continue to use the existing redirect.
+
+1. Keep automation off. Compare the generated `dist/apps-script/Code.gs` with the latest live source before saving the update. Use the same Apps Script project and preserve its existing owner-only deployment, properties, manifest scopes, and trigger.
+2. From the updated source, create a **separate Web app deployment** for the callback. Set **Execute as** to the deploying user and allow **Anyone** so the endpoint can receive consent from another session. Keep the main deployment's **Only myself** access. Copy the new callback deployment URL and append `/oauth/secondary` to its `/exec` path. From a signed-out window check that the callback with no state returns a generic failure and the root shows **Owner access required**.
+3. In Google Cloud Console, add the exact new callback URL to **Authorized redirect URIs** for both the direct and agent OAuth clients. Retain the existing `/usercallback` entries. In Apps Script **Script Properties**, set `GOOGLE_SECONDARY_CALLBACK_URL` to the new URL and set `ORBITDESK_OAUTH_STATE_KEY` to a private random 32-byte key represented by 64 hexadecimal characters. Set it directly in the editor. Keep it out of chat, logs, and source.
+4. Update the existing owner-only web deployment to the tested version so it issues secondary authorization requests, preserving its URL and access. In **Accounts → Connect Google account**, enter the secondary email explicitly and select only **Gmail read**. After consent, reload the owner workspace and confirm both accounts are present. In the secondary account card, authorize background access with **Gmail read** only. Leave existing owner permissions and Calendar settings in place.
+
 ## Storage layout
 
 All app-owned records (settings, connections metadata, conversations, messages, tasks, drafts, routes, sources, activity, sync checkpoints, budgets) live in the private spreadsheet through a versioned record store. Credentials and tokens never enter the Sheet: they stay in restricted script properties / the OAuth2 property store. Exports exclude connections and secrets by design.

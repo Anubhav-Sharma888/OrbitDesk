@@ -79,7 +79,7 @@ export function requireOwner():string {
  return actor;
 }
 export class AppsOAuthFactory {
- service(name:string,capabilities:Capability[]=[],workflow:'manual'|'agent'='manual'){
+ service(name:string,capabilities:Capability[]=[],workflow:'manual'|'agent'='manual',redirectUri?:string){
   const properties=PropertiesService.getScriptProperties();
   const prefix=workflow==='agent'?'GOOGLE_AGENT':'GOOGLE';
   const clientId=properties.getProperty(prefix+'_CLIENT_ID'),clientSecret=properties.getProperty(prefix+'_CLIENT_SECRET');
@@ -90,17 +90,28 @@ export class AppsOAuthFactory {
    .setTokenUrl('https://oauth2.googleapis.com/token')
    .setClientId(clientId).setClientSecret(clientSecret).setCallbackFunction('authCallback')
    .setScope(scopesFor(capabilities).join(' ')).setParam('access_type','offline')
-   .setParam('prompt','consent select_account').setParam('include_granted_scopes','true')
+   .setParam('prompt','consent select_account')
+   // Incremental scope carryover is intentional for direct (manual)
+   // authorizations only. The background workflow must request exactly the
+   // scopes selected for it — carryover would silently widen the scheduled
+   // worker's privileges with the direct connection's calendar/send scopes.
+   .setParam('include_granted_scopes',workflow==='agent'?'false':'true')
    .setPropertyStore(properties).setCache(CacheService.getScriptCache()).setLock(lock);
+  if(redirectUri)service.setRedirectUri(redirectUri);
   return {
    authorizationUrl:(params:Record<string,string>)=>{
-    service.generateCodeVerifier().setCodeChallengeMethod('S256');
+    if(redirectUri){
+     // The OAuth2 library applies custom params after its default state.
+     // This path validates an OrbitDesk-signed state at /exec/oauth/secondary.
+     service.setCodeVerififer(params.codeVerifier_).setParam('state',params.state);
+    }else service.generateCodeVerifier();
+    service.setCodeChallengeMethod('S256');
     // Bind Google's account chooser to the owner's hinted account when the hint
     // is plausible; setParam values become authorization URL query parameters,
     // while the params object itself is stored in the single-use state token.
     const hint=loginHintParam(params);
     if(hint)service.setParam('login_hint',hint);
-    return service.getAuthorizationUrl(params) as string},
+    return service.getAuthorizationUrl(redirectUri?{}:params) as string},
    exchange:(callback:Record<string,string>)=>service.handleCallback({parameter:callback}) as boolean,
    identity:():GoogleIdentity=>{
     const response=new AppsHttp().fetch({url:'https://openidconnect.googleapis.com/v1/userinfo',method:'GET',headers:{Authorization:'Bearer '+service.getAccessToken()},followRedirects:false});
@@ -114,7 +125,19 @@ export class AppsOAuthFactory {
   };
  }
 }
-export function productionBroker():OAuthBroker {return new OAuthBroker({owner:configuredOwner(),secrets:new ScriptSecrets(),factory:new AppsOAuthFactory(),clock:appsClock,ids:appsIds})}
+function secondaryCallback(){
+ const properties=PropertiesService.getScriptProperties();
+ const redirectUri=properties.getProperty('GOOGLE_SECONDARY_CALLBACK_URL');
+ const key=properties.getProperty('ORBITDESK_OAUTH_STATE_KEY');
+ if(!redirectUri&&!key)return undefined;
+ if(!redirectUri||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec\/oauth\/secondary$/.test(redirectUri)||!key||!/^[a-f0-9]{64}$/i.test(key)){
+  throw new AppError('SETUP_REQUIRED','The secondary Google callback needs configuration');
+ }
+ return {redirectUri,derive:(purpose:'state'|'verifier',id:string)=>
+  Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature('orbitdesk-secondary-oauth:'+purpose+':'+id,key)).replace(/=+$/,'')
+ };
+}
+export function productionBroker():OAuthBroker {return new OAuthBroker({owner:configuredOwner(),secrets:new ScriptSecrets(),factory:new AppsOAuthFactory(),clock:appsClock,ids:appsIds,secondaryCallback})}
 export function safeError(error:unknown):{code:string;message:string} {
  return error instanceof AppError?{code:error.code,message:error.message}:{code:'INTERNAL_ERROR',message:'The operation could not be completed'};
 }

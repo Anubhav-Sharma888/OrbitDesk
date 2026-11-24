@@ -1,9 +1,10 @@
 import {AppError,type Capability,type Clock,type Ids,type SecretStore,type ConnectionView} from '../shared/contracts.js';
 export interface GoogleIdentity {sub:string;email:string;emailVerified:boolean;scopes:string[]}
 export interface OAuthService {authorizationUrl(params:Record<string,string>):string;exchange(callback:Record<string,string>):boolean;identity():GoogleIdentity;accessToken():string;reset():void}
-export interface OAuthFactory {service(name:string,capabilities?:Capability[],workflow?:'manual'|'agent'):OAuthService}
-export interface BrokerOptions {owner:string;secrets:SecretStore;factory:OAuthFactory;clock:Clock;ids:Ids}
-interface Pending {id:string;serviceName:string;owner:string;expires:number;capabilities:Capability[];workflow:'manual'|'agent';hint?:string}
+export interface OAuthFactory {service(name:string,capabilities?:Capability[],workflow?:'manual'|'agent',redirectUri?:string):OAuthService}
+interface SecondaryCallback {redirectUri:string;derive(purpose:'state'|'verifier',id:string):string}
+export interface BrokerOptions {owner:string;secrets:SecretStore;factory:OAuthFactory;clock:Clock;ids:Ids;secondaryCallback?:()=>SecondaryCallback|undefined}
+interface Pending {id:string;serviceName:string;owner:string;expires:number;capabilities:Capability[];workflow:'manual'|'agent';hint?:string;secondary?:{redirectUri:string;codeVerifier:string}}
 interface PrivateConnection extends ConnectionView {subject:string;serviceName:string;agentServiceName?:string}
 export const GOOGLE_SCOPES:Record<Capability,string>={
  'mail.read':'https://www.googleapis.com/auth/gmail.readonly',
@@ -23,6 +24,12 @@ export function scopesFor(capabilities:Capability[]):string[] {
  return [...new Set(scopes)];
 }
 const normalize=(s:string)=>s.trim().toLowerCase();
+function matchesSignature(received:string,expected:string):boolean {
+ if(received.length!==expected.length)return false;
+ let difference=0;
+ for(let i=0;i<expected.length;i++)difference|=received.charCodeAt(i)^expected.charCodeAt(i);
+ return difference===0;
+}
 function view(c:PrivateConnection):ConnectionView {
  return {id:c.id,email:c.email,label:c.label,status:c.status,capabilities:[...c.capabilities],paused:c.paused,backgroundReady:Boolean(c.agentServiceName),backgroundCapabilities:[...(c.backgroundCapabilities??[])],...(c.lastSync?{lastSync:c.lastSync}:{}),...(c.error?{error:c.error}:{})};
 }
@@ -36,6 +43,7 @@ export class OAuthBroker {
   if(!capabilities.length||capabilities.length>6)throw new AppError('INVALID_CAPABILITY','Choose at least one account permission');
   scopesFor(capabilities);
   if(hint&&(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint)||hint.length>254))throw new AppError('INVALID_EMAIL','Enter a valid account email');
+  const callback=hint&&normalize(hint)!==normalize(actor)?this.options.secondaryCallback?.():undefined;
   const now=this.options.clock.now();
   this.options.secrets.atomic(()=>{
    for(const key of this.options.secrets.keys('pending:')) {
@@ -50,11 +58,15 @@ export class OAuthBroker {
   });
   const id=this.options.ids.next(),serviceName='orbitdesk_'+workflow+'_'+id;
   const pending:Pending={id,serviceName,owner:normalize(actor),expires:now+10*60_000,capabilities,workflow,...(hint?{hint:normalize(hint)}:{})};
+  if(callback)pending.secondary={redirectUri:callback.redirectUri,codeVerifier:callback.derive('verifier',id)};
   this.options.secrets.set('pending:'+id,JSON.stringify(pending));
   try {
    // The hint rides in the state token and is forwarded to the factory so the
    // authorization URL can bind Google's account chooser via login_hint (LOW-1).
-   const url=this.options.factory.service(serviceName,capabilities,workflow).authorizationUrl({pendingId:id,...(hint?{hint}:{})});
+   const service=this.options.factory.service(serviceName,capabilities,workflow,pending.secondary?.redirectUri);
+   const url=service.authorizationUrl({pendingId:id,...(hint?{hint}:{}),...(callback&&pending.secondary?{
+    state:id+'.'+callback.derive('state',id),codeVerifier_:pending.secondary.codeVerifier
+   }:{})});
    if(!url.startsWith('https://accounts.google.com/'))throw new AppError('LINK_FAILED','Google sign-in could not be prepared');
    return {pendingId:id,serviceName,authorizationUrl:url};
   } catch {
@@ -62,19 +74,36 @@ export class OAuthBroker {
   }
  }
  completeConnection(actor:string,callback:Record<string,string>):{status:'connected'|'blocked';connection?:ConnectionView}{
+  const pending=this.consumePending(actor,callback.pendingId,p=>!p.secondary&&p.serviceName===callback.serviceName);
+  return this.finishConnection(pending,callback);
+ }
+ completeSecondaryConnection(actor:string,callback:Record<string,string>):{status:'connected'|'blocked';connection?:ConnectionView}{
   this.assertOwner(actor);
-  const pending=this.options.secrets.atomic(()=>{
-   const raw=this.options.secrets.get('pending:'+callback.pendingId);
+  const state=typeof callback.state==='string'?callback.state:'';
+  const match=/^([A-Za-z0-9_-]{1,128})\.([A-Za-z0-9_-]{43})$/.exec(state);
+  const config=this.options.secondaryCallback?.();
+  if(!match||!config||!matchesSignature(match[2],config.derive('state',match[1])))throw new AppError('WRONG_CALLBACK','Connection callback does not match');
+  const {code,error}=callback;
+  if((Boolean(code)===Boolean(error))||(code&&code.length>4096)||(error&&error.length>200))throw new AppError('INVALID_CALLBACK','Connection callback is incomplete');
+  const pending=this.consumePending(actor,match[1],p=>p.secondary?.redirectUri===config.redirectUri);
+  return this.finishConnection(pending,error?{error}:{code,codeVerifier_:pending.secondary!.codeVerifier});
+ }
+ private consumePending(actor:string,id:string,matches:(pending:Pending)=>boolean):Pending {
+  this.assertOwner(actor);
+  return this.options.secrets.atomic(()=>{
+   const raw=this.options.secrets.get('pending:'+id);
    if(!raw)throw new AppError('STALE_CALLBACK','Connection request is no longer active');
    const p=JSON.parse(raw) as Pending;
-   if(p.owner!==normalize(actor)||p.serviceName!==callback.serviceName)throw new AppError('WRONG_CALLBACK','Connection callback does not match');
+   if(p.owner!==normalize(actor)||!matches(p))throw new AppError('WRONG_CALLBACK','Connection callback does not match');
    if(p.expires<=this.options.clock.now()) {
     this.options.secrets.remove('pending:'+p.id);throw new AppError('EXPIRED_CALLBACK','Connection request expired');
    }
    this.options.secrets.remove('pending:'+p.id);
    return p;
   });
-  const service=this.options.factory.service(pending.serviceName,pending.capabilities,pending.workflow);
+ }
+ private finishConnection(pending:Pending,callback:Record<string,string>):{status:'connected'|'blocked';connection?:ConnectionView}{
+  const service=this.options.factory.service(pending.serviceName,pending.capabilities,pending.workflow,pending.secondary?.redirectUri);
   if(callback.error) {service.reset();return {status:'blocked'}}
   if(!callback.code||callback.code.length>4096) {service.reset();throw new AppError('INVALID_CALLBACK','Connection callback is incomplete')}
   try {
@@ -87,6 +116,23 @@ export class OAuthBroker {
    const id='google:'+identity.sub;
    const previous=this.read(id);
    const granted=new Set(identity.scopes);
+   // Background grants must never inherit privileges beyond their request:
+   // incremental carryover is disabled for the agent workflow, and ANY granted
+   // scope that is neither an identity equivalent (openid/email/profile and
+   // their userinfo URLs) nor part of the selection rejects the whole grant
+   // (nothing is stored) — this includes data scopes outside OrbitDesk's
+   // known capability map. Direct connections keep their documented
+   // filter-to-granted behavior.
+   if(pending.workflow==='agent'){
+    const identityScopes=new Set(['openid','email','profile','https://www.googleapis.com/auth/userinfo.email','https://www.googleapis.com/auth/userinfo.profile']);
+    // The requested set must mirror the authorization request exactly:
+    // scopesFor also emits the classroom.courses.readonly companion scope
+    // whenever classroom.read is selected, so building the set from the
+    // capability map alone would reject every agent classroom grant.
+    const requested=new Set(scopesFor(pending.capabilities));
+    const unexpected=[...granted].filter(scope=>!identityScopes.has(scope)&&!requested.has(scope));
+    if(unexpected.length){service.reset();throw new AppError('SCOPE_MISMATCH','Google granted privileges beyond the background request; nothing was stored. Reconnect with the intended capabilities.');}
+   }
    const capabilities=pending.capabilities.filter(cap=>granted.has(GOOGLE_SCOPES[cap])&&
     (cap!=='classroom.read'||granted.has('https://www.googleapis.com/auth/classroom.courses.readonly')));
    if(pending.workflow==='agent'&&(!previous||previous.status!=='active'))throw new AppError('MANUAL_CONNECTION_REQUIRED','Connect this account for direct access first');
