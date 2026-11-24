@@ -57,7 +57,7 @@ export class SyncScheduler {
       this.assertLease(this.store.get<SchedulerState>('sync_scheduler','owner')!.data,runId);
       const row=this.store.get<AccountSyncState>('sync_accounts',connection.id),failures=(row?.data.failures??0)+1;
       const seconds=error instanceof AppError&&error.retryAfterSeconds?Math.min(3600,Math.max(1,error.retryAfterSeconds)):Math.min(3600,60*2**Math.min(failures-1,6));
-      this.store.put<AccountSyncState>('sync_accounts',connection.id,{...(row?.data??{checkpoint:null}),failures,lastAttemptAt:this.clock.iso(),nextAttemptAt:this.clock.now()+seconds*1000,error:error instanceof AppError&&error.code==='RATE_LIMITED'?'Provider usage limit; this account will resume later':'This account needs a later sync attempt'},row?.version??null);
+      this.store.put<AccountSyncState>('sync_accounts',connection.id,{...(row?.data??{checkpoint:null}),failures,lastAttemptAt:this.clock.iso(),nextAttemptAt:this.clock.now()+seconds*1000,error:error instanceof AppError&&error.code==='RATE_LIMITED'?'Provider usage limit; this account will resume later':error instanceof AppError&&error.code==='RECONNECT_REQUIRED'?'Google authorization expired (testing-mode refresh token or grant revoked); reconnect this account':'This account needs a later sync attempt'},row?.version??null);
      });
     }
    }

@@ -105,6 +105,8 @@ it('rejects malformed, oversized, or simultaneous code and error parameters fail
  expect(doGet({pathInfo:'oauth/secondary',parameter:{state,code:'a'.repeat(4097)}}).getContent()).toContain('could not');
  // Error over 200 bytes
  expect(doGet({pathInfo:'oauth/secondary',parameter:{state,error:'e'.repeat(201)}}).getContent()).toContain('could not');
+ // Duplicate parameters (HTTP Parameter Pollution)
+ expect(doGet({pathInfo:'oauth/secondary',parameter:{state,code:'test-code'},parameters:{state:[state],code:['test-code','malicious-code']}}).getContent()).toContain('could not');
  expect(env.exchanges).toHaveLength(0);
 });
 

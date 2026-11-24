@@ -13,10 +13,15 @@ import type {Clock,Codec,HttpPort,Ids,RecordStore,Capability} from '../shared/co
 import type {OAuthBroker} from '../accounts/oauth.js';
 import type {SyncPort} from '../sync/scheduler.js';
 
-export function doGet(event?:{pathInfo?:string;parameter?:Record<string,string>}):GoogleAppsScript.HTML.HtmlOutput|GoogleAppsScript.Content.TextOutput {
+export function doGet(event?:{pathInfo?:string;parameter?:Record<string,string>;parameters?:Record<string,string[]>}):GoogleAppsScript.HTML.HtmlOutput|GoogleAppsScript.Content.TextOutput {
  const path=event?.pathInfo?.replace(/\/+$/,'');
  if(path==='oauth/secondary'){
   try{
+   if(event?.parameters){
+    for(const [k,v] of Object.entries(event.parameters)){
+     if(Array.isArray(v)&&v.length>1)throw new AppError('DUPLICATE_PARAMETER','Duplicate query parameter '+k+' is not allowed');
+    }
+   }
    const result=productionBroker().completeSecondaryConnection(configuredOwner(),event?.parameter??{});
    return ContentService.createTextOutput(result.status==='connected'?'Google account connected. Return to OrbitDesk and refresh account status.':'Access was not granted. Your other accounts were not changed.');
   }catch{return ContentService.createTextOutput('Connection could not be completed. Return to OrbitDesk and start a new connection request.')}

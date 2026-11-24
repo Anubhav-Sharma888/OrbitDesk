@@ -19,3 +19,9 @@ it('overlappingTriggerUsesLock',()=>{let nested:unknown,f:ReturnType<typeof fixt
 it('automationDefaultsOffAndManualThrottleIsDurable',()=>{const f=fixture({page:()=>({checkpoint:null,done:true,consumedCalls:1,items:1})},{minManualIntervalMs:10000});expect(f.scheduler.run(accounts(1)).stopped).toBe('disabled');expect(f.scheduler.run(accounts(1),{manual:true}).pages).toBe(1);expect(new SyncScheduler(f.store,clock,ids(),{page:()=>{throw Error('throttle failed')}},{minManualIntervalMs:10000}).run(accounts(1),{manual:true}).stopped).toBe('throttled')});
 it('dailyBudgetPersistsAcrossRoundsAndRollsOverUtc',()=>{const f=fixture({page:()=>({checkpoint:null,done:true,consumedCalls:1,items:1})},{maxPages:1,dailyCalls:1,pageMaxCalls:1});expect(f.scheduler.run(accounts(1),{manual:true}).pages).toBe(1);expect(f.scheduler.run(accounts(1),{manual:true}).stopped).toBe('budget');time+=86400000;expect(f.scheduler.run(accounts(1),{manual:true}).pages).toBe(1)});
 it('pauseDisconnectAndMissingReadPermissionNeverPoll',()=>{const f=fixture({page:()=>{throw Error('must not poll')}});const selected=accounts(3);selected[0].paused=true;selected[1].status='disconnected';selected[2].capabilities=['mail.send'];expect(f.scheduler.run(selected,{manual:true}).pages).toBe(0)});
+it('reconnectRequiredRecordsTestingModeExpiryHonestly',()=>{
+ const f=fixture({page:()=>{throw new AppError('RECONNECT_REQUIRED','Reconnect this account')}});
+ f.scheduler.run(accounts(1),{manual:true});
+ const health=f.scheduler.health(accounts(1))[0];
+ expect(health.error).toBe('Google authorization expired (testing-mode refresh token or grant revoked); reconnect this account');
+});
