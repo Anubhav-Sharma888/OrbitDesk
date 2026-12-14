@@ -29,7 +29,7 @@ function payload(event:ManagedCalendarEvent):ManagedCalendarEvent {
  if(!ownership||ownership.orbitdesk!=='v1'||!ownership.taskId||!ownership.routeKey)throw new AppError('INVALID_EVENT','Managed event ownership is required');
  if(event.attendees?.length||event.conferenceData!=null||event.recurrence?.length||event.recurringEventId)throw new AppError('UNSUPPORTED_EVENT','Calendar writes cannot add guests, conferencing or recurrence');
  // Whitelist every writable field. Source content never becomes provider options.
- return {id:event.id,summary:event.summary,description:event.description,start:{...event.start},end:{...event.end},extendedProperties:{private:{orbitdesk:'v1',taskId:ownership.taskId,routeKey:ownership.routeKey}}};
+ return {id:event.id,summary:event.summary,description:event.description,start:{...event.start},end:{...event.end},extendedProperties:{private:{orbitdesk:'v1',taskId:ownership.taskId,routeKey:ownership.routeKey,...(ownership.sourceTimeUnspecified==='true'?{sourceTimeUnspecified:'true'}:{})}}};
 }
 export class GoogleCalendar implements CalendarPort {
  constructor(private transport:Pick<GoogleTransport,'request'>){}

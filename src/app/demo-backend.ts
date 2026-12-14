@@ -44,7 +44,7 @@ import {MemoryRecordStore} from '../storage/record-store.js';
 import {sourceKey} from '../tasks/correlate.js';
 import {createAppService,type AppServiceDeps} from './service.js';
 import type {GroqConfiguration} from '../ai/groq.js';
-import type {CalendarPort} from '../providers/google-calendar.js';
+import type {CalendarEvent,CalendarPort,ManagedCalendarEvent} from '../providers/google-calendar.js';
 import type {ReplySendPort} from '../replies/send.js';
 import type {SyncPort} from '../sync/scheduler.js';
 
@@ -194,13 +194,15 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
  const connections=translateConnections(state.accounts);
  // settings
  const rawSettings=state.settings===undefined?{}:record(state.settings,'settings');
+ const rawRem=rawSettings.remindersCalendar&&typeof rawSettings.remindersCalendar==='object'&&!Array.isArray(rawSettings.remindersCalendar)?rawSettings.remindersCalendar as Record<string,unknown>:null;
  const settings:Settings={
   timeZone:text(rawSettings.timeZone,'Asia/Kolkata'),
   automationEnabled:rawSettings.automationEnabled===true,
   aiEnabled:rawSettings.aiEnabled===true,
   aiConsent:rawSettings.aiConsent===true,
   accountDefaults:rawSettings.accountDefaults&&typeof rawSettings.accountDefaults==='object'&&!Array.isArray(rawSettings.accountDefaults)?rawSettings.accountDefaults as Settings['accountDefaults']:{},
-  retentionDays:typeof rawSettings.retentionDays==='number'&&Number.isSafeInteger(rawSettings.retentionDays)?rawSettings.retentionDays:90
+  retentionDays:typeof rawSettings.retentionDays==='number'&&Number.isSafeInteger(rawSettings.retentionDays)?rawSettings.retentionDays:90,
+  ...(rawRem&&typeof rawRem.connectionId==='string'&&rawRem.connectionId&&typeof rawRem.calendarId==='string'&&rawRem.calendarId?{remindersCalendar:{connectionId:rawRem.connectionId,calendarId:rawRem.calendarId}}:{})
  };
  rows.push({kind:'settings',id:'owner',version:1,updatedAt:at,data:settings as unknown as Record<string,unknown>});
  // conversations
@@ -358,13 +360,40 @@ export function createDemoBackend(options:{state?:unknown}={}):DemoBackend {
    return result;
   }
  };
- const calendars:Pick<CalendarPort,'listCalendars'>={
-  // Simulated calendar list: one writable destination and one read-only, so
-  // route.preview writability checks (and their errors) are exercisable.
+ const demoEvents=new Map<string,CalendarEvent>();
+ const eventKey=(d:{connectionId:string;calendarId:string},id:string)=>d.connectionId+'|'+d.calendarId+'|'+id;
+ const calendars:CalendarPort={
+  // Simulated in-memory calendar port (NO network): writable primary + read-only,
+  // so route.preview writability checks and manual Add to Calendar work in demo mode.
   listCalendars(connectionId:string):CalendarView[] {return [
    {connectionId,id:'primary',summary:'Demo calendar (sample)',accessRole:'owner',writable:true},
    {connectionId,id:'readonly',summary:'Shared read-only (sample)',accessRole:'reader',writable:false}
-  ]}
+  ]},
+  get(destination,id){return structuredClone(demoEvents.get(eventKey(destination,id))??null)},
+  insert(destination,body:ManagedCalendarEvent){
+   if(destination.calendarId==='readonly')throw new AppError('CALENDAR_UNWRITABLE','The selected calendar does not grant supported write access');
+   const k=eventKey(destination,body.id);
+   if(demoEvents.has(k))throw new AppError('ALREADY_EXISTS','A managed event already exists');
+   const saved:CalendarEvent={...structuredClone(body),etag:'"demo-1"'};
+   demoEvents.set(k,saved);return structuredClone(saved);
+  },
+  update(destination,body:ManagedCalendarEvent,etag:string){
+   const k=eventKey(destination,body.id),cur=demoEvents.get(k);
+   if(!cur||cur.etag!==etag)throw new AppError('REMOTE_CONFLICT','The managed calendar event changed elsewhere');
+   const saved:CalendarEvent={...structuredClone(body),etag:'"demo-2"'};
+   demoEvents.set(k,saved);return structuredClone(saved);
+  },
+  delete(destination,id,etag){
+   const k=eventKey(destination,id),cur=demoEvents.get(k);
+   if(!cur||cur.etag!==etag)throw new AppError('REMOTE_CONFLICT','The managed calendar event changed elsewhere');
+   demoEvents.set(k,{...cur,status:'cancelled'});
+  },
+  restore(destination,body:ManagedCalendarEvent,etag:string){
+   const k=eventKey(destination,body.id),cur=demoEvents.get(k);
+   if(!cur||cur.etag!==etag)throw new AppError('REMOTE_CONFLICT','The managed calendar event changed elsewhere');
+   const saved:CalendarEvent={...structuredClone(body),etag:'"demo-2"'};
+   demoEvents.set(k,saved);return structuredClone(saved);
+  }
  };
  const deps:AppServiceDeps={
   owner:DEMO_OWNER,

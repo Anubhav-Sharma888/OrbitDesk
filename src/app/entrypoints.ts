@@ -63,17 +63,17 @@ function importSyncPort(store:RecordStore,broker:OAuthBroker,http:HttpPort,clock
   page:(connectionId,_checkpoint,allowance)=>{
    const caps=effectiveCaps(connectionId);
    const useGmail=caps.has('mail.read'),useClassroom=caps.has('classroom.read');
-   if(!useGmail&&!useClassroom)return {checkpoint:null,done:true,consumedCalls:0,items:0};
+   if(!useGmail&&!useClassroom)return {checkpoint:null,done:true,consumedCalls:0,items:0,gmailChecked:false};
    if(useGmail&&useClassroom){
     const share=Math.max(1,Math.floor(allowance.maxCalls/2));
     const gmail=imports.syncGmail(connectionId,{maxRequests:Math.min(share,allowance.maxCalls)});
     const remaining=allowance.maxCalls-gmail.requests;
     const classroom=remaining>0?imports.syncClassroom(connectionId,{maxRequests:Math.min(Math.max(1,share),remaining)}):{requests:0,imported:0,hasMore:true};
-    return {checkpoint:null,done:!gmail.hasMore&&!classroom.hasMore,consumedCalls:gmail.requests+classroom.requests,items:gmail.imported+classroom.imported};
+    return {checkpoint:null,done:!gmail.hasMore&&!classroom.hasMore,consumedCalls:gmail.requests+classroom.requests,items:gmail.imported+classroom.imported,gmailChecked:!gmail.hasMore};
    }
-   if(useGmail){const gmail=imports.syncGmail(connectionId,{maxRequests:allowance.maxCalls});return {checkpoint:null,done:!gmail.hasMore,consumedCalls:gmail.requests,items:gmail.imported};}
+   if(useGmail){const gmail=imports.syncGmail(connectionId,{maxRequests:allowance.maxCalls});return {checkpoint:null,done:!gmail.hasMore,consumedCalls:gmail.requests,items:gmail.imported,gmailChecked:!gmail.hasMore};}
    const classroom=imports.syncClassroom(connectionId,{maxRequests:allowance.maxCalls});
-   return {checkpoint:null,done:!classroom.hasMore,consumedCalls:classroom.requests,items:classroom.imported};
+   return {checkpoint:null,done:!classroom.hasMore,consumedCalls:classroom.requests,items:classroom.imported,gmailChecked:false};
   }
  };
 }

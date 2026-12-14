@@ -43,6 +43,14 @@ class DemoRpc {
    } else if(command.type==='route.save'){
      const rule=p.rule as RoutingRule;
      this.state.routes.push({...rule,id:rule.id||'rule-1',version:1});
+   } else if(command.type==='task.addToCalendar'){
+     const task=this.state.tasks.find(t=>t.id===p.id)!;
+     task.override={mode:'automatic',destinations:[p.destination]};task.version++;
+     value={task,reconcile:{status:'synced',task,eventIds:['od-demo']}};
+   } else if(command.type==='category.train'){
+     const rule={id:`rule-${(this.state.categoryRules?.length??0)+1}`,category:p.category,phrase:String(p.phrase).trim().toLowerCase(),createdAt:now};
+     this.state.categoryRules=[...(this.state.categoryRules??[]),rule];
+     value=rule;
    } else if(command.type==='settings.save')this.state.settings=p.settings;
    await route.fulfill({json:{ok:true,state:this.state,value}});
   });}
@@ -130,4 +138,45 @@ test('disconnectedAccountHidesDeadActions',async({page,context})=>{
 });
 test('rulePreviewKeepsUnsavedEditorValues',async({page,context})=>{
  const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Routing');await page.getByLabel('Rule name').fill('Keep this unsaved name');await page.getByLabel('Destination calendar').selectOption('personal|primary');await page.getByRole('button',{name:'Preview rule',exact:true}).click();await expect(page.getByTestId('route-preview')).toContainText('Personal calendar');await expect(page.getByLabel('Rule name')).toHaveValue('Keep this unsaved name');
+});
+test('completedTaskCanBeReopenedDirectly',async({page,context})=>{
+ const rpc=new DemoRpc();rpc.state.tasks[0].status='complete';await rpc.attach(context);await page.goto('/');await open(page,'Tasks');
+ await page.getByRole('button',{name:'Completed',exact:true}).click();
+ await page.getByRole('button',{name:'Restore Prepare circuits assignment'}).click();
+ await page.getByRole('button',{name:'Open',exact:true}).click();
+ await expect(page.getByText('Prepare circuits assignment',{exact:true})).toBeVisible();
+ expect(rpc.commands.some(c=>c.type==='task.restore'&&c.payload.id==='task-1')).toBe(true);
+});
+test('triageReasonPlaceholderLabelCategorySaveAndPhraseTraining',async({page,context})=>{
+ const rpc=new DemoRpc();
+ rpc.state.tasks[0].officialDue={kind:'date',date:'2026-11-10'};
+ rpc.state.tasks[0].category='other';
+ rpc.state.tasks[0].flagReason='Action or response required (category unspecified)';
+ await rpc.attach(context);await page.goto('/');await open(page,'Tasks');
+ await expect(page.getByText('8 PM IST default · source time unspecified',{exact:false}).first()).toBeVisible();
+ await expect(page.getByText('Action or response required (category unspecified)',{exact:true}).first()).toBeVisible();
+ await page.getByRole('button',{name:'Prepare circuits assignment',exact:true}).click();
+ await page.getByLabel('Task category').selectOption('exam');
+ await page.getByRole('button',{name:'Save category',exact:true}).click();
+ expect(rpc.commands.some(c=>c.type==='task.update'&&(c.payload as any).patch?.category==='exam')).toBe(true);
+ await page.getByLabel('Remember phrase for this category').fill('circuits quiz');
+ await page.getByRole('button',{name:'Remember phrase',exact:true}).click();
+ expect(rpc.commands.some(c=>c.type==='category.train'&&c.payload.phrase==='circuits quiz'&&c.payload.category==='exam')).toBe(true);
+});
+test('manualAddToCalendarCallsBackendSafely',async({page,context})=>{
+ const rpc=new DemoRpc();
+ rpc.state.tasks[0].officialDue={kind:'date',date:'2026-11-12'};
+ await rpc.attach(context);await page.goto('/');await open(page,'Tasks');
+ await page.getByRole('button',{name:'Prepare circuits assignment',exact:true}).click();
+ await page.getByLabel('Item routing destination').selectOption('personal|primary');
+ await page.getByRole('button',{name:'Add to Calendar',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Added to calendar');
+ expect(rpc.commands.some(c=>c.type==='task.addToCalendar'&&c.payload.id==='task-1')).toBe(true);
+});
+test('dedicatedRemindersCalendarSavesInSettings',async({page,context})=>{
+ const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Settings');
+ await page.getByLabel('Dedicated reminders calendar').selectOption('personal|primary');
+ await page.getByRole('button',{name:'Save settings',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Settings saved.');
+ expect(rpc.commands.some(c=>c.type==='settings.save'&&(c.payload as any).settings?.remindersCalendar?.calendarId==='primary')).toBe(true);
 });

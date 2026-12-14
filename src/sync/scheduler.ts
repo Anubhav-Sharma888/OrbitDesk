@@ -1,12 +1,12 @@
 import {AppError,type Clock,type ConnectionView,type Ids,type RecordStore} from '../shared/contracts.js';
 import {budgetPolicy,SyncBudgetLedger,type BudgetPolicy} from './budgets.js';
 export type {BudgetPolicy} from './budgets.js';
-export interface SyncPage {checkpoint:unknown|null;done:boolean;consumedCalls:number;items:number}
+export interface SyncPage {checkpoint:unknown|null;done:boolean;consumedCalls:number;items:number;gmailChecked?:boolean}
 // Implementations persist source records/tasks idempotently before returning the new checkpoint.
 // The port receives no AI client or send/calendar capability.
 export interface SyncPort {page(connectionId:string,checkpoint:unknown|null,allowance:{maxCalls:number;deadlineAt:number}):SyncPage}
 interface SchedulerState {lastConnectionId?:string;lastManualAt?:number;lease?:{id:string;expiresAt:number}}
-interface AccountSyncState {checkpoint:unknown|null;lastSuccessAt?:string;lastAttemptAt?:string;nextAttemptAt?:number;failures:number;error?:string}
+interface AccountSyncState {checkpoint:unknown|null;lastSuccessAt?:string;lastGmailSuccessAt?:string;gmailSkipped?:boolean;lastAttemptAt?:string;nextAttemptAt?:number;failures:number;error?:string}
 export interface SyncHealth {connectionId:string;checkpoint:unknown|null;lastSuccessAt?:string;ageMs?:number;nextAttemptAt?:number;error?:string}
 export interface SyncRound {pages:number;items:number;calls:number;stopped:'disabled'|'busy'|'throttled'|'budget'|'time'|'round'|'complete'}
 export class SyncScheduler {
@@ -45,7 +45,9 @@ export class SyncScheduler {
      this.store.atomic(()=>{
       this.assertLease(this.store.get<SchedulerState>('sync_scheduler','owner')!.data,runId);
       const row=this.store.get<AccountSyncState>('sync_accounts',connection.id);
-      this.store.put<AccountSyncState>('sync_accounts',connection.id,{checkpoint:page.checkpoint??null,failures:0,lastAttemptAt:this.clock.iso(),...(page.done?{lastSuccessAt:this.clock.iso()}:account?.lastSuccessAt?{lastSuccessAt:account.lastSuccessAt}:{})},row?.version??null);
+      const gmailSuccess=page.done&&page.gmailChecked!==false?this.clock.iso():account?.lastGmailSuccessAt;
+      const gmailSkipped=page.done&&page.gmailChecked===false?true:page.done?false:account?.gmailSkipped;
+      this.store.put<AccountSyncState>('sync_accounts',connection.id,{checkpoint:page.checkpoint??null,failures:0,lastAttemptAt:this.clock.iso(),...(page.done?{lastSuccessAt:this.clock.iso()}:account?.lastSuccessAt?{lastSuccessAt:account.lastSuccessAt}:{}),...(gmailSuccess?{lastGmailSuccessAt:gmailSuccess}:{}),...(gmailSkipped?{gmailSkipped:true}:{})},row?.version??null);
       this.ledger.settle(reservation,page.consumedCalls);
      });
      result.calls+=page.consumedCalls;result.items+=page.items;

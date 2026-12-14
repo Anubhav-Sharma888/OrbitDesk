@@ -1,5 +1,28 @@
 # OrbitDesk QA report — 2026-11-01
 
+## v1 daily-use release completion (code-ready), 2026-12-14
+
+Completed all remaining local code and UI requirements from `docs/spec.md` ("First daily-use release") on `main` (synced with `v1-expanded`), with test-first verification:
+
+1. **Google Calendar 8 PM IST placeholder parity** — `GoogleCalendar.payload` now preserves `sourceTimeUnspecified: 'true'` in the whitelisted `extendedProperties.private` while continuing to drop untrusted keys. `src/ui/main.ts` labels date-only deadlines explicitly as **8 PM IST default · source time unspecified**.
+2. **Durable remote-operation boundary for manual Add to Calendar** — `task.addToCalendar` moved outside `AppService.handle`'s outer `store.atomic`, committing pending `calendar_operation` rows to `SheetRecordStore` before invoking `CalendarPort.insert`, and reconciling reminders when configured.
+3. **Triage, category ownership & export parity** — `task.update` and `task.create` accept `category` (and read-only `linkedEvent`); owner-chosen categories are protected in `task-controls` across re-imports; `ExportService` round-trips `category`, `flagReason`, `lastChange`, and `linkedEvent`; `UiState` exposes `categoryRules`.
+4. **Gmail freshness accuracy** — `SyncScheduler` tracks `lastGmailSuccessAt` separately (`gmailChecked: false` never refreshes Gmail freshness), and `AppService.withSyncHealth` surfaces `freshnessWarning` when a Gmail account fails or goes >2 hours without an actual Gmail check.
+5. **Source-update reschedule & cancellation handling** — Linked source updates changing `officialDue` record `lastChange` while keeping `plannedDue` untouched; linked source cancellations (`submissionState: 'DELETED'` or explicit cancellation notices) dismiss the task and record `lastChange` so reconciliation removes the OrbitDesk-owned event and its future reminders.
+6. **Dedicated reminders calendar & read-only linked events** — `CalendarReconciler.reconcileReminders` wires `computeReminders` (including the 14-alert exam schedule, 1-hour-before clash adjustment, and deduplication) onto `settings.remindersCalendar` under durable `reminder_link`/`reminder_operation` records, waiting for an explicit non-`other` category, cleaning up obsolete reminders on reschedule/complete/dismiss/orphan, and keeping `task.linkedEvent` strictly read-only.
+7. **UI & tracked Gate 3 gap** — `src/ui/main.ts` now exposes the **Needs review** filter tab, category/reason/change badges, category selector + keyword phrase training (`category.train`), manual **Add to Calendar** (`task.addToCalendar`), direct **Restore** (`↶`) on completed tasks (closing the Gate 3 UI gap), `freshnessWarning` display, and **Dedicated reminders calendar** configuration in Settings.
+
+Fresh verification on Node `v24.22.3`:
+- `npm run typecheck`: 0 errors
+- `npm test`: **187 passed / 187** (20 test files, 0 skipped)
+- `npm run build`: pass (`Code.gs` SHA-256 `222D5DE629EBCDDCDF367FB76C6A60E0A6193E5AEACF80BE65CCBC7365BD4B3C`, `Index.html` `D2DD3B6096C36D5C680C4E3AF5E18C174E863670FB485B15BCA40FCF0BF803B9`, `appsscript.json` `C3CCD9560D912709762E6BE6044D0C21ABC514F0647CF33C5A16A3DD272D8B6E`; isolation greps 0)
+- `npm run test:browser` (in-page harness): **18 passed / 18**
+- `npm run test:browser` (backend-driven against real `AppService` demo server): **17 passed, 1 documented skip** (AI rephrase fail-closed in demo)
+
+**Human-gated live steps still remaining (not run locally):** deploying the updated Apps Script bundle + separate **Anyone** `/oauth/secondary` web app, configuring `GOOGLE_SECONDARY_CALLBACK_URL` and `ORBITDESK_OAUTH_STATE_KEY` in Script Properties, adding the redirect URI in Google Cloud Console, live Gate 5 secondary-account/rotation/revocation verification, optional Gate 6 Groq AI, and 48–72h live observation.
+
+---
+
 Scope: development branch `develop`. The first milestone's evidence (below) was recorded at `40621a3`/`629e34a`; the corrective milestone's evidence follows in its own section. **This is a code-ready verification, not a release, deployment or security certification, and not live Google validation.**
 
 ## Corrective milestone (2) — production-integration defects, 2026-11-01

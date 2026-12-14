@@ -44,7 +44,7 @@ type Actor={kind:string;email:string};
 // Structural mirror of the scheduler's 'sync_accounts' record (not exported by
 // src/sync/scheduler.ts). lastSuccessAt exists only after a fully completed
 // page; failures add nextAttemptAt/error while preserving lastSuccessAt.
-interface SyncHealthRecord {checkpoint?:unknown;lastSuccessAt?:string;lastAttemptAt?:string;nextAttemptAt?:number;failures?:number;error?:string}
+interface SyncHealthRecord {checkpoint?:unknown;lastSuccessAt?:string;lastGmailSuccessAt?:string;gmailSkipped?:boolean;lastAttemptAt?:string;nextAttemptAt?:number;failures?:number;error?:string}
 
 const requestIdPattern=/^[-A-Za-z0-9_:.]{1,128}$/;
 const idPattern=/^[-A-Za-z0-9_:.]{1,300}$/;
@@ -55,7 +55,10 @@ const due=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('date'),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)}).strict(),
  z.object({kind:z.literal('instant'),at:z.string().min(1).max(40),zone:z.string().min(1).max(100)}).strict()
 ]);
-const decision=z.object({mode:z.enum(['automatic','review','ignore']),destinations:z.array(z.object({connectionId:z.string().min(1).max(150),calendarId:z.string().min(1).max(1024)}).strict()).max(9)}).strict();
+const destinationSchema=z.object({connectionId:z.string().min(1).max(150),calendarId:z.string().min(1).max(1024)}).strict();
+const categorySchema=z.enum(['assignment','book_return','exam','interview','meeting','other']);
+const linkedEventSchema=z.object({connectionId:z.string().min(1).max(150),calendarId:z.string().min(1).max(1024),eventId:z.string().min(1).max(1024),summary:z.string().max(300).optional()}).strict();
+const decision=z.object({mode:z.enum(['automatic','review','ignore']),destinations:z.array(destinationSchema).max(9)}).strict();
 const rule=z.object({
  id:recordId.or(z.literal('')).optional(),
  version:z.number().int().optional(),
@@ -72,14 +75,15 @@ const settings=z.object({
  aiEnabled:z.boolean(),
  aiConsent:z.boolean(),
  accountDefaults:z.record(z.string().max(150),decision),
- retentionDays:z.number().int().min(1).max(3650)
+ retentionDays:z.number().int().min(1).max(3650),
+ remindersCalendar:destinationSchema.nullable().optional()
 }).strict();
 const envelope=z.object({type:z.string().max(60),requestId,payload:z.record(z.string(),z.unknown())}).strict();
 const commandSchemas:Record<string,z.ZodType>={
  'state.get':z.object({}).strict(),
  'sync.now':z.object({}).strict(),
- 'task.create':z.object({title:z.string().max(500),notes:z.string().max(12000).optional(),due:due.optional(),plannedDue:due.optional()}).strict(),
- 'task.update':z.object({id:recordId,version:z.number().int().positive(),patch:z.object({title:z.string().optional(),notes:z.string().optional(),officialDue:due.optional(),override:decision.nullable().optional(),plannedDue:z.union([due,z.null()]).optional()}).strict()}).strict(),
+ 'task.create':z.object({title:z.string().max(500),notes:z.string().max(12000).optional(),due:due.optional(),plannedDue:due.optional(),category:categorySchema.optional()}).strict(),
+ 'task.update':z.object({id:recordId,version:z.number().int().positive(),patch:z.object({title:z.string().optional(),notes:z.string().optional(),officialDue:due.optional(),override:decision.nullable().optional(),plannedDue:z.union([due,z.null()]).optional(),category:categorySchema.optional(),linkedEvent:linkedEventSchema.nullable().optional()}).strict()}).strict(),
  'task.complete':z.object({id:recordId,version:z.number().int().positive()}).strict(),
  'task.dismiss':z.object({id:recordId,version:z.number().int().positive()}).strict(),
  'task.restore':z.object({id:recordId,version:z.number().int().positive()}).strict(),
@@ -144,6 +148,7 @@ export class AppService {
   try{
    if(type==='draft.send')return this.sendDraft(requestId,payload.data as {id:string;version:number;instruction:string});
    if(type==='sync.now')return this.manualSync();
+   if(type==='task.addToCalendar')return this.addToCalendar(payload.data as {id:string;destination:Destination});
    const outcome=this.deps.store.atomic(()=>{const result=this.dispatch(type,requestId,payload.data as Record<string,unknown>);if(result.activity)this.writeActivity(result.activity);return result});
    return {ok:true,state:this.getUiState(),value:outcome.value};
   }catch(e){
@@ -193,7 +198,8 @@ export class AppService {
   // setupChecks is the readiness seam: a nonempty result (missing credentials, a
   // storage probe that fails, ...) marks the workspace setup-required and not ready.
   const storageReady=setupRequired.length===0;
-  return {app:{mode:this.deps.mode??'live',owner:this.deps.owner,storageReady,aiConfigured,setupRequired},settings,accounts,calendars,tasks,conversations,messages,drafts,routes,activity,sources};
+  const categoryRules=this.tasks.listCategoryRules();
+  return {app:{mode:this.deps.mode??'live',owner:this.deps.owner,storageReady,aiConfigured,setupRequired},settings,accounts,calendars,tasks,conversations,messages,drafts,routes,activity,sources,categoryRules};
  }
 
  // Read-only health projection: each account's lastSync comes from the
@@ -206,14 +212,19 @@ export class AppService {
   const health=this.deps.store.get<SyncHealthRecord>('sync_accounts',account.id)?.data;
   if(!health)return account;
   const now=this.deps.clock.now();
-  let warning:string|undefined;
-  if(account.capabilities.includes('mail.read')&&health.lastSuccessAt){
-   const ageMs=now-Date.parse(health.lastSuccessAt);
-   if(ageMs>2*3600_000)warning='Recent messages may be missing (last sync was over 2 hours ago)';
+  const isMail=account.capabilities.includes('mail.read');
+  const lastSync=isMail?(typeof health.lastGmailSuccessAt==='string'?health.lastGmailSuccessAt:health.gmailSkipped?undefined:health.lastSuccessAt):health.lastSuccessAt;
+  const baseError=typeof health.error==='string'&&health.error?health.error:undefined;
+  let freshnessWarning:string|undefined;
+  if(isMail&&typeof lastSync==='string'){
+   const ageMs=now-Date.parse(lastSync);
+   if(ageMs>2*3600_000)freshnessWarning='Recent messages may be missing (last Gmail check was over 2 hours ago)';
   }
+  if(isMail&&baseError&&!freshnessWarning)freshnessWarning='Recent messages may be missing (last Gmail sync failed)';
   return {...account,
-   ...(typeof health.lastSuccessAt==='string'?{lastSync:health.lastSuccessAt}:{}),
-   ...(warning?{error:health.error?health.error+' · '+warning:warning}:typeof health.error==='string'&&health.error?{error:health.error}:{})
+   ...(typeof lastSync==='string'?{lastSync}:{}),
+   ...(baseError?{error:baseError}:{}),
+   ...(freshnessWarning?{freshnessWarning}:{})
   };
  }
 
@@ -225,23 +236,11 @@ export class AppService {
  private dispatch(type:string,requestId:string,p:Record<string,unknown>):Outcome {
   const activity=(message:string,status:Activity['status']='success'):ActivityDraft=>({kind:type,message,status});
   switch(type){
-   case 'task.create':return {value:this.tasks.create({title:p.title as string,notes:p.notes as string|undefined,officialDue:p.due as Task['officialDue']|undefined,plannedDue:p.plannedDue as Task['plannedDue']}),activity:activity('Task created')};
+   case 'task.create':return {value:this.tasks.create({title:p.title as string,notes:p.notes as string|undefined,officialDue:p.due as Task['officialDue']|undefined,plannedDue:p.plannedDue as Task['plannedDue'],category:p.category as Category|undefined}),activity:activity('Task created')};
    case 'task.update':return {value:this.updateTask(p as {id:string;version:number;patch:Record<string,unknown>}),activity:activity('Task updated')};
    case 'task.complete':return {value:this.tasks.complete(p.id as string,p.version as number),activity:activity('Task marked complete. Coursework is not submitted.')};
    case 'task.dismiss':return {value:this.tasks.dismiss(p.id as string,p.version as number),activity:activity('Task dismissed')};
    case 'task.restore':return {value:this.tasks.restore(p.id as string,p.version as number),activity:activity('Task restored')};
-   case 'task.addToCalendar':{
-    const task=this.tasks.get(p.id as string);
-    const dest=p.destination as Destination;
-    const override:RouteDecision={mode:'automatic',destinations:[dest]};
-    const updated=this.tasks.edit(task.id,task.version,{override});
-    const calendar=writableCalendarPort(this.deps.calendars);
-    if(!calendar)throw new AppError('CALENDAR_UNWRITABLE','No writable calendar port is configured in this environment');
-    const reconciler=new CalendarReconciler(this.deps.store,calendar,this.deps.clock,this.deps.ids);
-    const reconcile=reconciler.reconcile(updated,override);
-    if(reconcile.status==='blocked')throw new AppError('CALENDAR_UNWRITABLE',reconcile.error??'Calendar write was not permitted');
-    return {value:{task:reconcile.task,reconcile},activity:activity('Added to calendar')};
-   }
    case 'category.train':{
     const rule=this.tasks.trainCategoryRule(p.phrase as string,p.category as Category);
     return {value:rule,activity:activity('Category rule saved: '+p.phrase)};
@@ -303,9 +302,9 @@ export class AppService {
 
  private updateTask(p:{id:string;version:number;patch:Record<string,unknown>}):Task {
   const patch=p.patch??{};
-  const known=['title','notes','officialDue','override','plannedDue'];
+  const known=['title','notes','officialDue','override','plannedDue','category','linkedEvent'];
   if(Object.keys(patch).some(k=>!known.includes(k)))throw new AppError('INVALID_INPUT','Unsupported task change');
-  const editKeys=['title','notes','officialDue','override'].filter(k=>patch[k]!==undefined);
+  const editKeys=['title','notes','officialDue','override','category','linkedEvent'].filter(k=>patch[k]!==undefined);
   if(!editKeys.length&&patch.plannedDue===undefined)throw new AppError('INVALID_INPUT','Choose a task change to save');
   let task:Task;
   if(editKeys.length){
@@ -315,6 +314,25 @@ export class AppService {
   }else task=this.tasks.get(p.id);
   if(patch.plannedDue!==undefined)task=this.tasks.reschedule(p.id,task.version,patch.plannedDue as Due|null);
   return task;
+ }
+
+ private addToCalendar(p:{id:string;destination:Destination}):RpcResponse {
+  // Runs outside an outer store.atomic so CalendarReconciler commits each
+  // pending calendar_operation row durably BEFORE invoking the Google Calendar API.
+  const calendar=writableCalendarPort(this.deps.calendars);
+  if(!calendar)throw new AppError('CALENDAR_UNWRITABLE','No writable calendar port is configured in this environment');
+  const override:RouteDecision={mode:'automatic',destinations:[p.destination]};
+  const updated=this.deps.store.atomic(()=>{
+   const task=this.tasks.get(p.id);
+   return this.tasks.edit(task.id,task.version,{override});
+  });
+  const reconciler=new CalendarReconciler(this.deps.store,calendar,this.deps.clock,this.deps.ids);
+  const reconcile=reconciler.reconcile(updated,override);
+  if(reconcile.status==='blocked')throw new AppError('CALENDAR_UNWRITABLE',reconcile.error??'Calendar write was not permitted');
+  const remindersCalendar=this.readSettings().remindersCalendar;
+  const reminders=remindersCalendar?reconciler.reconcileReminders(reconcile.task,override,remindersCalendar):undefined;
+  this.writeActivity({kind:'task.addToCalendar',message:'Added to calendar',status:reconcile.status==='conflict'||reconcile.status==='unknown'?'blocked':'success'});
+  return {ok:true,state:this.getUiState(),value:{task:reconcile.task,reconcile,...(reminders?{reminders}:{})}};
  }
 
  private sendDraft(requestId:string,p:{id:string;version:number;instruction:string}):RpcResponse {
@@ -449,49 +467,30 @@ export class AppService {
   // against the stored sources, never guessed from titles alone.
   const sources=this.deps.store.list<UiState['sources'][number]>('sources').map(r=>r.data);
   const reconciler=new CalendarReconciler(this.deps.store,calendar,this.deps.clock,this.deps.ids);
-  const linkedTasks=new Set(this.deps.store.list<{taskId:string}>('calendar_link').map(r=>r.data.taskId));
+  const linkedTasks=new Set([
+   ...this.deps.store.list<{taskId:string}>('calendar_link').map(r=>r.data.taskId),
+   ...this.deps.store.list<{taskId:string}>('reminder_link').map(r=>r.data.taskId)
+  ]);
   const candidates=this.tasks.list()
    .filter(t=>!t.importedUnreviewed&&(t.status==='open'||linkedTasks.has(t.id)))
    .sort((a,b)=>a.createdAt===b.createdAt?(a.id<b.id?-1:1):(a.createdAt<b.createdAt?-1:1)); // oldest first
-  // A task that disappeared while still owning calendar links (its import was
-  // merged away into a duplicate, or its row was removed mid-pass) must not
-  // strand its managed events: synthesize a cleanup candidate so the pass
-  // removes the OrbitDesk-owned mappings exactly as it would for a dismissed
-  // task. The reconciler needs no task row for cleanup — ownership comes from
-  // the link row itself.
   const candidateIds=new Set(candidates.map(t=>t.id));
-  // Orphans are link-owning task ids with NO task row at all (e.g. a merge
-  // loser). A linked task whose row exists but is quarantined
-  // (importedUnreviewed) is deliberately left untouched — pause semantics,
-  // not cleanup — so it must not be mistaken for an orphan.
-  const orphanIds=[...new Set(this.deps.store.list<{taskId:string}>('calendar_link').map(r=>r.data.taskId))]
+  const orphanIds=[...linkedTasks]
    .filter(id=>!candidateIds.has(id)&&!this.deps.store.get('tasks',id));
   const orphans=new Set(orphanIds);
   for(const id of orphanIds)candidates.push({id,version:0,title:'',notes:'',status:'complete',kind:'manual',officialDue:{kind:'unknown'},sourceRefs:[],confidence:'clear',createdAt:'',updatedAt:''});
   candidates.sort((a,b)=>a.createdAt===b.createdAt?(a.id<b.id?-1:1):(a.createdAt<b.createdAt?-1:1));
-  // Durable fair rotation: begin the bounded pass after the task the previous
-  // pass processed last, so later tasks are considered even when older tasks
-  // stay open, unchanged, blocked or review-only. The cursor is written on its
-  // own after the pass (durable; a crashed pass simply re-picks the same set).
   const cursor=this.deps.store.get<{last?:string}>('reconcile_cursor','owner')?.data.last??'';
   const cursorIndex=candidates.findIndex(t=>t.createdAt+':'+t.id===cursor);
   const start=cursorIndex<0?0:cursorIndex+1;
   const rotated=start>0?candidates.slice(start).concat(candidates.slice(0,start)):candidates;
   const evaluated=rotated.map(task=>{
-   // Orphaned-link cleanup candidates carry no task row: their decision is a
-   // synthetic ignore so the reconciler removes the OrbitDesk-owned mappings
-   // (ownership comes from the link row, so no destination is guessed).
    if(orphans.has(task.id))return {task,decision:{decision:{mode:'ignore' as const,destinations:[]},reason:'Orphaned calendar links',errors:[]}};
    return {task,decision:decideRoute(task,{rules,sources,accountDefaults:settings.accountDefaults})};
-  }).filter(entry=>entry.decision.decision.mode!=='review'); // review/pause never writes and keeps existing events
+  }).filter(entry=>entry.decision.decision.mode!=='review'||Boolean(entry.task.linkedEvent)); // review/pause never writes unless linkedEvent schedules reminders
   const pass=evaluated.slice(0,MAX_RECONCILE_TASKS),deferred=evaluated.length-pass.length;
   const counts={events:0,synced:0,conflict:0,attention:0,skipped:0};
   const issues:string[]=[];
-  // Supersession fencing: the lease is re-checked BEFORE each task so a pass
-  // whose lease expired and was taken over stops initiating NEW operations
-  // (a stale worker must not resurrect events that the current holder just
-  // removed). An operation already in flight still completes and records its
-  // durable outcome — prevention of new work, not un-sending requests.
   const leaseToken=this.reconcileLeaseToken;
   const leaseHeld=():boolean=>{
    const row=this.deps.store.get<{expires:number;token?:string}>('reconcile_lease','owner');
@@ -500,16 +499,18 @@ export class AppService {
   let processed=0,supersededAfter=-1;
   for(const {task,decision} of pass){
    if(!leaseHeld()){supersededAfter=processed;break}
-   // Every non-review task reaches the reconciler: 'automatic' keeps the
-   // managed event in step, while ignore/complete/dismiss transitions clean
-   // up the OrbitDesk-owned mapping (the reconciler returns 'skipped' for
-   // no-op cases such as an unknown due time).
    const result=reconciler.reconcile(task,decision.decision);
    if(result.status==='synced'){counts.synced++;counts.events+=result.eventIds.length}
    else if(result.status==='skipped')counts.skipped++;
    else if(result.status==='conflict')counts.conflict++;
    else counts.attention++; // blocked or unknown outcomes need owner attention
    if(result.error&&issues.length<3)issues.push(result.error.slice(0,140));
+   if(leaseHeld()&&(settings.remindersCalendar||this.deps.store.list<{taskId:string}>('reminder_link').some(r=>r.data.taskId===task.id))){
+    const rem=reconciler.reconcileReminders(result.task,decision.decision,settings.remindersCalendar);
+    if(rem.status==='conflict')counts.conflict++;
+    else if(rem.status==='blocked'||rem.status==='unknown')counts.attention++;
+    if(rem.error&&issues.length<3)issues.push(rem.error.slice(0,140));
+   }
    processed++;
   }
   if(pass.length&&supersededAfter<0){
@@ -536,20 +537,24 @@ export class AppService {
   if(input.aiEnabled&&!input.aiConsent)throw new AppError('INVALID_INPUT','Give explicit data-processing consent before enabling AI');
   const accountDefaults:Record<string,ReturnType<typeof normalizeDecision>>={};
   for(const [connection,decision] of Object.entries(input.accountDefaults))accountDefaults[connection]=normalizeDecision(decision);
+  const remindersCalendar=input.remindersCalendar?{connectionId:input.remindersCalendar.connectionId,calendarId:input.remindersCalendar.calendarId}:null;
   const row=this.deps.store.get<Settings>('settings','owner');
-  const saved=this.deps.store.put('settings','owner',{...input,accountDefaults},row?.version??null);
+  const saved=this.deps.store.put('settings','owner',{...input,accountDefaults,remindersCalendar},row?.version??null);
   return saved.data;
  }
 
  private readSettings():Settings {
   const data=this.deps.store.get<Partial<Settings>>('settings','owner')?.data??{};
+  const rc=data.remindersCalendar;
+  const remindersCalendar=rc&&typeof rc.connectionId==='string'&&rc.connectionId&&typeof rc.calendarId==='string'&&rc.calendarId?{connectionId:rc.connectionId,calendarId:rc.calendarId}:null;
   return {
    timeZone:typeof data.timeZone==='string'&&data.timeZone?data.timeZone:'Asia/Kolkata',
    automationEnabled:data.automationEnabled===true,
    aiEnabled:data.aiEnabled===true,
    aiConsent:data.aiConsent===true,
    accountDefaults:data.accountDefaults&&typeof data.accountDefaults==='object'?data.accountDefaults:{},
-   retentionDays:typeof data.retentionDays==='number'&&Number.isFinite(data.retentionDays)?data.retentionDays:90
+   retentionDays:typeof data.retentionDays==='number'&&Number.isFinite(data.retentionDays)?data.retentionDays:90,
+   ...(remindersCalendar?{remindersCalendar}:{})
   };
  }
 
