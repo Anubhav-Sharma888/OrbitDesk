@@ -1,5 +1,5 @@
 import type { Capability, Category, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
-import { heroOrbitGraphic, icon, orbitMark, type IconName } from './icons.js';
+import { icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call } from './rpc-client.js';
 
 const categoryLabels: Record<Category, string> = {
@@ -32,7 +32,7 @@ const viewIcons: Record<View, IconName> = {
   Settings: 'settings',
 };
 const viewEyebrows: Record<View, string> = {
-  Dashboard: 'A little clarity, every day',
+  Dashboard: 'Your living workspace',
   Tasks: 'Official deadlines · separate personal plans',
   Chat: 'Saved privately across your devices',
   Replies: 'Your words · explicit exact-version send',
@@ -42,21 +42,20 @@ const viewEyebrows: Record<View, string> = {
   Settings: 'Preferences · reminders · portable JSON backup',
 };
 const viewHeadings: Record<View, string> = {
-  Dashboard: 'Dashboard',
+  Dashboard: 'Your Living Orbit',
   Tasks: 'Tasks & Triage',
   Chat: 'Chat',
   Replies: 'Replies',
-  Accounts: 'Accounts',
+  Accounts: 'Connected Orbit',
   Routing: 'Routing',
   Activity: 'Activity',
-  Settings: 'Settings',
+  Settings: 'Preferences & Safety',
 };
-const mobilePrimaryViews: View[] = ['Dashboard', 'Tasks', 'Chat'];
 const mobileMoreViews: { view: View; hint: string }[] = [
-  { view: 'Replies', hint: 'Drafts & safe send' },
+  { view: 'Replies', hint: 'Drafts & exact safe send' },
   { view: 'Accounts', hint: 'Google grants & calendars' },
-  { view: 'Routing', hint: 'Calendar rules' },
-  { view: 'Activity', hint: 'Sync & action log' },
+  { view: 'Routing', hint: 'Calendar routing rules' },
+  { view: 'Activity', hint: 'Sync & action history' },
   { view: 'Settings', hint: 'Reminders, timezone & backup' },
 ];
 
@@ -67,6 +66,7 @@ let problem = '';
 let busy = false;
 let taskFilter = 'open';
 let selectedTask = '';
+let selectedDay = '';
 let selectedChat = '';
 let selectedDraft = '';
 let selectedRule = '';
@@ -122,7 +122,7 @@ function panel(title?: string, subtitle?: string): HTMLElement {
   return p;
 }
 
-function empty(title: string, text: string, glyph: IconName = 'dashboard'): HTMLDivElement {
+function empty(title: string, text: string, glyph: IconName = 'spark'): HTMLDivElement {
   const n = el('div', 'empty');
   const sym = el('div', 'empty-symbol');
   sym.append(icon(glyph, 20));
@@ -226,18 +226,65 @@ function dueLabel(due?: Due): string {
   return `${dateLabel(due.at)} · ${due.zone}`;
 }
 
+function taskDateKey(t: Task): string | null {
+  const d = t.plannedDue || t.officialDue;
+  if (d.kind === 'date') return d.date;
+  if (d.kind === 'instant') return d.at.slice(0, 10);
+  return null;
+}
+
+function taskVisual(t: Task): { glyph: IconName; tone: string; dotColor: string; badgeKind: string } {
+  if (t.status === 'complete') return { glyph: 'book', tone: 'done', dotColor: '#64748b', badgeKind: '' };
+  if (t.category === 'exam') return { glyph: 'cap', tone: 'exam', dotColor: '#ff6b4a', badgeKind: 'coral' };
+  if (t.category === 'interview') return { glyph: 'spark', tone: 'interview', dotColor: '#10e8b8', badgeKind: 'teal' };
+  if (t.category === 'assignment' || t.kind === 'classroom') return { glyph: 'tasks', tone: 'assignment', dotColor: '#8b5cf6', badgeKind: 'purple' };
+  if (t.category === 'book_return') return { glyph: 'book', tone: 'book_return', dotColor: '#38bdf8', badgeKind: 'blue' };
+  if (t.category === 'meeting') return { glyph: 'calendar', tone: 'meeting', dotColor: '#f472b6', badgeKind: 'purple' };
+  if (isReviewTask(t)) return { glyph: 'bell', tone: 'review', dotColor: '#ffb020', badgeKind: 'amber' };
+  return { glyph: 'spark', tone: 'manual', dotColor: '#22d3ee', badgeKind: 'teal' };
+}
+
+function categoryTile(t: Task, size: '' | 'sm' | 'lg' = ''): HTMLDivElement {
+  const v = taskVisual(t);
+  const box = el('div', `cat-tile ${v.tone} ${size}`.trim());
+  box.append(icon(v.glyph, size === 'lg' ? 21 : size === 'sm' ? 15 : 18));
+  return box;
+}
+
 function isReviewTask(t: Task): boolean {
   return t.status === 'open' && (t.confidence === 'review' || t.officialDue.kind === 'unknown' || !t.category || t.category === 'other');
 }
 
 function latestSyncSummary(s: UiState): { text: string; warn: boolean } {
-  if (s.app.mode === 'demo') return { text: 'Sample workspace', warn: false };
+  if (s.app.mode === 'demo') return { text: 'Sample orbit', warn: false };
   const timestamps = s.accounts.map(a => a.lastSync).filter((x): x is string => Boolean(x)).sort();
   const hasWarn = s.accounts.some(a => a.status === 'reconnect' || a.status === 'blocked');
-  if (timestamps.length) {
-    return { text: `Last sync · ${dateLabel(timestamps[timestamps.length - 1])}`, warn: hasWarn };
+  if (timestamps.length) return { text: `Orbit synced · ${dateLabel(timestamps[timestamps.length - 1])}`, warn: hasWarn };
+  return { text: hasWarn ? 'Account needs reconnect' : 'Private orbit', warn: hasWarn };
+}
+
+function buildWeekDays(tasksList: Task[]): { key: string; dayName: string; dayNum: string; dots: string[] }[] {
+  const dated = tasksList
+    .filter(t => t.status === 'open')
+    .map(taskDateKey)
+    .filter((k): k is string => Boolean(k))
+    .sort();
+  const baseStr = dated[0] || new Date().toISOString().slice(0, 10);
+  const [y, m, d] = baseStr.split('-').map(Number);
+  const base = new Date(Date.UTC(y, m - 1, d));
+  const start = new Date(base.getTime() - 1 * 86400_000);
+  const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const out: { key: string; dayName: string; dayNum: string; dots: string[] }[] = [];
+  for (let i = 0; i < 7; i++) {
+    const dt = new Date(start.getTime() + i * 86400_000);
+    const key = dt.toISOString().slice(0, 10);
+    const dots = tasksList
+      .filter(t => t.status === 'open' && taskDateKey(t) === key)
+      .slice(0, 3)
+      .map(t => taskVisual(t).dotColor);
+    out.push({ key, dayName: dayNames[dt.getUTCDay()], dayNum: String(dt.getUTCDate()), dots });
   }
-  return { text: hasWarn ? 'Account needs reconnect' : 'Private workspace', warn: hasWarn };
+  return out;
 }
 
 function makeDue(label: string, due?: Due) {
@@ -339,12 +386,7 @@ function navigate(next: View, resetTask = true) {
 }
 
 function triggerSync() {
-  perform(
-    'sync.now',
-    {},
-    undefined,
-    state?.app.mode === 'demo' ? 'Demo sync complete. Sample data only.' : 'Sync requested.'
-  );
+  perform('sync.now', {}, undefined, state?.app.mode === 'demo' ? 'Demo sync complete. Sample data only.' : 'Sync requested.');
 }
 
 function renderAlerts() {
@@ -365,16 +407,12 @@ function renderAlerts() {
 function render() {
   if (!state) {
     root.replaceChildren(
-      empty(
-        problem ? 'Workspace unavailable' : 'Opening your workspace',
-        problem || 'Loading saved tasks and conversations…',
-        'sync'
-      )
+      empty(problem ? 'Workspace unavailable' : 'Opening your orbit', problem || 'Loading saved tasks and conversations…', 'sync')
     );
     if (problem) {
       const wrap = el('div', 'empty');
       wrap.style.paddingTop = '0';
-      wrap.append(button('Try again', () => perform('state.get')));
+      wrap.append(button('Try again', () => perform('state.get'), 'button primary'));
       root.append(wrap);
     }
     return;
@@ -382,26 +420,35 @@ function render() {
 
   const s = state;
   const reviewCount = s.tasks.filter(isReviewTask).length;
+  const draftCount = s.drafts.filter(d => d.status === 'draft').length;
   const syncInfo = latestSyncSummary(s);
   const initial = s.app.owner[0]?.toUpperCase() || 'O';
 
   root.replaceChildren();
   const shell = el('div', 'shell');
 
-  // Mobile sticky top app bar (hidden on desktop)
+  // Mobile sticky top bar
   const mobileTop = el('header', 'mobile-topbar');
   const mLeft = el('div', 'mobile-topbar-left');
-  if (view === 'Dashboard') mLeft.append(orbitMark(26));
+  if (view === 'Dashboard') {
+    const orb = el('div', 'brand-orb');
+    orb.append(orbitMark(20));
+    mLeft.append(orb);
+  }
   mLeft.append(el('span', 'mobile-topbar-title', view === 'Dashboard' ? 'OrbitDesk' : view));
   const mRight = el('div', 'mobile-topbar-right');
   add(mRight, iconBtn('sync', triggerSync, 'Sync now', 'mobile-sync-btn', 16), el('div', 'owner-avatar', initial));
   add(mobileTop, mLeft, mRight);
 
-  // Desktop fixed sidebar (hidden on mobile)
+  // Desktop fixed obsidian sidebar
   const sidebar = el('aside', 'sidebar');
   const brand = el('div', 'brand');
-  add(brand, orbitMark(28), el('span', '', 'OrbitDesk'));
-  add(sidebar, brand, el('p', 'sidebar-caption', 'Personal workspace'));
+  const brandOrb = el('div', 'brand-orb');
+  brandOrb.append(orbitMark(22));
+  const brandCopy = el('div');
+  add(brandCopy, el('div', 'brand-name', 'OrbitDesk'), el('div', 'brand-sub', 'Living workspace'));
+  add(brand, brandOrb, brandCopy);
+  sidebar.append(brand);
 
   const nav = el('nav', 'navigation');
   nav.setAttribute('aria-label', 'Workspace');
@@ -409,9 +456,13 @@ function render() {
     const b = button('', () => navigate(v), `nav-item ${view === v ? 'active' : ''}`, v);
     b.append(icon(viewIcons[v], 18), el('span', 'nav-label', v));
     if (v === 'Tasks' && reviewCount > 0) {
-      const count = badge(String(reviewCount), 'amber');
-      count.setAttribute('aria-hidden', 'true');
-      b.append(count);
+      const c = badge(String(reviewCount), 'amber');
+      c.setAttribute('aria-hidden', 'true');
+      b.append(c);
+    } else if (v === 'Replies' && draftCount > 0) {
+      const c = badge(String(draftCount), 'purple');
+      c.setAttribute('aria-hidden', 'true');
+      b.append(c);
     }
     if (view === v) b.setAttribute('aria-current', 'page');
     nav.append(b);
@@ -419,11 +470,13 @@ function render() {
 
   const sidebarEnd = el('div', 'sidebar-end');
   const ownerMeta = el('div', 'owner-meta');
-  add(ownerMeta, el('div', 'owner-copy', s.app.owner), badge(s.app.mode === 'demo' ? 'Demo' : 'Private', 'teal'));
+  const ownerStatus = el('span', 'owner-status');
+  add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
+  add(ownerMeta, el('div', 'owner-copy', s.app.owner), ownerStatus);
   add(sidebarEnd, el('div', 'owner-avatar', initial), ownerMeta);
   add(sidebar, nav, sidebarEnd);
 
-  // Main column
+  // Main area
   const main = el('main', 'main');
   const top = el('header', 'topbar');
   const topTitle = el('div');
@@ -432,6 +485,11 @@ function render() {
   const pill = el('span', 'sync-pill');
   add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
   add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
+  if (view !== 'Tasks') {
+    const quickAdd = button('', () => taskDialog(), 'button primary', 'Quick task');
+    quickAdd.append(icon('plus', 15), el('span', '', 'Quick task'));
+    actions.append(quickAdd);
+  }
   add(top, topTitle, actions);
   main.append(top);
 
@@ -483,43 +541,35 @@ function render() {
       break;
   }
 
-  // Mobile Material 3 FAB (Dashboard & Tasks list — hidden while inspecting a task)
-  const fab =
-    view === 'Dashboard' || (view === 'Tasks' && !selectedTask)
-      ? iconBtn('plus', () => taskDialog(), 'New task', 'mobile-fab', 22)
-      : null;
-
-  // Mobile Material 3 bottom navigation bar (4 tabs)
-  const mobileNav = el('nav', 'mobile-nav');
-  mobileNav.setAttribute('aria-label', 'Mobile navigation');
-  mobilePrimaryViews.forEach(v => {
+  // Mobile Floating Liquid-Glass Pill Dock (Dashboard, Tasks, + Orb, Chat, More)
+  const dock = el('nav', 'mobile-dock');
+  dock.setAttribute('aria-label', 'Mobile navigation');
+  const mkDockBtn = (v: View) => {
     const active = view === v && !mobileMoreOpen;
-    const item = button('', () => navigate(v), `mobile-nav-item ${active ? 'active' : ''}`, v);
-    const pillWrap = el('span', 'mobile-nav-pill');
-    pillWrap.append(icon(viewIcons[v], 20));
-    item.append(pillWrap, el('span', '', v));
+    const item = button('', () => navigate(v), `dock-item ${active ? 'active' : ''}`, v);
+    item.append(icon(viewIcons[v], 18), el('span', '', v));
     if (active) item.setAttribute('aria-current', 'page');
-    mobileNav.append(item);
-  });
-  const isMoreActive = mobileMoreOpen || !mobilePrimaryViews.includes(view);
+    return item;
+  };
+  dock.append(mkDockBtn('Dashboard'), mkDockBtn('Tasks'));
+  const centerOrb = iconBtn('plus', () => taskDialog(), 'New task', 'dock-orb-add', 22);
+  dock.append(centerOrb, mkDockBtn('Chat'));
+  const moreActive = mobileMoreOpen || !['Dashboard', 'Tasks', 'Chat'].includes(view);
   const moreBtn = button(
     '',
     () => {
       mobileMoreOpen = !mobileMoreOpen;
       render();
     },
-    `mobile-nav-item ${isMoreActive ? 'active' : ''}`,
+    `dock-item ${moreActive ? 'active' : ''}`,
     'More'
   );
-  const morePill = el('span', 'mobile-nav-pill');
-  morePill.append(icon('more', 20));
-  moreBtn.append(morePill, el('span', '', 'More'));
+  moreBtn.append(icon('more', 18), el('span', '', 'More'));
   moreBtn.setAttribute('aria-expanded', String(mobileMoreOpen));
-  mobileNav.append(moreBtn);
+  dock.append(moreBtn);
 
-  add(shell, mobileTop, sidebar, main, fab, mobileNav);
+  add(shell, mobileTop, sidebar, main, dock);
 
-  // Mobile "More" bottom sheet
   if (mobileMoreOpen) {
     const backdrop = el('div', 'mobile-more-backdrop');
     backdrop.addEventListener('click', e => {
@@ -531,14 +581,9 @@ function render() {
     const sheet = el('div', 'mobile-more-sheet');
     sheet.setAttribute('role', 'menu');
     sheet.setAttribute('aria-label', 'More workspace views');
-    add(sheet, el('div', 'sheet-handle'));
+    sheet.append(el('div', 'sheet-handle'));
     mobileMoreViews.forEach(entry => {
-      const item = button(
-        '',
-        () => navigate(entry.view),
-        `sheet-item ${view === entry.view ? 'active' : ''}`,
-        entry.view
-      );
+      const item = button('', () => navigate(entry.view), `sheet-item ${view === entry.view ? 'active' : ''}`, entry.view);
       add(item, icon(viewIcons[entry.view], 18), el('span', '', entry.view), el('span', 'sheet-item-sub', entry.hint));
       sheet.append(item);
     });
@@ -553,129 +598,227 @@ function render() {
 function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean }) {
   const s = state!;
   const open = s.tasks.filter(t => t.status === 'open');
+  const completed = s.tasks.filter(t => t.status === 'complete');
   const review = open.filter(isReviewTask);
   const draftsCount = s.drafts.filter(d => d.status === 'draft').length;
   const accountCount = new Set(s.accounts.map(a => a.email.toLowerCase())).size;
-  const issueCount = s.accounts.filter(a => a.status === 'reconnect' || a.status === 'blocked').length;
+  const classroomCount = open.filter(t => t.kind === 'classroom').length;
+  const totalTracked = open.length + completed.length;
+  const momentumPct = totalTracked > 0 ? Math.round((completed.length / totalTracked) * 100) : 0;
 
-  const hero = el('section', 'welcome');
-  const words = el('div', 'welcome-copy');
-  const mPill = el('span', 'hero-mobile-pill');
-  add(mPill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
+  // 1. Living Orbit Hero (connected focal core)
+  const hero = el('section', 'living-hero');
+  const copy = el('div', 'hero-copy');
+  const tags = el('div', 'hero-tags');
   add(
-    words,
-    mPill,
-    el('p', 'eyebrow', 'Your day, in orbit'),
-    el('h2', '', 'A calmer place to start.'),
+    tags,
+    badge(`${accountCount} ACCOUNT${accountCount === 1 ? '' : 'S'} ORBITING`, 'teal'),
+    badge(s.settings.automationEnabled ? 'AUTOMATION ACTIVE' : 'AUTOMATION PAUSED', s.settings.automationEnabled ? 'teal' : 'amber')
+  );
+  add(
+    copy,
+    tags,
+    el('h2', '', 'Everything in one living orbit.'),
     el(
       'p',
       'muted',
-      'Triaged Gmail, Classroom deadlines, and category reminders in one private workspace. You stay in control of every calendar write and reply send.'
+      'Gmail deadlines, Classroom coursework, and category reminders converge into one calm focal hub—you stay in control of every calendar write and reply.'
     )
   );
-  add(hero, words, heroOrbitGraphic());
+  const ctas = el('div', 'hero-ctas');
+  add(
+    ctas,
+    button(
+      review.length ? `Review ${review.length} flagged item${review.length === 1 ? '' : 's'}` : 'Open all tasks',
+      () => {
+        taskFilter = review.length ? 'review' : 'open';
+        navigate('Tasks');
+      },
+      'button primary'
+    ),
+    button('Manage accounts', () => navigate('Accounts'), 'button secondary')
+  );
+  copy.append(ctas);
+
+  // Interactive 3D Orbit Core + clickable satellite nodes
+  const stage = el('div', 'orbit-stage');
+  add(stage, el('div', 'orbit-aura'), el('div', 'orbit-ring r1'), el('div', 'orbit-ring r2'), el('div', 'orbit-core-sphere'));
+  const mkSat = (label: string, cls: string, onClick: () => void) => {
+    const b = button('', onClick, `sat-node ${cls}`);
+    add(b, el('span', 'sat-dot'), el('span', '', label));
+    return b;
+  };
+  add(
+    stage,
+    mkSat(`Gmail · ${accountCount}`, 's-gmail', () => navigate('Accounts')),
+    mkSat(classroomCount ? `Classroom · ${classroomCount}` : 'Classroom', 's-class', () => navigate('Tasks')),
+    mkSat(`Calendars · ${s.calendars.length}`, 's-cal', () => navigate('Routing')),
+    mkSat(draftsCount ? `Replies · ${draftsCount}` : 'Replies', 's-reply', () => navigate('Replies'))
+  );
+  hero.addEventListener('pointermove', e => {
+    const r = hero.getBoundingClientRect();
+    const dx = ((e.clientX - r.left) / r.width - 0.5) * 10;
+    const dy = ((e.clientY - r.top) / r.height - 0.5) * 8;
+    stage.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+  });
+  hero.addEventListener('pointerleave', () => {
+    stage.style.transform = '';
+  });
+  add(hero, copy, stage);
   host.append(hero);
 
-  const stats = el('div', 'stats');
-  const kpis: { label: string; value: number; meta: string; color: string; action: () => void }[] = [
-    {
-      label: 'Open tasks',
-      value: open.length,
-      meta: `${Math.max(0, open.length - review.length)} clearly dated · ${review.length} in review`,
-      color: 'teal',
-      action: () => {
-        taskFilter = 'open';
-        navigate('Tasks');
+  // 2. Bento Middle Row: Interactive 7-Day Strip + Live Momentum Donut + Live Category Bars
+  const mid = el('div', 'bento-mid');
+
+  const weekCard = el('section', 'bento-card');
+  const wHead = el('div', 'week-head');
+  add(
+    wHead,
+    el('h2', '', "This week's horizon"),
+    selectedDay
+      ? button('Show all days', () => {
+          selectedDay = '';
+          render();
+        }, 'text-button')
+      : el('span', 'xs subtle', s.settings.timeZone)
+  );
+  const weekStrip = el('div', 'week-strip');
+  const days = buildWeekDays(s.tasks);
+  const activeKey = selectedDay || days[1]?.key || '';
+  days.forEach(d => {
+    const pillBtn = button(
+      '',
+      () => {
+        selectedDay = selectedDay === d.key ? '' : d.key;
+        render();
       },
-    },
-    {
-      label: 'Needs review',
-      value: review.length,
-      meta: 'Missing category or date',
-      color: 'amber',
-      action: () => {
-        taskFilter = 'review';
-        navigate('Tasks');
-      },
-    },
-    {
-      label: 'Reply drafts',
-      value: draftsCount,
-      meta: 'Waiting for exact send approval',
-      color: 'purple',
-      action: () => navigate('Replies'),
-    },
-    {
-      label: 'Accounts',
-      value: accountCount,
-      meta: s.app.mode === 'demo' ? 'Sample connections' : issueCount ? `${issueCount} reconnect required` : 'All active connections healthy',
-      color: 'blue',
-      action: () => navigate('Accounts'),
-    },
-  ];
-  kpis.forEach(item => {
-    const card = button('', item.action, 'stat');
-    add(card, el('span', 'stat-label', item.label), el('strong', item.color, String(item.value)), el('span', 'stat-meta', item.meta));
-    stats.append(card);
+      `day-pill ${activeKey === d.key ? 'active' : ''}`,
+      `${d.dayName} ${d.dayNum}`
+    );
+    const dots = el('span', 'day-dots');
+    d.dots.forEach(col => {
+      const dot = el('span', 'day-dot');
+      dot.style.background = col;
+      dots.append(dot);
+    });
+    add(pillBtn, el('span', 'day-pill-name', d.dayName), el('span', 'day-pill-num', d.dayNum), dots);
+    weekStrip.append(pillBtn);
   });
-  host.append(stats);
+  add(weekCard, wHead, weekStrip);
 
+  // Momentum Donut Ring Card
+  const momCard = el('section', 'bento-card momentum-card');
+  const ringWrap = el('div', 'momentum-ring-wrap');
+  add(ringWrap, momentumRing(momentumPct, 84), el('span', 'momentum-ring-val', `${momentumPct}%`));
+  const momInfo = el('div', 'momentum-info');
+  add(
+    momInfo,
+    el('p', 'eyebrow', 'Orbit momentum'),
+    el('p', 'momentum-big', `${open.length} open · ${completed.length} done`),
+    el('p', 'xs muted', `${review.length} need review · ${draftsCount} reply draft${draftsCount === 1 ? '' : 's'}`)
+  );
+  add(momCard, ringWrap, momInfo);
+
+  // Live Category Sparkline Card
+  const barCard = el('section', 'bento-card');
+  barCard.append(el('p', 'eyebrow', 'By category'));
+  const barStack = el('div', 'cat-bars');
+  const barDefs: { label: string; count: number; gradient: string }[] = [
+    { label: 'Exams', count: open.filter(t => t.category === 'exam').length, gradient: 'linear-gradient(90deg,#ff6b4a,#ffb020)' },
+    { label: 'Assignments', count: open.filter(t => t.category === 'assignment' || t.kind === 'classroom').length, gradient: 'linear-gradient(90deg,#8b5cf6,#6366f1)' },
+    { label: 'Interviews', count: open.filter(t => t.category === 'interview' || t.category === 'meeting').length, gradient: 'linear-gradient(90deg,#10e8b8,#22d3ee)' },
+    { label: 'Needs review', count: review.length, gradient: 'linear-gradient(90deg,#ffb020,#f472b6)' },
+  ];
+  const maxBar = Math.max(1, ...barDefs.map(b => b.count));
+  barDefs.forEach(b => {
+    const row = el('div', 'cat-bar-row');
+    const track = el('div', 'cat-bar-track');
+    const fill = el('div', 'cat-bar-fill');
+    fill.style.width = `${b.count ? Math.max(14, Math.round((b.count / maxBar) * 100)) : 6}%`;
+    fill.style.background = b.count ? b.gradient : 'rgba(255,255,255,0.12)';
+    track.append(fill);
+    add(row, el('span', 'cat-bar-label', `${b.label} (${b.count})`), track);
+    barStack.append(row);
+  });
+  barCard.append(barStack);
+
+  add(mid, weekCard, momCard, barCard);
+  host.append(mid);
+
+  // 3. Bottom Bento Split: Visual Up Next Timeline + Connected Orbit Health
   const grid = el('div', 'columns');
-
   const upNext = panel();
   const upHead = el('div', 'panel-head');
-  add(upHead, el('h2', '', 'Up next'), button('View all tasks →', () => navigate('Tasks'), 'text-button'));
+  const visibleTasks = selectedDay ? open.filter(t => taskDateKey(t) === selectedDay) : open;
+  add(
+    upHead,
+    el('h2', '', selectedDay ? `Scheduled for ${selectedDay}` : 'Up next on your timeline'),
+    button(`View all ${open.length} tasks →`, () => navigate('Tasks'), 'text-button')
+  );
   upNext.append(upHead);
-  if (!open.length) {
-    upNext.append(empty('Room to breathe', 'Add a task to start planning.', 'tasks'));
+  if (!visibleTasks.length) {
+    upNext.append(
+      empty(
+        selectedDay ? 'Clear horizon on this day' : 'Room to breathe',
+        selectedDay ? 'Click the day pill again to see all open items.' : 'Add a task to start planning your orbit.',
+        'tasks'
+      )
+    );
   } else {
     const list = el('div', 'task-list');
-    open.slice(0, 4).forEach(t => list.append(taskRow(t)));
+    visibleTasks.slice(0, 4).forEach(t => list.append(taskRow(t)));
     upNext.append(list);
   }
 
-  const side = panel('Workspace & sync health', s.app.mode === 'demo' ? 'Simulated sample connections. No live Google data is accessed.' : 'Saved privately in your workspace sheet across devices.');
+  const side = panel(
+    'Connected orbit health',
+    s.app.mode === 'demo' ? 'Simulated sample connections. No live Google data is accessed.' : 'Saved privately in Google Sheets across your devices.'
+  );
   if (s.accounts.length) {
     const stack = el('div', 'health-stack');
-    s.accounts.forEach(a => {
+    s.accounts.forEach((a, idx) => {
       const warn = a.status === 'reconnect' || a.status === 'blocked';
       const hc = el('div', `health-card ${warn ? 'warn' : ''}`);
-      const topRow = el('div', 'health-card-top');
-      const statusText = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
-      const statusKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
-      add(topRow, el('span', 'health-email', a.email), badge(statusText, statusKind));
-      hc.append(topRow);
-      if (a.error) {
-        hc.append(el('p', 'xs amber', a.error));
-      } else {
-        const sub = s.app.mode === 'demo'
+      const orb = el('div', `acc-orb ${warn ? 'warn' : idx % 2 === 1 ? 'violet' : ''}`, a.email[0]?.toUpperCase() || 'G');
+      const hcCopy = el('div', 'health-copy');
+      const sub = a.error
+        ? a.error
+        : s.app.mode === 'demo'
           ? 'Sample account · no live connection'
-          : `${a.backgroundReady ? 'Background ready' : 'Direct access only'} · ${a.lastSync ? `synced ${dateLabel(a.lastSync)}` : 'not synced yet'}`;
-        hc.append(el('p', 'xs subtle', sub));
-      }
+          : `${a.backgroundReady ? 'Background ready' : 'Direct access'} · ${a.lastSync ? dateLabel(a.lastSync) : 'not synced yet'}`;
+      add(hcCopy, el('div', 'health-email', a.email), el('p', `xs ${a.error ? 'amber' : 'subtle'}`, sub));
+      const st = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
+      const stKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
+      add(hc, orb, hcCopy, badge(st, stKind));
       stack.append(hc);
     });
     side.append(stack);
   }
 
-  const badges = el('div', 'health-badges');
+  const hBadges = el('div', 'health-badges');
   const remLabel = s.settings.remindersCalendar
     ? `Reminders: ${calendarName(s.settings.remindersCalendar.connectionId, s.settings.remindersCalendar.calendarId)}`
     : 'Reminders: Off';
   add(
-    badges,
+    hBadges,
     badge(remLabel, s.settings.remindersCalendar ? 'teal wrap' : 'wrap'),
     badge(s.settings.automationEnabled ? 'Automation: Active' : 'Automation: Paused', s.settings.automationEnabled ? 'teal' : ''),
-    badge(s.settings.aiEnabled && s.settings.aiConsent && s.app.aiConfigured ? 'AI available' : 'AI is off', 'purple')
+    badge(s.settings.aiEnabled && s.settings.aiConsent && s.app.aiConfigured ? 'AI available' : 'AI is off', 'purple'),
+    badge(syncInfo.text, syncInfo.warn ? 'amber' : 'blue')
   );
-  add(side, badges, button('Manage accounts', () => navigate('Accounts'), 'button secondary'));
+  add(side, hBadges, button('Manage connected accounts', () => navigate('Accounts'), 'button secondary full'));
 
   add(grid, upNext, side);
   host.append(grid);
 }
 
 function taskRow(t: Task, selected = false): HTMLElement {
+  const v = taskVisual(t);
   const row = el('article', `task-row ${t.status === 'complete' ? 'done' : ''} ${selected ? 'selected' : ''}`);
+  const accent = el('span', `task-accent ${v.tone}`);
+  accent.setAttribute('aria-hidden', 'true');
+  const tile = categoryTile(t);
+
   const main = el('div', 'task-main');
   const due = t.plannedDue || t.officialDue;
   const duePrefix = t.plannedDue ? 'Planned' : 'Official';
@@ -699,7 +842,7 @@ function taskRow(t: Task, selected = false): HTMLElement {
 
   const tags = el('div', 'row-tags');
   add(tags, badge(t.kind === 'manual' ? 'Manual' : t.kind === 'gmail' ? 'Gmail' : 'Classroom', t.kind === 'classroom' ? 'purple' : 'blue'));
-  if (t.category) tags.append(badge(categoryLabels[t.category] || t.category, t.category === 'other' ? 'amber' : 'teal'));
+  if (t.category) tags.append(badge(categoryLabels[t.category] || t.category, t.category === 'other' ? 'amber' : v.badgeKind));
   if (t.confidence === 'review') tags.append(badge('Review', 'amber'));
   if (t.importedUnreviewed) tags.append(badge('Review imported', 'amber'));
   if (t.lastChange) tags.append(badge(t.lastChange, 'amber wrap'));
@@ -719,7 +862,7 @@ function taskRow(t: Task, selected = false): HTMLElement {
       iconBtn('close', () => perform('task.dismiss', { id: t.id, version: t.version }, undefined, 'Task dismissed. Future syncs respect this choice.'), `Dismiss ${t.title}`, 'icon-button dismiss', 15)
     );
   }
-  add(row, main, actions);
+  add(row, accent, tile, main, actions);
   return row;
 }
 
@@ -753,11 +896,9 @@ function tasks(host: HTMLElement) {
       f.label
     );
     tBtn.append(el('span', '', f.label));
-    if (f.value !== 'all' || counts.all > 0) {
-      const c = el('span', 'tab-count', `(${counts[f.value]})`);
-      c.setAttribute('aria-hidden', 'true');
-      tBtn.append(c);
-    }
+    const c = el('span', 'tab-count', `(${counts[f.value]})`);
+    c.setAttribute('aria-hidden', 'true');
+    tBtn.append(c);
     tabs.append(tBtn);
   });
 
@@ -799,37 +940,38 @@ function tasks(host: HTMLElement) {
     inspector.append(
       empty(
         'Select a task to inspect',
-        'Official deadlines and your personal plans stay separate. Date-only entries default to 8 PM IST on Calendar without altering the source.',
+        'Official deadlines and personal plans stay separate. Date-only entries default to 8 PM IST on Calendar without altering the source.',
         'calendar'
       )
     );
   } else {
     const head = el('div', 'inspector-head');
-    const headRight = el('div', 'form-actions');
+    const headCopy = el('div', 'inspector-head-copy');
+    add(headCopy, el('p', 'eyebrow', `Task inspector · ${task.status} v${task.version}`), el('h3', 'inspector-title', task.title));
     add(
-      headRight,
-      badge(`${task.status} · v${task.version}`, task.status === 'open' ? 'teal' : task.status === 'complete' ? '' : 'amber'),
+      head,
+      categoryTile(task, 'lg'),
+      headCopy,
       button('Close details', () => {
         selectedTask = '';
         render();
       }, 'text-button')
     );
-    add(head, el('p', 'eyebrow', 'Task details'), headRight);
-    inspector.append(head, el('h3', 'inspector-title', task.title));
+    inspector.append(head);
 
     const flagParts = [task.flagReason ? `Flag reason: ${task.flagReason}` : '', task.lastChange ? `Source update: ${task.lastChange}` : ''].filter(Boolean);
     if (flagParts.length) inspector.append(el('p', 'inspector-flag', flagParts.join(' · ')));
     if (task.notes) inspector.append(el('p', 'inspector-notes prewrap', task.notes));
 
     const tiles = el('div', 'due-tiles');
-    const officialTile = el('div', 'due-tile');
     const officialIsApprox = task.officialDue.kind === 'date' || task.officialDue.kind === 'unknown';
+    const officialTile = el('div', `due-tile ${officialIsApprox ? 'amber-box' : ''}`);
     add(
       officialTile,
-      el('p', 'eyebrow', 'Official deadline'),
+      el('p', `eyebrow ${officialIsApprox ? 'amber' : ''}`, 'Official deadline'),
       el('p', `due-tile-value ${officialIsApprox ? 'amber' : ''}`, dueLabel(task.officialDue))
     );
-    const planTile = el('div', 'due-tile');
+    const planTile = el('div', `due-tile ${task.plannedDue ? 'emerald-box' : ''}`);
     add(
       planTile,
       el('p', 'eyebrow', 'Personal plan (separate)'),
@@ -851,14 +993,10 @@ function tasks(host: HTMLElement) {
       inspector.append(linked);
     }
 
-    // Category & keyword memory card
     const categoryBox = el('div', 'sub-card');
     const catSelect = select(
       'Task category',
-      (['assignment', 'book_return', 'exam', 'interview', 'meeting', 'other'] as Category[]).map(c => ({
-        value: c,
-        text: categoryLabels[c],
-      })),
+      (['assignment', 'book_return', 'exam', 'interview', 'meeting', 'other'] as Category[]).map(c => ({ value: c, text: categoryLabels[c] })),
       task.category || 'other'
     );
     const phraseField = field('Remember phrase for this category', 'text', '', false, 'e.g. end-sem viva');
@@ -888,12 +1026,11 @@ function tasks(host: HTMLElement) {
     add(categoryBox, el('p', 'eyebrow', 'Category & keyword memory'), catGrid, catActions);
     if (s.categoryRules?.length) {
       const ruleTags = el('div', 'row-tags');
-      s.categoryRules.forEach(r => ruleTags.append(badge(`${r.phrase} → ${categoryLabels[r.category] || r.category}`, 'teal')));
+      s.categoryRules.forEach((r, idx) => ruleTags.append(badge(`${r.phrase} → ${categoryLabels[r.category] || r.category}`, idx % 2 === 0 ? 'teal' : 'purple')));
       categoryBox.append(ruleTags);
     }
     inspector.append(categoryBox);
 
-    // Item routing & dedicated reminders card
     const routingBox = el('div', 'sub-card');
     const routeSummary = task.override
       ? task.override.mode === 'automatic' && task.override.destinations.length
@@ -983,10 +1120,12 @@ function tasks(host: HTMLElement) {
     const sched = task.category ? reminderScheduleText[task.category] : undefined;
     if (sched) {
       const remCallout = el('div', 'reminder-callout');
+      const bellTile = el('div', 'cat-tile sm meeting');
+      bellTile.append(icon('bell', 15));
       const targetText = s.settings.remindersCalendar
         ? `Target calendar: ${calendarName(s.settings.remindersCalendar.connectionId, s.settings.remindersCalendar.calendarId)}.`
         : 'Choose a dedicated reminders calendar in Settings to schedule these alerts.';
-      add(remCallout, icon('bell', 16), el('span', '', `${sched}. ${targetText}`));
+      add(remCallout, bellTile, el('span', '', `${sched}. ${targetText}`));
       routingBox.append(remCallout);
     } else {
       const note = el('p', 'xs subtle', 'Assign an explicit category (Assignment, Book return, Exam, Interview or Meeting) to enable category reminder schedules.');
@@ -1000,7 +1139,7 @@ function tasks(host: HTMLElement) {
       const sourceBox = el('div', 'source-preview');
       add(
         sourceBox,
-        el('p', 'eyebrow', `${ref.type} source · read-only`),
+        el('p', 'eyebrow blue', `${ref.type} source · read-only`),
         el('p', 'xs subtle', accountName(ref.connectionId)),
         el('h4', '', source?.title || 'Original source'),
         el('p', 'prewrap', source?.text || 'Source content is unavailable. Reconnect or sync this account.'),
@@ -1168,10 +1307,7 @@ function replies(host: HTMLElement) {
   const sources = s.sources.filter(x => x.type === 'gmail');
   if (sources.length) {
     const create = el('form', 'form-stack source-form');
-    const source = select(
-      'Message to reply to',
-      sources.map(x => ({ value: `${x.connectionId}|${x.id}`, text: x.title }))
-    );
+    const source = select('Message to reply to', sources.map(x => ({ value: `${x.connectionId}|${x.id}`, text: x.title })));
     const content = area('Content for new reply', '', 3);
     add(
       create,
@@ -1346,7 +1482,7 @@ function confirmReply(draft: ReplyDraft) {
       'muted',
       state!.app.mode === 'demo'
         ? 'Demo action only. No real email will be sent.'
-        : `OrbitDesk sends the exact saved Version ${exact.version} below. No automatic retries on unknown outcomes.`
+        : `OrbitDesk sends the exact saved Version ${exact.version} below. Automatic retry on unknown outcomes is disabled.`
     )
   );
   const box = el('div', 'send-preview');
@@ -1389,17 +1525,21 @@ function accounts(host: HTMLElement) {
   host.append(toolbar);
 
   const grid = el('div', 'account-grid');
-  s.accounts.forEach(a => {
+  s.accounts.forEach((a, idx) => {
+    const warn = a.status === 'reconnect' || a.status === 'blocked';
     const p = panel();
-    p.classList.add('account-card');
-    const topLine = el('div', 'account-card-top');
-    const statusText = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
-    const statusKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
-    add(topLine, el('p', 'xs subtle', a.label || 'Google account'), badge(statusText, statusKind));
+    p.classList.add('account-card', warn ? 'warn-card' : 'active-card');
+    const head = el('div', 'account-card-head');
+    const orb = el('div', `acc-orb ${warn ? 'warn' : idx % 2 === 1 ? 'violet' : ''}`, a.email[0]?.toUpperCase() || 'G');
+    const meta = el('div', 'account-card-meta');
+    add(meta, el('p', `eyebrow ${warn ? 'amber' : ''}`, a.label || 'Google account'), el('h3', 'account-email', a.email));
+    const st = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
+    const stKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
+    add(head, orb, meta, badge(st, stKind));
     const syncText = s.app.mode === 'demo'
       ? 'Sample account · no live connection'
       : `${a.lastSync ? `Last sync ${dateLabel(a.lastSync)}` : 'Not synced yet'}${a.backgroundReady ? ' · Background ready' : ''}`;
-    add(p, topLine, el('h3', 'account-email', a.email), el('p', 'xs subtle', syncText));
+    add(p, head, el('p', 'xs subtle', syncText));
     if (a.error) p.append(el('p', 'connection-error', a.error));
     if (a.freshnessWarning && a.freshnessWarning !== a.error) p.append(el('p', 'connection-error', a.freshnessWarning));
 
@@ -1418,7 +1558,7 @@ function accounts(host: HTMLElement) {
 
     const foot = el('div', 'account-card-foot');
     const actions = el('div', 'form-actions');
-    if (a.status === 'reconnect' || a.status === 'blocked') {
+    if (warn) {
       actions.append(
         button(
           'Reconnect',
@@ -1452,11 +1592,7 @@ function accounts(host: HTMLElement) {
         'button danger'
       )
     );
-    add(
-      foot,
-      actions,
-      button('Authorize background access', () => backgroundDialog(a.email), 'text-button')
-    );
+    add(foot, actions, button('Authorize background access', () => backgroundDialog(a.email), 'text-button'));
     p.append(foot);
     grid.append(p);
   });
@@ -1471,12 +1607,14 @@ function accounts(host: HTMLElement) {
 
   const calendar = panel('Calendar destinations', 'Only explicitly authorized writable calendars can receive events.');
   const calList = el('div', 'calendar-list');
-  s.calendars.forEach(c => {
+  s.calendars.forEach((c, idx) => {
     const row = el('div', 'calendar-row');
     const info = el('div', 'calendar-info');
+    const tile = el('div', `cat-tile sm ${c.writable ? (idx % 2 === 0 ? 'interview' : 'assignment') : 'exam'}`);
+    tile.append(icon('calendar', 15));
     const text = el('div', 'calendar-text');
     add(text, el('p', 'calendar-name', c.summary), el('p', 'calendar-owner', accountName(c.connectionId)));
-    add(info, icon('calendar', 18), text);
+    add(info, tile, text);
     add(row, info, badge(c.writable ? 'Writable' : 'Read only', c.writable ? 'teal' : 'amber'));
     calList.append(row);
   });
@@ -1752,7 +1890,7 @@ function settings(host: HTMLElement) {
   const s = state!;
   const grid = el('div', 'columns');
 
-  const p = panel('Preferences & automation', 'These settings follow your saved workspace.');
+  const p = panel('Preferences & safety', 'These settings follow your saved workspace.');
   const f = el('form', 'form-stack');
   const zone = field('Display time zone', 'text', s.settings.timeZone, true);
   const retention = field('Retention in days', 'number', String(s.settings.retentionDays), true);
@@ -1787,7 +1925,7 @@ function settings(host: HTMLElement) {
     remindersCal.wrap,
     automation.wrap,
     el('hr'),
-    el('p', 'eyebrow', 'Optional Groq AI proposals'),
+    el('p', 'eyebrow purple', 'Optional Groq AI proposals'),
     consent.wrap,
     ai.wrap,
     formSubmit(
