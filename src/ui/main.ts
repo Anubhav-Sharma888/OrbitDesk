@@ -1,54 +1,1952 @@
 import type { Capability, Category, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
-import {call} from './rpc-client.js';
+import { heroOrbitGraphic, icon, orbitMark, type IconName } from './icons.js';
+import { call } from './rpc-client.js';
 
-const categoryLabels:Record<Category,string>={assignment:'Assignment',book_return:'Book return',exam:'Exam',interview:'Interview',meeting:'Meeting',other:'Needs category'};
+const categoryLabels: Record<Category, string> = {
+  assignment: 'Assignment',
+  book_return: 'Book return',
+  exam: 'Exam',
+  interview: 'Interview',
+  meeting: 'Meeting',
+  other: 'Needs category',
+};
 
-type View='Dashboard'|'Tasks'|'Chat'|'Replies'|'Accounts'|'Routing'|'Activity'|'Settings';
-const views:View[]=['Dashboard','Tasks','Chat','Replies','Accounts','Routing','Activity','Settings'];
-const icons=['◈','✓','◌','↗','◎','⇄','≋','⚙'];
-let state:UiState|undefined;
-let view:View=views.includes(location.hash.slice(1) as View)?location.hash.slice(1) as View:'Dashboard';
-let notice='';let problem='';let busy=false;let taskFilter='open';let selectedTask='';let selectedChat='';let selectedDraft='';let selectedRule='';let importPreview='';
-const root=document.getElementById('app')!;
-function el<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text?:string):HTMLElementTagNameMap[K]{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;}
-function add<T extends HTMLElement>(parent:T,...children:(Node|undefined|null)[]):T{children.forEach(c=>{if(c)parent.append(c)});return parent;}
-function button(text:string,action:()=>unknown,cls='button',aria?:string){const n=el('button',cls,text);n.type='button';if(aria)n.setAttribute('aria-label',aria);n.addEventListener('click',()=>{if(!busy)action()});return n;}
-function badge(text:string,kind=''){return el('span',`badge ${kind}`,text);}
-function panel(title:string,subtitle?:string){const p=el('section','panel');add(p,el('h2','',title));if(subtitle)add(p,el('p','muted',subtitle));return p;}
-function empty(title:string,text:string){const n=el('div','empty');add(n,el('div','empty-symbol','◌'),el('h3','',title),el('p','muted',text));return n;}
-function field(label:string,type='text',value='',required=false){const wrap=el('label','field');const input=el('input');input.type=type;input.value=value;input.required=required;add(wrap,el('span','field-label',label),input);return {wrap,input};}
-function area(label:string,value='',rows=4){const wrap=el('label','field');const input=el('textarea');input.value=value;input.rows=rows;add(wrap,el('span','field-label',label),input);return {wrap,input};}
-function select(label:string,options:{value:string;text:string}[],value=''){const wrap=el('label','field');const input=el('select');options.forEach(o=>{const opt=el('option','',o.text);opt.value=o.value;input.append(opt)});input.value=value;add(wrap,el('span','field-label',label),input);return {wrap,input};}
-function check(label:string,checked=false){const wrap=el('label','check');const input=el('input');input.type='checkbox';input.checked=checked;add(wrap,input,el('span','',label));return {wrap,input};}
-function formSubmit(form:HTMLFormElement,text:string,action:()=>unknown,cls='button primary'){const submit=el('button',cls,text);submit.type='submit';form.addEventListener('submit',e=>{e.preventDefault();if(!busy)action()});return submit;}
-function accountName(id:string){return state?.accounts.find(a=>a.id===id)?.email||'Unavailable account';}
-function calendarName(connectionId:string,id:string){return state?.calendars.find(c=>c.connectionId===connectionId&&c.id===id)?.summary||id;}
-function dateLabel(iso:string){const dt=new Date(iso);return Number.isNaN(dt.getTime())?iso:new Intl.DateTimeFormat('en',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:state?.settings.timeZone||'UTC'}).format(dt);}
-function dueLabel(due?:Due){if(!due||due.kind==='unknown')return 'Time unknown';if(due.kind==='date')return `${due.date} · 8 PM IST default · source time unspecified`;return `${dateLabel(due.at)} · ${due.zone}`;}
-function makeDue(label:string,due?:Due){const wrap=el('div','due-editor');const kind=select(label,[{value:'unknown',text:'Unknown / no date'},{value:'date',text:'Date only'},{value:'instant',text:'Exact date & time'}],due?.kind||'unknown');const date=field('Date','date',due?.kind==='date'?due.date:due?.kind==='instant'?due.at.slice(0,10):'');const time=field('Time (24-hour, UTC)','time',due?.kind==='instant'?due.at.slice(11,16):'');const hint=el('p','small muted','Exact times entered here use UTC. Your display time zone is set in Settings.');const update=()=>{date.wrap.hidden=kind.input.value==='unknown';time.wrap.hidden=kind.input.value!=='instant';hint.hidden=kind.input.value!=='instant';date.input.required=kind.input.value!=='unknown';time.input.required=kind.input.value==='instant'};kind.input.addEventListener('change',update);update();add(wrap,kind.wrap,date.wrap,time.wrap,hint);return {wrap,read:():Due=>kind.input.value==='unknown'?{kind:'unknown'}:kind.input.value==='date'?{kind:'date',date:date.input.value}:{kind:'instant',at:`${date.input.value}T${time.input.value}:00.000Z`,zone:'UTC'}};}
-function safeLink(url?:string){if(!url)return;try{const parsed=new URL(url);if(parsed.protocol!=='https:')return;const a=el('a','text-link','Open original ↗');a.href=parsed.href;a.target='_blank';a.rel='noopener noreferrer';return a}catch{return}}
-async function perform(type:string,payload:Record<string,unknown>={},success?:((value:unknown)=>void),message='',rerender=true){if(busy)return;busy=true;problem='';notice='';document.body.classList.add('working');try{const response=await call(type,payload);if(response.state)state=response.state;if(!response.ok){problem=response.error.message;return}notice=message;success?.(response.value);}catch(error){problem=error instanceof Error?error.message:'The workspace could not be reached. Try again.';}finally{busy=false;document.body.classList.remove('working');if(rerender)render();else renderAlerts();}}
-function showError(message:string){problem=message;notice='';renderAlerts();}
-function navigate(next:View){view=next;location.hash=next;problem='';notice='';selectedTask='';render();window.scrollTo({top:0});}
-function renderAlerts(){const host=document.getElementById('alerts');if(!host)return;host.replaceChildren();if(problem){const alert=el('div','alert error',problem);alert.setAttribute('role','alert');add(host,alert)}else if(notice){const status=el('div','alert success',notice);status.setAttribute('role','status');add(host,status)}}
-function render(){if(!state){root.replaceChildren(empty(problem?'Workspace unavailable':'Opening your workspace',problem||'Loading saved tasks and conversations…'));if(problem)root.append(button('Try again',()=>perform('state.get')));return}root.replaceChildren();const shell=el('div','shell');const sidebar=el('aside','sidebar');const brand=el('div','brand');add(brand,el('span','orbit-mark'),el('span','','OrbitDesk'));add(sidebar,brand,el('p','sidebar-caption','YOUR PERSONAL WORKSPACE'));const nav=el('nav','navigation');nav.setAttribute('aria-label','Workspace');views.forEach((v,i)=>{const b=button(v,()=>navigate(v),`nav-item ${view===v?'active':''}`);b.setAttribute('aria-label',v);b.prepend(el('span','nav-icon',icons[i]));if(view===v)b.setAttribute('aria-current','page');nav.append(b)});const sidebarEnd=el('div','sidebar-end');add(sidebarEnd,el('div','owner-avatar',state.app.owner[0]?.toUpperCase()||'O'),el('div','owner-copy',state.app.owner),badge(state.app.mode==='demo'?'Demo':'Private','teal'));add(sidebar,nav,sidebarEnd);const main=el('main','main');const top=el('header','topbar');const topTitle=el('div');add(topTitle,el('p','eyebrow','A LITTLE CLARITY, EVERY DAY'),el('h1','',view));const actions=el('div','top-actions');add(actions,el('span','sync-state',`◌ ${state.app.mode==='demo'?'Sample workspace':'Private workspace'}`),button('Sync now',()=>perform('sync.now',{},undefined,state!.app.mode==='demo'?'Demo sync complete. Sample data only.':'Sync requested.'),'button secondary'));add(top,topTitle,actions);add(main,top);if(state.app.mode==='demo'){const demo=el('div','demo-banner');add(demo,badge('DEMO','amber'),el('span','','Demo workspace · Sample data only. No connected Google accounts or live sends.'));main.append(demo)}else if(!state.app.storageReady||state.app.setupRequired.length){const setup=el('div','demo-banner');add(setup,badge('SETUP','amber'),el('span','',state.app.setupRequired.length?state.app.setupRequired.join(' · '):'Application storage is not configured yet'));main.append(setup)}const alerts=el('div');alerts.id='alerts';main.append(alerts);const content=el('div','view-content');main.append(content);switch(view){case'Dashboard':dashboard(content);break;case'Tasks':tasks(content);break;case'Chat':chat(content);break;case'Replies':replies(content);break;case'Accounts':accounts(content);break;case'Routing':routing(content);break;case'Activity':activity(content);break;case'Settings':settings(content);break}add(shell,sidebar,main);root.append(shell);renderAlerts();}
-function dashboard(host:HTMLElement){const s=state!;const open=s.tasks.filter(t=>t.status==='open');const review=open.filter(t=>t.confidence==='review'||t.officialDue.kind==='unknown');const hero=el('section','welcome');const words=el('div');add(words,el('p','eyebrow','YOUR DAY, IN ORBIT'),el('h2','','A calmer place to start.'),el('p','muted','Your tasks, conversations and commitments, together. You stay in control of what happens next.'));add(hero,words,el('div','hero-orbit'));host.append(hero);const stats=el('div','stats');[{label:'Open tasks',value:open.length,meta:'A little progress goes a long way',color:'teal'},{label:'Needs a look',value:review.length,meta:'Dates or details to review',color:'amber'},{label:'Reply drafts',value:s.drafts.filter(d=>d.status==='draft').length,meta:'Waiting for your words',color:'purple'},{label:'Accounts',value:new Set(s.accounts.map(a=>a.email.toLowerCase())).size,meta:s.app.mode==='demo'?'Sample connections':'Unique connected identities',color:'blue'}].forEach(item=>{const p=el('section','stat');add(p,el('p','muted',item.label),el('strong',item.color,String(item.value)),el('p','small muted',item.meta));stats.append(p)});host.append(stats);const grid=el('div','columns');const p=panel('Up next','Official deadlines and your personal plans stay separate.');add(p,button('View all tasks →',()=>navigate('Tasks'),'text-button'));if(!open.length)p.append(empty('Room to breathe','Add a task to start planning.'));open.slice(0,4).forEach(t=>p.append(taskRow(t)));const side=panel('Your workspace','Saved here, ready on your other devices.');const health=s.accounts.filter(a=>a.status!=='active'||a.paused);add(side,el('div','section-icon','◎'),el('h3','',health.length?`${health.length} connection${health.length===1?'':'s'} to review`:'Everything in view'),el('p','muted',s.app.mode==='demo'?'These accounts are samples. Connect your own accounts after deployment and authorization.':'Check connection health and refresh authorization when needed.'),button('Manage accounts',()=>navigate('Accounts'),'button secondary'),el('hr'),el('p','small muted',s.settings.automationEnabled?'Calendar automation is enabled.':'Calendar automation is paused. Manual planning remains available.'),badge(s.settings.aiEnabled&&s.settings.aiConsent&&s.app.aiConfigured?'AI available':'AI is off','purple'));add(grid,p,side);host.append(grid);}
-function taskRow(t:Task){const row=el('article',`task-row ${t.status==='complete'?'done':''}`);const main=el('div','task-main');add(main,button(t.title,()=>{selectedTask=t.id;view='Tasks';location.hash='Tasks';render()},'task-title'),el('p','small muted',t.plannedDue?`Planned ${dueLabel(t.plannedDue)}`:`Official ${dueLabel(t.officialDue)}`));if(t.flagReason)main.append(el('p','small muted',t.flagReason));const tags=el('div','row-tags');add(tags,badge(t.kind==='manual'?'Manual':t.kind==='gmail'?'Gmail':'Classroom',t.kind==='classroom'?'purple':'blue'));if(t.category)tags.append(badge(categoryLabels[t.category]||t.category,t.category==='other'?'amber':'teal'));if(t.confidence==='review')tags.append(badge('Review','amber'));if(t.importedUnreviewed)tags.append(badge('Review imported','amber'));if(t.lastChange)tags.append(badge(t.lastChange,'amber'));main.append(tags);const actions=el('div','row-actions');if(t.status==='dismissed'||t.status==='complete')actions.append(button('↶',()=>perform('task.restore',{id:t.id,version:t.version},undefined,'Task restored.'),'icon-button',`Restore ${t.title}`));if(t.status==='open')actions.append(button('✓',()=>perform('task.complete',{id:t.id,version:t.version},undefined,'Marked complete. Coursework is not submitted.'),'icon-button',`Complete ${t.title}`));if(t.status!=='dismissed')actions.append(button('×',()=>perform('task.dismiss',{id:t.id,version:t.version},undefined,'Task dismissed. Future syncs respect this choice.'),'icon-button',`Dismiss ${t.title}`));add(row,main,actions);return row;}
-function tasks(host:HTMLElement){const toolbar=el('div','section-toolbar');const tabs=el('div','tabs');[{label:'Open',value:'open'},{label:'Needs review',value:'review'},{label:'Completed',value:'complete'},{label:'Dismissed',value:'dismissed'},{label:'All',value:'all'}].forEach(f=>tabs.append(button(f.label,()=>{taskFilter=f.value;selectedTask='';render()},`tab ${taskFilter===f.value?'active':''}`)));add(toolbar,tabs,button('Add task',()=>taskDialog(),'button primary'));host.append(toolbar);const grid=el('div',selectedTask?'task-detail-grid':'');const list=panel('Your agenda','Missing source times remain unknown. Date-only entries default to 8 PM IST on Calendar. A personal plan never changes an official deadline.');const filtered=state!.tasks.filter(t=>taskFilter==='review'?(t.status==='open'&&(t.confidence==='review'||t.officialDue.kind==='unknown'||!t.category||t.category==='other')):(taskFilter==='all'||t.status===taskFilter));if(!filtered.length)list.append(empty('Nothing here yet',taskFilter==='dismissed'?'Dismissed tasks will appear here. You can restore them any time.':'Create a task or sync an authorized source.'));filtered.forEach(t=>list.append(taskRow(t)));grid.append(list);const task=state!.tasks.find(t=>t.id===selectedTask);if(task){const p=panel('Task details');add(p,button('Close details',()=>{selectedTask='';render()},'text-button'),el('h3','',task.title),badge(task.status),el('p','prewrap',task.notes||'No notes added.'),el('dl','detail-list'));const details=p.querySelector('dl')!;add(details,el('dt','','Official deadline'),el('dd','',dueLabel(task.officialDue)),el('dt','','Personal plan'),el('dd','',dueLabel(task.plannedDue)),el('dt','','Category'),el('dd','',task.category?categoryLabels[task.category]||task.category:'Unassigned'),...(task.flagReason?[el('dt','','Flag reason'),el('dd','',task.flagReason)]:[]),...(task.lastChange?[el('dt','','Source update'),el('dd','',task.lastChange)]:[]),el('dt','','Saved version'),el('dd','',String(task.version)));add(p,button('Edit task / reschedule',()=>taskDialog(task),'button secondary'));if(task.importedUnreviewed)add(p,badge('Review imported','amber'),el('p','small muted','This item came from an import. Routing holds it for review and calendar automation skips it.'));if(task.linkedEvent)add(p,el('p','small muted',`Linked calendar event (read-only): ${task.linkedEvent.summary||task.linkedEvent.eventId}. Alerts use your dedicated reminders calendar.`));const categoryBox=el('div','item-routing');const catSelect=select('Task category',(['assignment','book_return','exam','interview','meeting','other'] as Category[]).map(c=>({value:c,text:categoryLabels[c]})),task.category||'other');const phraseField=field('Remember phrase for this category','text','');const catActions=el('div','form-actions');add(catActions,button('Save category',()=>perform('task.update',{id:task.id,version:task.version,patch:{category:catSelect.input.value}},undefined,'Task category saved.'),'button secondary'),button('Remember phrase',()=>{const phrase=phraseField.input.value.trim();if(phrase.length<2){showError('Enter a keyword or phrase of at least 2 characters.');return}perform('category.train',{phrase,category:catSelect.input.value},undefined,'Category phrase saved for future notices.')},'button secondary'));add(categoryBox,el('p','eyebrow','CATEGORY & REMINDERS'),catSelect.wrap,phraseField.wrap,catActions,el('p','small muted','Saved reminder schedules wait for an explicit category (Assignment, Book return, Exam, Interview or Meeting).'));if(state!.categoryRules?.length){const ruleTags=el('div','row-tags');state!.categoryRules.forEach(r=>ruleTags.append(badge(`${r.phrase} → ${categoryLabels[r.category]||r.category}`,'teal')));categoryBox.append(ruleTags)}add(p,categoryBox);const routingBox=el('div','item-routing');add(routingBox,el('p','eyebrow','ITEM ROUTING'),el('p','small muted',task.override?task.override.mode==='automatic'&&task.override.destinations.length?`Override: always routes to ${task.override.destinations.map(d=>calendarName(d.connectionId,d.calendarId)).join(', ')}`:task.override.mode==='review'?'Override: review before creating events':'Override: never creates calendar events':'Rule/default routing'));const writable=state!.calendars.filter(c=>c.writable);const routeSelect=el('select');routeSelect.setAttribute('aria-label','Item routing destination');const inherit=el('option','','Rule / default routing');inherit.value='';routeSelect.append(inherit);const grouped=new Map<string,typeof writable>();writable.forEach(c=>grouped.set(c.connectionId,[...(grouped.get(c.connectionId)??[]),c]));grouped.forEach((calendars,connectionId)=>{const group=el('optgroup');group.label=accountName(connectionId);calendars.forEach(c=>{const option=el('option','',c.summary);option.value=`${c.connectionId}|${c.id}`;group.append(option)});routeSelect.append(group)});if(task.override?.mode==='automatic'&&task.override.destinations[0])routeSelect.value=`${task.override.destinations[0].connectionId}|${task.override.destinations[0].calendarId}`;const routeWrap=el('label','field');add(routeWrap,el('span','field-label','Item routing destination'),routeSelect);const routeActions=el('div','form-actions');const saveOverride=button('Save item override',()=>{if(!routeSelect.value){showError('Choose a calendar for the item override first.');return}const[connectionId,calendarId]=routeSelect.value.split('|');perform('task.update',{id:task.id,version:task.version,patch:{override:{mode:'automatic',destinations:[{connectionId,calendarId}]}}},undefined,'Item routing override saved.')},'button secondary','Save item routing override');saveOverride.disabled=!writable.length||Boolean(task.importedUnreviewed);const addCalendar=button('Add to Calendar',()=>{if(!routeSelect.value){showError('Choose a writable calendar destination first.');return}const[connectionId,calendarId]=routeSelect.value.split('|');perform('task.addToCalendar',{id:task.id,destination:{connectionId,calendarId}},undefined,'Added to calendar.')},'button primary');addCalendar.disabled=!writable.length||Boolean(task.importedUnreviewed);add(routeActions,saveOverride,addCalendar);if(task.override){const clearOverride=button('Clear override',()=>perform('task.update',{id:task.id,version:task.version,patch:{override:null}},undefined,'Item override cleared. This item falls back to your rules and account defaults.'),'button secondary','Clear item routing override');clearOverride.disabled=Boolean(task.importedUnreviewed);add(routeActions,clearOverride)}add(routingBox,routeWrap,routeActions,el('p','small muted',task.importedUnreviewed?'Imported items stay in review; routing ignores item overrides until the import is reviewed.':'Item overrides outrank routing rules and account defaults. Add to Calendar retries safely through deterministic ownership checks.'));add(p,routingBox);task.sourceRefs.forEach(ref=>{const source=state!.sources.find(x=>x.id===ref.id&&x.connectionId===ref.connectionId);const sourceBox=el('div','source-preview');add(sourceBox,el('p','eyebrow',`${ref.type.toUpperCase()} SOURCE`),el('p','small muted',accountName(ref.connectionId)),el('h4','',source?.title||'Original source'),el('p','prewrap',source?.text||'Source content is unavailable. Reconnect or sync this account.'),safeLink(source?.url||ref.url));p.append(sourceBox)});if(task.kind==='classroom')add(p,el('p','small muted','Completing this task is personal tracking. It does not submit coursework or change Classroom.'));grid.append(p)}host.append(grid);}
-function modal(title:string){const dialog=el('dialog','modal');const header=el('div','section-toolbar');add(header,el('h2','',title),button('×',()=>dialog.close(),'icon-button','Close dialog'));dialog.append(header);dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();return dialog;}
-function taskDialog(task?:Task){const dialog=modal(task?'Edit task':'Add a task');const form=el('form','form-stack');const title=field('Task title','text',task?.title||'',true);const notes=area('Notes',task?.notes||'');const due=makeDue(task?'Personal planned time':'Due date',task?.plannedDue||(!task?undefined:task.kind==='manual'?task.officialDue:undefined));add(form,title.wrap,notes.wrap,due.wrap,formSubmit(form,task?'Save task':'Create task',()=>perform(task?'task.update':'task.create',task?{id:task.id,version:task.version,patch:{title:title.input.value.trim(),notes:notes.input.value,plannedDue:due.read()}}:{title:title.input.value.trim(),notes:notes.input.value,due:due.read()},()=>dialog.close(),task?'Task updated.':'Task created.')));dialog.append(form);title.input.focus();}
-function chat(host:HTMLElement){const s=state!;if(!s.conversations.find(c=>c.id===selectedChat))selectedChat=s.conversations[0]?.id||'';const grid=el('div','chat-grid');const side=panel('Conversations','Saved across your devices.');add(side,button('New conversation',()=>{const d=modal('New conversation');const f=el('form','form-stack');const title=field('Conversation title','text','',true);add(f,title.wrap,formSubmit(f,'Create conversation',()=>perform('conversation.create',{title:title.input.value.trim()},value=>{selectedChat=(value as any)?.id||'';d.close()})));d.append(f)},'button secondary'));s.conversations.forEach(c=>side.append(button(c.title,()=>{selectedChat=c.id;render()},`conversation ${c.id===selectedChat?'active':''}`)));const main=panel(s.conversations.find(c=>c.id===selectedChat)?.title||'Your saved space');main.classList.add('chat-panel');const messages=el('div','messages');const items=s.messages.filter(m=>m.conversationId===selectedChat);if(!items.length)messages.append(empty('Start a thought','Messages are saved to your private workspace.'));items.forEach(m=>{const bubble=el('article',`message ${m.role}`);add(bubble,el('p','eyebrow',m.role==='user'?'YOU':'ORBITDESK'),el('p','prewrap',m.text),el('time','small muted',dateLabel(m.createdAt)));messages.append(bubble)});main.append(messages);if(selectedChat){const form=el('form','chat-compose');const text=area('Message','',3);text.input.required=true;text.input.placeholder='A thought, a plan, a question…';add(form,text.wrap,formSubmit(form,'Save message',()=>perform('message.append',{conversationId:selectedChat,text:text.input.value.trim()},undefined,'Message saved.')));add(main,form,el('p','small muted',s.settings.aiEnabled&&s.settings.aiConsent&&s.app.aiConfigured?'AI assistance uses your enabled free service.':'AI is off. Your messages are still saved and available on your other devices.'))}add(grid,side,main);host.append(grid);}
-function replies(host:HTMLElement){const s=state!;if(!s.drafts.find(d=>d.id===selectedDraft))selectedDraft=s.drafts[0]?.id||'';const grid=el('div','reply-grid');const list=panel('Reply drafts','Your words. Your final say.');s.drafts.forEach(d=>{const row=button(d.subject||'(No subject)',()=>{selectedDraft=d.id;render()},`draft-item ${d.id===selectedDraft?'active':''}`);add(row,el('span','small muted',`${accountName(d.connectionId)} · v${d.version}`),badge(d.status,d.status==='sent'?'teal':'purple'));if(d.importedUnreviewed)row.append(badge('Review imported','amber'));list.append(row)});const create=el('form','form-stack source-form');const sources=s.sources.filter(x=>x.type==='gmail');if(sources.length){const source=select('Message to reply to',sources.map(x=>({value:`${x.connectionId}|${x.id}`,text:x.title})));const content=area('Content for new reply');add(create,source.wrap,content.wrap,formSubmit(create,'Create reply draft',()=>{if(!content.input.value.trim()){showError('Add your reply content before creating a draft.');return}const[connectionId,sourceId]=source.input.value.split('|');perform('draft.create',{sourceId,connectionId,userContent:content.input.value},v=>{selectedDraft=(v as any)?.id||''})},'button secondary'));list.append(create)}grid.append(list);const draft=s.drafts.find(d=>d.id===selectedDraft);if(!draft){grid.append(empty('No reply drafts','Select an imported Gmail message and add the content you want to say.'));host.append(grid);return}const p=panel(draft.subject||'Reply draft');add(p,el('p','small muted',`From ${accountName(draft.connectionId)} · Version ${draft.version}`),badge(draft.status,draft.status==='sent'?'teal':'purple'));const source=s.sources.find(x=>x.id===draft.sourceId&&x.connectionId===draft.connectionId);if(source){const preview=el('details','source-details');add(preview,el('summary','','Original message'),el('p','prewrap',source.text),safeLink(source.url));p.append(preview)}const form=el('form','form-stack');const to=field('Recipients','text',draft.to.join(', '),true);const content=area('Your reply content',draft.userContent,3);content.input.placeholder='What do you want to tell them? Your content is required.';const body=area('Draft body',draft.body,7);const locked=['sent','pending','unknown'].includes(draft.status);const gate=Boolean(draft.importedUnreviewed)&&!locked;[to.input,content.input,body.input].forEach(x=>x.disabled=locked);const buttons=el('div','form-actions');const save=formSubmit(form,'Save draft',()=>perform('draft.save',{id:draft.id,version:draft.version,to:to.input.value.split(',').map(x=>x.trim()).filter(Boolean),body:body.input.value,userContent:content.input.value},undefined,'Draft saved.'));save.disabled=locked||gate;const review=button('Review & send',()=>{if(!content.input.value.trim()||!body.input.value.trim()){showError('Add your reply content and a draft body before sending.');return}if(content.input.value!==draft.userContent||body.input.value!==draft.body||to.input.value!==draft.to.join(', ')){showError('Save your changes before reviewing this exact reply.');return}confirmReply(draft)},'button secondary');review.disabled=locked||gate;add(buttons,save,review);if(gate)add(buttons,button('Review & keep draft',()=>{const recipients=to.input.value.split(',').map(x=>x.trim()).filter(Boolean);if(!recipients.length){showError('Add at least one recipient before keeping this draft.');return}perform('draft.save',{id:draft.id,version:draft.version,to:recipients,body:body.input.value,userContent:content.input.value},undefined,'Imported draft reviewed and saved. Sending is available again.')},'button primary','Review and keep the imported draft'));add(form,to.wrap,content.wrap,el('p','small muted','A reply must contain content you supplied. AI suggestions cannot authorize a send.'),body.wrap,buttons);const tone=select('Rephrase tone',[{value:'clear',text:'Clear and concise'},{value:'friendly',text:'Friendly'},{value:'formal',text:'Formal'}],'clear');const rephrase=button('Rephrase saved draft',()=>perform('draft.rephrase',{id:draft.id,version:draft.version,tone:tone.input.value},value=>{notice='Suggested wording (not saved): '+String((value as {replyText?:string}|undefined)?.replyText??'').slice(0,300);}),'text-button');rephrase.disabled=locked||gate||!s.settings.aiConsent||!s.settings.aiEnabled||!s.app.aiConfigured;add(form,tone.wrap,rephrase,el('p','small muted',rephrase.disabled?'Rephrasing requires your AI consent, enabled AI and an eligible free key configured securely.':'Rephrasing changes wording only. Review and save before sending.'));if(draft.status==='unknown')add(p,el('div','alert error','The send outcome is unknown. Check the original mailbox before taking any further action. Automatic retry is disabled.'));if(draft.status==='sent')add(p,el('div','alert success','Sent'));if(gate)add(p,el('div','alert warn','This reply was imported and has not been reviewed. Check the recipients and content, then confirm below. Sending and rephrasing stay locked until you keep this draft.'));p.append(form);grid.append(p);host.append(grid);}
-function confirmReply(draft:ReplyDraft){const exact={...draft,to:[...draft.to]};const d=modal('Confirm this exact reply');const box=el('div','send-preview');add(box,el('p','eyebrow',`Version ${exact.version}`),el('p','',`From: ${accountName(exact.connectionId)}`),el('p','',`To: ${exact.to.join(', ')}`),el('h3','',exact.subject),el('p','prewrap',exact.body),el('p','small muted',`Thread: ${exact.threadId}`));const authorize=check('I authorize this exact message');const send=button('Send this exact reply',()=>{if(!authorize.input.checked)return;d.close();perform('draft.send',{id:exact.id,version:exact.version,instruction:'send'},undefined,'Send request processed. Check the saved status below.')},'button primary');send.disabled=true;authorize.input.addEventListener('change',()=>send.disabled=!authorize.input.checked);add(d,box,el('p','small muted',state!.app.mode==='demo'?'Demo action only. No real email will be sent.':'This instruction sends the saved version shown above from this account to these recipients.'),authorize.wrap,send);}
-function accounts(host:HTMLElement){const s=state!;const toolbar=el('div','section-toolbar');add(toolbar,el('p','muted','Authorize only the access you need. Up to nine connection slots; capacity is not live-measured.'),button('Connect Google account',()=>connectDialog(),'button primary'));host.append(toolbar);host.append(el('p','muted','Sync health shows the last fully completed import; an unfinished page never looks fresh.'));const grid=el('div','account-grid');s.accounts.forEach(a=>{const p=panel(a.label||a.email);const line=el('div','section-toolbar');add(line,el('div','account-icon',a.email[0]?.toUpperCase()||'G'),badge(a.paused?'Paused':a.status,a.status==='active'?'teal':'amber'));add(p,line,el('h3','break',a.email),el('p','small muted',s.app.mode==='demo'?'Sample account · no live connection':a.lastSync?`Last sync ${dateLabel(a.lastSync)}`:'Not synced yet'));if(a.error)add(p,el('p','connection-error',a.error));if(a.freshnessWarning&&a.freshnessWarning!==a.error)add(p,el('p','connection-error',a.freshnessWarning));const capabilities=el('div','row-tags');a.capabilities.forEach(c=>capabilities.append(badge(c.replace('.',' · '))));p.append(capabilities);if(a.status==='disconnected'){add(p,el('p','small muted','Disconnected. Connect again to use this account.'));grid.append(p);return}const actions=el('div','form-actions');if(a.status==='reconnect'||a.status==='blocked')actions.append(button('Reconnect',()=>perform('account.connect',{email:a.email,capabilities:a.capabilities,workflow:'manual'},authorizationResult),'button secondary'));add(actions,button(a.paused?'Resume':'Pause',()=>perform('account.pause',{id:a.id,paused:!a.paused}),'button secondary'),button('Disconnect',()=>{const d=modal('Disconnect this account?');add(d,el('p','',a.email),el('p','muted','Importing and routing for this connection will stop. Your saved workspace records remain available.'),button('Disconnect account',()=>{d.close();perform('account.disconnect',{id:a.id})},'button danger'))},'text-button'));p.append(actions);add(p,el('p','small muted','Background work requires a separate Google grant and dedicated agent client.'),button('Authorize background access',()=>backgroundDialog(a.email),'text-button'));grid.append(p)});if(!s.accounts.length)grid.append(empty('Bring your accounts together','Connect a Google account after deployment to start importing bounded changes.'));host.append(grid);const calendar=panel('Calendar destinations','Only explicitly authorized writable calendars can receive events.');s.calendars.forEach(c=>{const row=el('div','calendar-row');add(row,el('div','',`${c.summary} · ${accountName(c.connectionId)}`),badge(c.writable?'Writable':'Read only',c.writable?'teal':'amber'));calendar.append(row)});host.append(calendar);}
-function authorizationResult(value:unknown){const url=(value as any)?.authorizationUrl||(value as any)?.url;if(!url)return;try{const parsed=new URL(url);if(parsed.protocol==='https:'&&parsed.hostname==='accounts.google.com'){const d=modal('Authorize Google access');const a=el('a','button primary','Continue to Google ↗');a.href=parsed.href;a.target='_blank';a.rel='noopener noreferrer';add(d,el('p','muted','Review the requested scopes with Google. Return here after authorization.'),a)}}catch{showError('The server did not return a valid Google authorization link.')}}
-function connectDialog(){const d=modal('Connect a Google account');const f=el('form','form-stack');const email=field('Google account email','email');add(f,email.wrap,el('p','muted','Choose capabilities for direct access. Background work requires a separate authorization. Credentials remain in restricted server storage.'));const scopes:Capability[]=['mail.read','mail.send','calendar.list','calendar.read','calendar.write','classroom.read'];const checks=scopes.map(scope=>({scope,...check(scope,false)}));checks.forEach(c=>f.append(c.wrap));add(f,formSubmit(f,'Begin Google authorization',()=>{const capabilities=checks.filter(c=>c.input.checked).map(c=>c.scope);if(!capabilities.length){showError('Select at least one capability.');return}d.close();perform('account.connect',{capabilities,email:email.input.value||undefined,workflow:'manual'},authorizationResult)}));d.append(f);}
-function backgroundDialog(email:string){const d=modal('Authorize background access');const f=el('form','form-stack');add(f,el('p','muted','Background (scheduled) work is authorized separately from your direct connection and uses its own Google client. Select only the capabilities scheduled imports need — your direct connection is not changed.'));const scopes:Capability[]=['mail.read','mail.send','calendar.list','calendar.read','calendar.write','classroom.read'];const checks=scopes.map(scope=>({scope,...check(scope,false)}));checks.forEach(c=>f.append(c.wrap));add(f,formSubmit(f,'Begin background authorization',()=>{const capabilities=checks.filter(c=>c.input.checked).map(c=>c.scope);if(!capabilities.length){showError('Select at least one capability.');return}d.close();perform('account.connect',{email,capabilities,workflow:'agent'},authorizationResult)}));d.append(f);}
-function routing(host:HTMLElement){const s=state!;const grid=el('div','routing-grid');const list=panel('Routing rules','Item overrides → highest priority matching rule → account default. No destination is chosen silently.');add(list,button('New rule',()=>{selectedRule='';render()},'button secondary'));s.routes.forEach(r=>{const b=button(r.label,()=>{selectedRule=r.id;render()},`conversation ${r.id===selectedRule?'active':''}`);add(b,el('span','small muted',`Priority ${r.priority} · ${r.enabled?'Enabled':'Paused'}`));list.append(b)});if(!s.routes.length)list.append(el('p','muted','No saved rules. Start with one explicit destination.'));const rule=s.routes.find(r=>r.id===selectedRule);const p=panel(rule?'Edit routing rule':'Create a routing rule');const form=el('form','form-stack');const name=field('Rule name','text',rule?.label||'',true);const priority=field('Priority','number',String(rule?.priority??100),true);const enabled=check('Rule enabled',rule?.enabled??true);const sources=el('fieldset','source-options');add(sources,el('legend','','Source accounts (none means any authorized account)'));const sourceChecks=s.accounts.map(a=>({id:a.id,...check(a.email,rule?.sourceConnectionIds.includes(a.id)||false)}));sourceChecks.forEach(c=>sources.append(c.wrap));const sender=field('Sender contains','text',rule?.conditions.sender||'');const course=field('Classroom course ID','text',rule?.conditions.courseId||'');const keyword=field('Title or content keyword','text',rule?.conditions.keyword||'');const mode=select('Routing action',[{value:'review',text:'Review before creating events'},{value:'automatic',text:'Automatically route eligible items'},{value:'ignore',text:'Ignore matching items'}],rule?.decision.mode||'review');const destination=select('Destination calendar',[{value:'',text:'Choose an explicit destination'},...s.calendars.map(c=>({value:`${c.connectionId}|${c.id}`,text:`${c.summary} · ${c.writable?'writable':'read only'}`}))],rule?.decision.destinations[0]?`${rule.decision.destinations[0].connectionId}|${rule.decision.destinations[0].calendarId}`:'');const extra=el('div','extra-destinations');const extraChecks=s.calendars.map(c=>({calendar:c,...check(`${c.summary} · ${accountName(c.connectionId)}`,Boolean(rule?.decision.destinations.slice(1).some(x=>x.connectionId===c.connectionId&&x.calendarId===c.id)))}));const advanced=el('details');add(advanced,el('summary','','Additional explicit destinations (optional)'));extraChecks.forEach(c=>extra.append(c.wrap));advanced.append(extra);const preview=el('div','route-preview');preview.dataset.testid='route-preview';function read():RoutingRule{const destinations:{connectionId:string;calendarId:string}[]=[];if(destination.input.value){const[connectionId,calendarId]=destination.input.value.split('|');destinations.push({connectionId,calendarId})}extraChecks.filter(c=>c.input.checked).forEach(c=>{if(!destinations.some(x=>x.connectionId===c.calendar.connectionId&&x.calendarId===c.calendar.id))destinations.push({connectionId:c.calendar.connectionId,calendarId:c.calendar.id})});return{id:rule?.id||crypto.randomUUID(),version:rule?.version||0,label:name.input.value.trim(),sourceConnectionIds:sourceChecks.filter(c=>c.input.checked).map(c=>c.id),priority:Number(priority.input.value),enabled:enabled.input.checked,conditions:{...(sender.input.value?{sender:sender.input.value}:{}),...(course.input.value?{courseId:course.input.value}:{}),...(keyword.input.value?{keyword:keyword.input.value}:{})},decision:{mode:mode.input.value as RoutingRule['decision']['mode'],destinations:mode.input.value==='ignore'?[]:destinations}}}const actions=el('div','form-actions');add(actions,formSubmit(form,'Save rule',()=>perform('route.save',{rule:read(),...(rule?{version:rule.version}:{})},undefined,'Routing rule saved.')),button('Preview rule',()=>{const resultRule=read();perform('route.preview',{rule:resultRule},value=>{const errors=(value as {errors?:string[]}|undefined)?.errors;if(Array.isArray(errors)&&errors.length){showError(errors.join(' '));return}const output=el('div');output.dataset.testid='route-preview';output.className='route-preview';add(output,el('h3','','Preview result'),el('p','',resultRule.decision.destinations.map(x=>calendarName(x.connectionId,x.calendarId)).join(', ')||'No calendar destination'),el('pre','preview-json',JSON.stringify(value,null,2)));queueMicrotask(()=>document.querySelector('[data-testid="route-preview"]')?.replaceWith(output))},'',false)},'button secondary'));add(form,name.wrap,priority.wrap,enabled.wrap,sources,sender.wrap,course.wrap,keyword.wrap,mode.wrap,destination.wrap,advanced,el('p','small muted','Preview does not create or change calendar events. Multiple destinations must be selected explicitly.'),actions);add(p,form,preview);add(grid,list,p);host.append(grid);}
-function activity(host:HTMLElement){const p=panel('Workspace activity','A record of imports, changes and actions. Credentials and tokens are never shown.');if(!state!.activity.length)p.append(empty('A quiet start','Workspace activity will appear here as you work.'));[...state!.activity].reverse().forEach(a=>{const row=el('article','activity-row');add(row,badge(a.status,a.status==='success'?'teal':a.status==='error'?'red':'amber'),el('div','activity-copy',a.message),el('time','small muted',dateLabel(a.at)));p.append(row)});host.append(p);}
-function settings(host:HTMLElement){const s=state!;const grid=el('div','columns');const p=panel('Preferences','These settings follow your saved workspace.');const f=el('form','form-stack');const zone=field('Display time zone','text',s.settings.timeZone,true);const retention=field('Retention in days','number',String(s.settings.retentionDays),true);retention.input.min='1';retention.input.max='3650';const automation=check('Enable calendar automation',s.settings.automationEnabled);const remindersCal=select('Dedicated reminders calendar',[{value:'',text:'None · reminders off'},...s.calendars.filter(c=>c.writable).map(c=>({value:`${c.connectionId}|${c.id}`,text:`${c.summary} · ${accountName(c.connectionId)}`}))],s.settings.remindersCalendar?`${s.settings.remindersCalendar.connectionId}|${s.settings.remindersCalendar.calendarId}`:'');const ai=check('Enable AI assistance',s.settings.aiEnabled);const consent=check('I consent to sending selected content to my configured AI provider for processing',s.settings.aiConsent);add(f,zone.wrap,retention.wrap,automation.wrap,el('p','small muted','Automation uses saved routing rules and explicit writable destinations.'),el('p','small muted','Enable only after each selected account and destination has passed your live access checklist. Automation stays off by default.'),remindersCal.wrap,el('p','small muted','Optional dedicated calendar for OrbitDesk category reminder alerts (such as the 14-alert exam schedule).'),el('hr'),el('h3','','Optional AI assistance'),consent.wrap,ai.wrap,el('p','small muted',s.app.aiConfigured?'An eligible free API key is configured in restricted server storage. No paid fallback is used.':'AI is unavailable until you configure an eligible free API key securely on the server. No paid fallback is used.'),formSubmit(f,'Save settings',()=>{if(ai.input.checked&&!consent.input.checked){showError('Give explicit data-processing consent before enabling AI.');return}try{new Intl.DateTimeFormat('en',{timeZone:zone.input.value}).format()}catch{showError('Enter a valid IANA time zone, such as Asia/Kolkata.');return}const[remConn,remCal]=remindersCal.input.value.split('|');const next:Settings={...s.settings,timeZone:zone.input.value,retentionDays:Number(retention.input.value),automationEnabled:automation.input.checked,aiEnabled:ai.input.checked,aiConsent:consent.input.checked,remindersCalendar:remConn&&remCal?{connectionId:remConn,calendarId:remCal}:null};perform('settings.save',{settings:next},undefined,'Settings saved.')}));p.append(f);const data=panel('Your data','Export app-owned records, or review an import before applying it. Account credentials are excluded.');add(data,button('Export workspace',()=>perform('export.create',{},value=>{const blob=new Blob([JSON.stringify(value,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=el('a');a.href=url;a.download=`orbitdesk-${new Date().toISOString().slice(0,10)}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)},'Export prepared without account credentials.'),'button secondary'));const importForm=el('form','form-stack source-form');const json=area('Import bundle (JSON)','',8);const preview=el('div','import-preview');const actions=el('div','form-actions');add(actions,formSubmit(importForm,'Preview import',()=>{let bundle:unknown;try{bundle=JSON.parse(json.input.value)}catch{showError('The import is not valid JSON.');return}perform('import.preview',{bundle},value=>{importPreview=(value as any)?.previewId||'';queueMicrotask(()=>{const result=document.querySelector<HTMLElement>('.import-preview');if(!result)return;const shown:HTMLElement[]=[el('pre','preview-json',JSON.stringify(value,null,2))];if(importPreview)shown.push(button('Apply reviewed import',()=>perform('import.apply',{previewId:importPreview},()=>{importPreview=''},'Reviewed import applied. Verify imported tasks and routing decisions.'),'button primary'));result.replaceChildren(...shown)})},'',false)},'button secondary'));add(importForm,json.wrap,actions);add(data,importForm,preview,el('p','small muted','Imports never authorize sends. Imported tasks may need review before automation.'));add(grid,p,data);host.append(grid);const defaults=panel('Account routing defaults','A matching item override or rule takes priority. Each account default has one explicit destination.');s.accounts.forEach(account=>{const f=el('form','defaults-row');const existing=s.settings.accountDefaults[account.id];const destination=select(`${account.email} default destination`,[{value:'',text:'No default · keep for review'},...s.calendars.filter(c=>c.writable).map(c=>({value:`${c.connectionId}|${c.id}`,text:c.summary}))],existing?.destinations[0]?`${existing.destinations[0].connectionId}|${existing.destinations[0].calendarId}`:'');add(f,destination.wrap,formSubmit(f,'Save default',()=>{const[connectionId,calendarId]=destination.input.value.split('|');const next={...s.settings,accountDefaults:{...s.settings.accountDefaults,[account.id]:{mode:'review' as const,destinations:connectionId&&calendarId?[{connectionId,calendarId}]:[]}}};perform('settings.save',{settings:next},undefined,'Account routing default saved.')},'button secondary'));defaults.append(f)});host.append(defaults);}
-window.addEventListener('hashchange',()=>{const next=location.hash.slice(1) as View;if(views.includes(next)&&next!==view){view=next;render()}});
+const reminderScheduleText: Partial<Record<Category, string>> = {
+  exam: '14 exam reminders (8:00 AM & 8:00 PM IST, 7 days prior)',
+  assignment: '4 assignment reminders (9:00 AM & 9:00 PM IST, day before & due day)',
+  book_return: '4 book return reminders (8:00 AM & 6:00 PM IST, day before & due day)',
+  interview: '2 interview reminders (8:00 PM IST evening before & 8:00 AM IST day of)',
+  meeting: '2 meeting reminders (8:00 PM IST evening before & 8:00 AM IST day of)',
+};
+
+type View = 'Dashboard' | 'Tasks' | 'Chat' | 'Replies' | 'Accounts' | 'Routing' | 'Activity' | 'Settings';
+const views: View[] = ['Dashboard', 'Tasks', 'Chat', 'Replies', 'Accounts', 'Routing', 'Activity', 'Settings'];
+const viewIcons: Record<View, IconName> = {
+  Dashboard: 'dashboard',
+  Tasks: 'tasks',
+  Chat: 'chat',
+  Replies: 'replies',
+  Accounts: 'accounts',
+  Routing: 'routing',
+  Activity: 'activity',
+  Settings: 'settings',
+};
+const viewEyebrows: Record<View, string> = {
+  Dashboard: 'A little clarity, every day',
+  Tasks: 'Official deadlines · separate personal plans',
+  Chat: 'Saved privately across your devices',
+  Replies: 'Your words · explicit exact-version send',
+  Accounts: 'Explicit grants · safe defaults',
+  Routing: 'Overrides → priority rules → account defaults',
+  Activity: 'Immutable workspace log · no credentials shown',
+  Settings: 'Preferences · reminders · portable JSON backup',
+};
+const viewHeadings: Record<View, string> = {
+  Dashboard: 'Dashboard',
+  Tasks: 'Tasks & Triage',
+  Chat: 'Chat',
+  Replies: 'Replies',
+  Accounts: 'Accounts',
+  Routing: 'Routing',
+  Activity: 'Activity',
+  Settings: 'Settings',
+};
+const mobilePrimaryViews: View[] = ['Dashboard', 'Tasks', 'Chat'];
+const mobileMoreViews: { view: View; hint: string }[] = [
+  { view: 'Replies', hint: 'Drafts & safe send' },
+  { view: 'Accounts', hint: 'Google grants & calendars' },
+  { view: 'Routing', hint: 'Calendar rules' },
+  { view: 'Activity', hint: 'Sync & action log' },
+  { view: 'Settings', hint: 'Reminders, timezone & backup' },
+];
+
+let state: UiState | undefined;
+let view: View = views.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : 'Dashboard';
+let notice = '';
+let problem = '';
+let busy = false;
+let taskFilter = 'open';
+let selectedTask = '';
+let selectedChat = '';
+let selectedDraft = '';
+let selectedRule = '';
+let importPreview = '';
+let mobileMoreOpen = false;
+
+const root = document.getElementById('app')!;
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function add<T extends HTMLElement>(parent: T, ...children: (Node | undefined | null | false)[]): T {
+  children.forEach(c => {
+    if (c) parent.append(c);
+  });
+  return parent;
+}
+
+function button(text: string, action: () => unknown, cls = 'button', aria?: string): HTMLButtonElement {
+  const n = el('button', cls, text);
+  n.type = 'button';
+  if (aria) n.setAttribute('aria-label', aria);
+  n.addEventListener('click', () => {
+    if (!busy) action();
+  });
+  return n;
+}
+
+function iconBtn(name: IconName, action: () => unknown, aria: string, cls = 'icon-button', size = 16): HTMLButtonElement {
+  const n = el('button', cls);
+  n.type = 'button';
+  n.setAttribute('aria-label', aria);
+  n.title = aria;
+  n.append(icon(name, size));
+  n.addEventListener('click', () => {
+    if (!busy) action();
+  });
+  return n;
+}
+
+function badge(text: string, kind = ''): HTMLSpanElement {
+  return el('span', kind ? `badge ${kind}` : 'badge', text);
+}
+
+function panel(title?: string, subtitle?: string): HTMLElement {
+  const p = el('section', 'panel');
+  if (title) p.append(el('h2', '', title));
+  if (subtitle) p.append(el('p', 'muted', subtitle));
+  return p;
+}
+
+function empty(title: string, text: string, glyph: IconName = 'dashboard'): HTMLDivElement {
+  const n = el('div', 'empty');
+  const sym = el('div', 'empty-symbol');
+  sym.append(icon(glyph, 20));
+  add(n, sym, el('h3', '', title), el('p', 'muted', text));
+  return n;
+}
+
+function field(label: string, type = 'text', value = '', required = false, placeholder = '') {
+  const wrap = el('label', 'field');
+  const input = el('input');
+  input.type = type;
+  input.value = value;
+  input.required = required;
+  if (placeholder) input.placeholder = placeholder;
+  add(wrap, el('span', 'field-label', label), input);
+  return { wrap, input };
+}
+
+function area(label: string, value = '', rows = 4, placeholder = '') {
+  const wrap = el('label', 'field');
+  const input = el('textarea');
+  input.value = value;
+  input.rows = rows;
+  if (placeholder) input.placeholder = placeholder;
+  add(wrap, el('span', 'field-label', label), input);
+  return { wrap, input };
+}
+
+function select(label: string, options: { value: string; text: string }[], value = '') {
+  const wrap = el('label', 'field');
+  const input = el('select');
+  options.forEach(o => {
+    const opt = el('option', '', o.text);
+    opt.value = o.value;
+    input.append(opt);
+  });
+  input.value = value;
+  add(wrap, el('span', 'field-label', label), input);
+  return { wrap, input };
+}
+
+function check(label: string, checked = false) {
+  const wrap = el('label', 'check');
+  const input = el('input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  add(wrap, input, el('span', '', label));
+  return { wrap, input };
+}
+
+function toggleCard(label: string, description: string, checked = false) {
+  const wrap = el('label', 'toggle-card');
+  const copy = el('span', 'toggle-card-copy');
+  const sub = el('span', 'toggle-card-sub', description);
+  const subId = `desc-${crypto.randomUUID().slice(0, 8)}`;
+  sub.id = subId;
+  add(copy, el('span', 'toggle-card-title', label), sub);
+  const input = el('input', 'toggle-input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  input.setAttribute('aria-label', label);
+  input.setAttribute('aria-describedby', subId);
+  add(wrap, copy, input);
+  return { wrap, input };
+}
+
+function formSubmit(form: HTMLFormElement, text: string, action: () => unknown, cls = 'button primary'): HTMLButtonElement {
+  const submit = el('button', cls, text);
+  submit.type = 'submit';
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    if (!busy) action();
+  });
+  return submit;
+}
+
+function accountName(id: string): string {
+  return state?.accounts.find(a => a.id === id)?.email || 'Unavailable account';
+}
+
+function calendarName(connectionId: string, id: string): string {
+  return state?.calendars.find(c => c.connectionId === connectionId && c.id === id)?.summary || id;
+}
+
+function dateLabel(iso: string): string {
+  const dt = new Date(iso);
+  return Number.isNaN(dt.getTime())
+    ? iso
+    : new Intl.DateTimeFormat('en', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: state?.settings.timeZone || 'UTC',
+      }).format(dt);
+}
+
+function dueLabel(due?: Due): string {
+  if (!due || due.kind === 'unknown') return 'Time unknown';
+  if (due.kind === 'date') return `${due.date} · 8 PM IST default · source time unspecified`;
+  return `${dateLabel(due.at)} · ${due.zone}`;
+}
+
+function isReviewTask(t: Task): boolean {
+  return t.status === 'open' && (t.confidence === 'review' || t.officialDue.kind === 'unknown' || !t.category || t.category === 'other');
+}
+
+function latestSyncSummary(s: UiState): { text: string; warn: boolean } {
+  if (s.app.mode === 'demo') return { text: 'Sample workspace', warn: false };
+  const timestamps = s.accounts.map(a => a.lastSync).filter((x): x is string => Boolean(x)).sort();
+  const hasWarn = s.accounts.some(a => a.status === 'reconnect' || a.status === 'blocked');
+  if (timestamps.length) {
+    return { text: `Last sync · ${dateLabel(timestamps[timestamps.length - 1])}`, warn: hasWarn };
+  }
+  return { text: hasWarn ? 'Account needs reconnect' : 'Private workspace', warn: hasWarn };
+}
+
+function makeDue(label: string, due?: Due) {
+  const wrap = el('div', 'due-editor');
+  const kind = select(
+    label,
+    [
+      { value: 'unknown', text: 'Unknown / no date' },
+      { value: 'date', text: 'Date only' },
+      { value: 'instant', text: 'Exact date & time' },
+    ],
+    due?.kind || 'unknown'
+  );
+  const date = field('Date', 'date', due?.kind === 'date' ? due.date : due?.kind === 'instant' ? due.at.slice(0, 10) : '');
+  const time = field('Time (24-hour, UTC)', 'time', due?.kind === 'instant' ? due.at.slice(11, 16) : '');
+  const hint = el('p', 'xs subtle', 'Exact times entered here use UTC. Your display time zone is set in Settings.');
+  const update = () => {
+    date.wrap.hidden = kind.input.value === 'unknown';
+    time.wrap.hidden = kind.input.value !== 'instant';
+    hint.hidden = kind.input.value !== 'instant';
+    date.input.required = kind.input.value !== 'unknown';
+    time.input.required = kind.input.value === 'instant';
+  };
+  kind.input.addEventListener('change', update);
+  update();
+  add(wrap, kind.wrap, date.wrap, time.wrap, hint);
+  return {
+    wrap,
+    read: (): Due =>
+      kind.input.value === 'unknown'
+        ? { kind: 'unknown' }
+        : kind.input.value === 'date'
+          ? { kind: 'date', date: date.input.value }
+          : { kind: 'instant', at: `${date.input.value}T${time.input.value}:00.000Z`, zone: 'UTC' },
+  };
+}
+
+function safeLink(url?: string): HTMLAnchorElement | undefined {
+  if (!url) return;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return;
+    const a = el('a', 'text-link', 'Open original ↗');
+    a.href = parsed.href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    return a;
+  } catch {
+    return;
+  }
+}
+
+async function perform(
+  type: string,
+  payload: Record<string, unknown> = {},
+  success?: (value: unknown) => void,
+  message = '',
+  rerender = true
+) {
+  if (busy) return;
+  busy = true;
+  problem = '';
+  notice = '';
+  document.body.classList.add('working');
+  try {
+    const response = await call(type, payload);
+    if (response.state) state = response.state;
+    if (!response.ok) {
+      problem = response.error.message;
+      return;
+    }
+    notice = message;
+    success?.(response.value);
+  } catch (error) {
+    problem = error instanceof Error ? error.message : 'The workspace could not be reached. Try again.';
+  } finally {
+    busy = false;
+    document.body.classList.remove('working');
+    if (rerender) render();
+    else renderAlerts();
+  }
+}
+
+function showError(message: string) {
+  problem = message;
+  notice = '';
+  renderAlerts();
+}
+
+function navigate(next: View, resetTask = true) {
+  view = next;
+  location.hash = next;
+  problem = '';
+  notice = '';
+  mobileMoreOpen = false;
+  if (resetTask) selectedTask = '';
+  render();
+  window.scrollTo({ top: 0 });
+}
+
+function triggerSync() {
+  perform(
+    'sync.now',
+    {},
+    undefined,
+    state?.app.mode === 'demo' ? 'Demo sync complete. Sample data only.' : 'Sync requested.'
+  );
+}
+
+function renderAlerts() {
+  const host = document.getElementById('alerts');
+  if (!host) return;
+  host.replaceChildren();
+  if (problem) {
+    const alert = el('div', 'alert error', problem);
+    alert.setAttribute('role', 'alert');
+    host.append(alert);
+  } else if (notice) {
+    const status = el('div', 'alert success', notice);
+    status.setAttribute('role', 'status');
+    host.append(status);
+  }
+}
+
+function render() {
+  if (!state) {
+    root.replaceChildren(
+      empty(
+        problem ? 'Workspace unavailable' : 'Opening your workspace',
+        problem || 'Loading saved tasks and conversations…',
+        'sync'
+      )
+    );
+    if (problem) {
+      const wrap = el('div', 'empty');
+      wrap.style.paddingTop = '0';
+      wrap.append(button('Try again', () => perform('state.get')));
+      root.append(wrap);
+    }
+    return;
+  }
+
+  const s = state;
+  const reviewCount = s.tasks.filter(isReviewTask).length;
+  const syncInfo = latestSyncSummary(s);
+  const initial = s.app.owner[0]?.toUpperCase() || 'O';
+
+  root.replaceChildren();
+  const shell = el('div', 'shell');
+
+  // Mobile sticky top app bar (hidden on desktop)
+  const mobileTop = el('header', 'mobile-topbar');
+  const mLeft = el('div', 'mobile-topbar-left');
+  if (view === 'Dashboard') mLeft.append(orbitMark(26));
+  mLeft.append(el('span', 'mobile-topbar-title', view === 'Dashboard' ? 'OrbitDesk' : view));
+  const mRight = el('div', 'mobile-topbar-right');
+  add(mRight, iconBtn('sync', triggerSync, 'Sync now', 'mobile-sync-btn', 16), el('div', 'owner-avatar', initial));
+  add(mobileTop, mLeft, mRight);
+
+  // Desktop fixed sidebar (hidden on mobile)
+  const sidebar = el('aside', 'sidebar');
+  const brand = el('div', 'brand');
+  add(brand, orbitMark(28), el('span', '', 'OrbitDesk'));
+  add(sidebar, brand, el('p', 'sidebar-caption', 'Personal workspace'));
+
+  const nav = el('nav', 'navigation');
+  nav.setAttribute('aria-label', 'Workspace');
+  views.forEach(v => {
+    const b = button('', () => navigate(v), `nav-item ${view === v ? 'active' : ''}`, v);
+    b.append(icon(viewIcons[v], 18), el('span', 'nav-label', v));
+    if (v === 'Tasks' && reviewCount > 0) {
+      const count = badge(String(reviewCount), 'amber');
+      count.setAttribute('aria-hidden', 'true');
+      b.append(count);
+    }
+    if (view === v) b.setAttribute('aria-current', 'page');
+    nav.append(b);
+  });
+
+  const sidebarEnd = el('div', 'sidebar-end');
+  const ownerMeta = el('div', 'owner-meta');
+  add(ownerMeta, el('div', 'owner-copy', s.app.owner), badge(s.app.mode === 'demo' ? 'Demo' : 'Private', 'teal'));
+  add(sidebarEnd, el('div', 'owner-avatar', initial), ownerMeta);
+  add(sidebar, nav, sidebarEnd);
+
+  // Main column
+  const main = el('main', 'main');
+  const top = el('header', 'topbar');
+  const topTitle = el('div');
+  add(topTitle, el('p', 'eyebrow', viewEyebrows[view]), el('h1', '', viewHeadings[view]));
+  const actions = el('div', 'top-actions');
+  const pill = el('span', 'sync-pill');
+  add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
+  add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
+  add(top, topTitle, actions);
+  main.append(top);
+
+  if (s.app.mode === 'demo') {
+    const demo = el('div', 'demo-banner');
+    add(demo, badge('DEMO', 'amber'), el('span', '', 'Demo workspace · Sample data only. No connected Google accounts or live sends.'));
+    main.append(demo);
+  } else if (!s.app.storageReady || s.app.setupRequired.length) {
+    const setup = el('div', 'demo-banner');
+    add(
+      setup,
+      badge('SETUP', 'amber'),
+      el('span', '', s.app.setupRequired.length ? s.app.setupRequired.join(' · ') : 'Application storage is not configured yet')
+    );
+    main.append(setup);
+  }
+
+  const alerts = el('div');
+  alerts.id = 'alerts';
+  main.append(alerts);
+
+  const content = el('div', 'view-content');
+  main.append(content);
+
+  switch (view) {
+    case 'Dashboard':
+      dashboard(content, syncInfo);
+      break;
+    case 'Tasks':
+      tasks(content);
+      break;
+    case 'Chat':
+      chat(content);
+      break;
+    case 'Replies':
+      replies(content);
+      break;
+    case 'Accounts':
+      accounts(content);
+      break;
+    case 'Routing':
+      routing(content);
+      break;
+    case 'Activity':
+      activity(content);
+      break;
+    case 'Settings':
+      settings(content);
+      break;
+  }
+
+  // Mobile Material 3 FAB (Dashboard & Tasks list — hidden while inspecting a task)
+  const fab =
+    view === 'Dashboard' || (view === 'Tasks' && !selectedTask)
+      ? iconBtn('plus', () => taskDialog(), 'New task', 'mobile-fab', 22)
+      : null;
+
+  // Mobile Material 3 bottom navigation bar (4 tabs)
+  const mobileNav = el('nav', 'mobile-nav');
+  mobileNav.setAttribute('aria-label', 'Mobile navigation');
+  mobilePrimaryViews.forEach(v => {
+    const active = view === v && !mobileMoreOpen;
+    const item = button('', () => navigate(v), `mobile-nav-item ${active ? 'active' : ''}`, v);
+    const pillWrap = el('span', 'mobile-nav-pill');
+    pillWrap.append(icon(viewIcons[v], 20));
+    item.append(pillWrap, el('span', '', v));
+    if (active) item.setAttribute('aria-current', 'page');
+    mobileNav.append(item);
+  });
+  const isMoreActive = mobileMoreOpen || !mobilePrimaryViews.includes(view);
+  const moreBtn = button(
+    '',
+    () => {
+      mobileMoreOpen = !mobileMoreOpen;
+      render();
+    },
+    `mobile-nav-item ${isMoreActive ? 'active' : ''}`,
+    'More'
+  );
+  const morePill = el('span', 'mobile-nav-pill');
+  morePill.append(icon('more', 20));
+  moreBtn.append(morePill, el('span', '', 'More'));
+  moreBtn.setAttribute('aria-expanded', String(mobileMoreOpen));
+  mobileNav.append(moreBtn);
+
+  add(shell, mobileTop, sidebar, main, fab, mobileNav);
+
+  // Mobile "More" bottom sheet
+  if (mobileMoreOpen) {
+    const backdrop = el('div', 'mobile-more-backdrop');
+    backdrop.addEventListener('click', e => {
+      if (e.target === backdrop) {
+        mobileMoreOpen = false;
+        render();
+      }
+    });
+    const sheet = el('div', 'mobile-more-sheet');
+    sheet.setAttribute('role', 'menu');
+    sheet.setAttribute('aria-label', 'More workspace views');
+    add(sheet, el('div', 'sheet-handle'));
+    mobileMoreViews.forEach(entry => {
+      const item = button(
+        '',
+        () => navigate(entry.view),
+        `sheet-item ${view === entry.view ? 'active' : ''}`,
+        entry.view
+      );
+      add(item, icon(viewIcons[entry.view], 18), el('span', '', entry.view), el('span', 'sheet-item-sub', entry.hint));
+      sheet.append(item);
+    });
+    backdrop.append(sheet);
+    shell.append(backdrop);
+  }
+
+  root.append(shell);
+  renderAlerts();
+}
+
+function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean }) {
+  const s = state!;
+  const open = s.tasks.filter(t => t.status === 'open');
+  const review = open.filter(isReviewTask);
+  const draftsCount = s.drafts.filter(d => d.status === 'draft').length;
+  const accountCount = new Set(s.accounts.map(a => a.email.toLowerCase())).size;
+  const issueCount = s.accounts.filter(a => a.status === 'reconnect' || a.status === 'blocked').length;
+
+  const hero = el('section', 'welcome');
+  const words = el('div', 'welcome-copy');
+  const mPill = el('span', 'hero-mobile-pill');
+  add(mPill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
+  add(
+    words,
+    mPill,
+    el('p', 'eyebrow', 'Your day, in orbit'),
+    el('h2', '', 'A calmer place to start.'),
+    el(
+      'p',
+      'muted',
+      'Triaged Gmail, Classroom deadlines, and category reminders in one private workspace. You stay in control of every calendar write and reply send.'
+    )
+  );
+  add(hero, words, heroOrbitGraphic());
+  host.append(hero);
+
+  const stats = el('div', 'stats');
+  const kpis: { label: string; value: number; meta: string; color: string; action: () => void }[] = [
+    {
+      label: 'Open tasks',
+      value: open.length,
+      meta: `${Math.max(0, open.length - review.length)} clearly dated · ${review.length} in review`,
+      color: 'teal',
+      action: () => {
+        taskFilter = 'open';
+        navigate('Tasks');
+      },
+    },
+    {
+      label: 'Needs review',
+      value: review.length,
+      meta: 'Missing category or date',
+      color: 'amber',
+      action: () => {
+        taskFilter = 'review';
+        navigate('Tasks');
+      },
+    },
+    {
+      label: 'Reply drafts',
+      value: draftsCount,
+      meta: 'Waiting for exact send approval',
+      color: 'purple',
+      action: () => navigate('Replies'),
+    },
+    {
+      label: 'Accounts',
+      value: accountCount,
+      meta: s.app.mode === 'demo' ? 'Sample connections' : issueCount ? `${issueCount} reconnect required` : 'All active connections healthy',
+      color: 'blue',
+      action: () => navigate('Accounts'),
+    },
+  ];
+  kpis.forEach(item => {
+    const card = button('', item.action, 'stat');
+    add(card, el('span', 'stat-label', item.label), el('strong', item.color, String(item.value)), el('span', 'stat-meta', item.meta));
+    stats.append(card);
+  });
+  host.append(stats);
+
+  const grid = el('div', 'columns');
+
+  const upNext = panel();
+  const upHead = el('div', 'panel-head');
+  add(upHead, el('h2', '', 'Up next'), button('View all tasks →', () => navigate('Tasks'), 'text-button'));
+  upNext.append(upHead);
+  if (!open.length) {
+    upNext.append(empty('Room to breathe', 'Add a task to start planning.', 'tasks'));
+  } else {
+    const list = el('div', 'task-list');
+    open.slice(0, 4).forEach(t => list.append(taskRow(t)));
+    upNext.append(list);
+  }
+
+  const side = panel('Workspace & sync health', s.app.mode === 'demo' ? 'Simulated sample connections. No live Google data is accessed.' : 'Saved privately in your workspace sheet across devices.');
+  if (s.accounts.length) {
+    const stack = el('div', 'health-stack');
+    s.accounts.forEach(a => {
+      const warn = a.status === 'reconnect' || a.status === 'blocked';
+      const hc = el('div', `health-card ${warn ? 'warn' : ''}`);
+      const topRow = el('div', 'health-card-top');
+      const statusText = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
+      const statusKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
+      add(topRow, el('span', 'health-email', a.email), badge(statusText, statusKind));
+      hc.append(topRow);
+      if (a.error) {
+        hc.append(el('p', 'xs amber', a.error));
+      } else {
+        const sub = s.app.mode === 'demo'
+          ? 'Sample account · no live connection'
+          : `${a.backgroundReady ? 'Background ready' : 'Direct access only'} · ${a.lastSync ? `synced ${dateLabel(a.lastSync)}` : 'not synced yet'}`;
+        hc.append(el('p', 'xs subtle', sub));
+      }
+      stack.append(hc);
+    });
+    side.append(stack);
+  }
+
+  const badges = el('div', 'health-badges');
+  const remLabel = s.settings.remindersCalendar
+    ? `Reminders: ${calendarName(s.settings.remindersCalendar.connectionId, s.settings.remindersCalendar.calendarId)}`
+    : 'Reminders: Off';
+  add(
+    badges,
+    badge(remLabel, s.settings.remindersCalendar ? 'teal wrap' : 'wrap'),
+    badge(s.settings.automationEnabled ? 'Automation: Active' : 'Automation: Paused', s.settings.automationEnabled ? 'teal' : ''),
+    badge(s.settings.aiEnabled && s.settings.aiConsent && s.app.aiConfigured ? 'AI available' : 'AI is off', 'purple')
+  );
+  add(side, badges, button('Manage accounts', () => navigate('Accounts'), 'button secondary'));
+
+  add(grid, upNext, side);
+  host.append(grid);
+}
+
+function taskRow(t: Task, selected = false): HTMLElement {
+  const row = el('article', `task-row ${t.status === 'complete' ? 'done' : ''} ${selected ? 'selected' : ''}`);
+  const main = el('div', 'task-main');
+  const due = t.plannedDue || t.officialDue;
+  const duePrefix = t.plannedDue ? 'Planned' : 'Official';
+  const approx = !t.plannedDue && (t.officialDue.kind === 'date' || t.officialDue.kind === 'unknown');
+  add(
+    main,
+    button(
+      t.title,
+      () => {
+        selectedTask = t.id;
+        view = 'Tasks';
+        location.hash = 'Tasks';
+        render();
+        if (window.innerWidth <= 640) window.scrollTo({ top: 0 });
+      },
+      'task-title'
+    ),
+    el('p', `task-due ${approx && t.status === 'open' ? 'approx' : ''}`, `${duePrefix}: ${dueLabel(due)}`)
+  );
+  if (t.flagReason) main.append(el('p', 'task-reason', t.flagReason));
+
+  const tags = el('div', 'row-tags');
+  add(tags, badge(t.kind === 'manual' ? 'Manual' : t.kind === 'gmail' ? 'Gmail' : 'Classroom', t.kind === 'classroom' ? 'purple' : 'blue'));
+  if (t.category) tags.append(badge(categoryLabels[t.category] || t.category, t.category === 'other' ? 'amber' : 'teal'));
+  if (t.confidence === 'review') tags.append(badge('Review', 'amber'));
+  if (t.importedUnreviewed) tags.append(badge('Review imported', 'amber'));
+  if (t.lastChange) tags.append(badge(t.lastChange, 'amber wrap'));
+  main.append(tags);
+
+  const actions = el('div', 'row-actions');
+  if (t.status === 'dismissed' || t.status === 'complete') {
+    actions.append(iconBtn('restore', () => perform('task.restore', { id: t.id, version: t.version }, undefined, 'Task restored.'), `Restore ${t.title}`));
+  }
+  if (t.status === 'open') {
+    actions.append(
+      iconBtn('check', () => perform('task.complete', { id: t.id, version: t.version }, undefined, 'Marked complete. Coursework is not submitted.'), `Complete ${t.title}`)
+    );
+  }
+  if (t.status !== 'dismissed') {
+    actions.append(
+      iconBtn('close', () => perform('task.dismiss', { id: t.id, version: t.version }, undefined, 'Task dismissed. Future syncs respect this choice.'), `Dismiss ${t.title}`, 'icon-button dismiss', 15)
+    );
+  }
+  add(row, main, actions);
+  return row;
+}
+
+function tasks(host: HTMLElement) {
+  const s = state!;
+  const counts: Record<string, number> = {
+    open: s.tasks.filter(t => t.status === 'open').length,
+    review: s.tasks.filter(isReviewTask).length,
+    complete: s.tasks.filter(t => t.status === 'complete').length,
+    dismissed: s.tasks.filter(t => t.status === 'dismissed').length,
+    all: s.tasks.length,
+  };
+
+  const toolbar = el('div', 'section-toolbar');
+  const tabs = el('div', 'tabs');
+  [
+    { label: 'Open', value: 'open' },
+    { label: 'Needs review', value: 'review' },
+    { label: 'Completed', value: 'complete' },
+    { label: 'Dismissed', value: 'dismissed' },
+    { label: 'All', value: 'all' },
+  ].forEach(f => {
+    const tBtn = button(
+      '',
+      () => {
+        taskFilter = f.value;
+        selectedTask = '';
+        render();
+      },
+      `tab ${taskFilter === f.value ? 'active' : ''}`,
+      f.label
+    );
+    tBtn.append(el('span', '', f.label));
+    if (f.value !== 'all' || counts.all > 0) {
+      const c = el('span', 'tab-count', `(${counts[f.value]})`);
+      c.setAttribute('aria-hidden', 'true');
+      tBtn.append(c);
+    }
+    tabs.append(tBtn);
+  });
+
+  const addBtn = button('', () => taskDialog(), 'button primary', 'Add task');
+  addBtn.append(icon('plus', 15), el('span', '', 'Add task'));
+  add(toolbar, tabs, addBtn);
+  host.append(toolbar);
+
+  const filtered = s.tasks.filter(t =>
+    taskFilter === 'review' ? isReviewTask(t) : taskFilter === 'all' || t.status === taskFilter
+  );
+
+  const task = s.tasks.find(t => t.id === selectedTask);
+  if (task) host.classList.add('tasks-detail-open');
+  const grid = el('div', task ? 'task-detail-grid has-selection' : 'task-detail-grid');
+
+  const listPanel = panel();
+  if (!filtered.length) {
+    listPanel.append(
+      empty(
+        'Nothing here yet',
+        taskFilter === 'dismissed'
+          ? 'Dismissed tasks will appear here. You can restore them any time.'
+          : 'Create a task or sync an authorized source.',
+        'tasks'
+      )
+    );
+  } else {
+    const list = el('div', 'task-list');
+    filtered.forEach(t => list.append(taskRow(t, t.id === selectedTask)));
+    listPanel.append(list);
+  }
+  grid.append(listPanel);
+
+  const inspector = panel();
+  inspector.classList.add('inspector-panel');
+
+  if (!task) {
+    inspector.append(
+      empty(
+        'Select a task to inspect',
+        'Official deadlines and your personal plans stay separate. Date-only entries default to 8 PM IST on Calendar without altering the source.',
+        'calendar'
+      )
+    );
+  } else {
+    const head = el('div', 'inspector-head');
+    const headRight = el('div', 'form-actions');
+    add(
+      headRight,
+      badge(`${task.status} · v${task.version}`, task.status === 'open' ? 'teal' : task.status === 'complete' ? '' : 'amber'),
+      button('Close details', () => {
+        selectedTask = '';
+        render();
+      }, 'text-button')
+    );
+    add(head, el('p', 'eyebrow', 'Task details'), headRight);
+    inspector.append(head, el('h3', 'inspector-title', task.title));
+
+    const flagParts = [task.flagReason ? `Flag reason: ${task.flagReason}` : '', task.lastChange ? `Source update: ${task.lastChange}` : ''].filter(Boolean);
+    if (flagParts.length) inspector.append(el('p', 'inspector-flag', flagParts.join(' · ')));
+    if (task.notes) inspector.append(el('p', 'inspector-notes prewrap', task.notes));
+
+    const tiles = el('div', 'due-tiles');
+    const officialTile = el('div', 'due-tile');
+    const officialIsApprox = task.officialDue.kind === 'date' || task.officialDue.kind === 'unknown';
+    add(
+      officialTile,
+      el('p', 'eyebrow', 'Official deadline'),
+      el('p', `due-tile-value ${officialIsApprox ? 'amber' : ''}`, dueLabel(task.officialDue))
+    );
+    const planTile = el('div', 'due-tile');
+    add(
+      planTile,
+      el('p', 'eyebrow', 'Personal plan (separate)'),
+      el('p', `due-tile-value ${task.plannedDue ? 'teal' : 'muted'}`, dueLabel(task.plannedDue)),
+      el('p', 'due-tile-sub', task.plannedDue ? `Display: ${s.settings.timeZone}` : 'Never alters the official deadline')
+    );
+    add(tiles, officialTile, planTile);
+    inspector.append(tiles, button('Edit task / reschedule', () => taskDialog(task), 'button secondary'));
+
+    if (task.importedUnreviewed) {
+      const warn = el('div', 'alert warn', 'This item came from an import. Routing holds it for review and calendar automation skips it.');
+      warn.style.marginTop = '12px';
+      warn.style.marginBottom = '0';
+      inspector.append(warn);
+    }
+    if (task.linkedEvent) {
+      const linked = el('p', 'xs subtle', `Linked calendar event (read-only): ${task.linkedEvent.summary || task.linkedEvent.eventId}. Alerts use your dedicated reminders calendar.`);
+      linked.style.marginTop = '10px';
+      inspector.append(linked);
+    }
+
+    // Category & keyword memory card
+    const categoryBox = el('div', 'sub-card');
+    const catSelect = select(
+      'Task category',
+      (['assignment', 'book_return', 'exam', 'interview', 'meeting', 'other'] as Category[]).map(c => ({
+        value: c,
+        text: categoryLabels[c],
+      })),
+      task.category || 'other'
+    );
+    const phraseField = field('Remember phrase for this category', 'text', '', false, 'e.g. end-sem viva');
+    const catGrid = el('div', 'sub-card-grid');
+    add(catGrid, catSelect.wrap, phraseField.wrap);
+    const catActions = el('div', 'form-actions');
+    add(
+      catActions,
+      button(
+        'Save category',
+        () => perform('task.update', { id: task.id, version: task.version, patch: { category: catSelect.input.value } }, undefined, 'Task category saved.'),
+        'button secondary'
+      ),
+      button(
+        'Remember phrase',
+        () => {
+          const phrase = phraseField.input.value.trim();
+          if (phrase.length < 2) {
+            showError('Enter a keyword or phrase of at least 2 characters.');
+            return;
+          }
+          perform('category.train', { phrase, category: catSelect.input.value }, undefined, 'Category phrase saved for future notices.');
+        },
+        'button secondary'
+      )
+    );
+    add(categoryBox, el('p', 'eyebrow', 'Category & keyword memory'), catGrid, catActions);
+    if (s.categoryRules?.length) {
+      const ruleTags = el('div', 'row-tags');
+      s.categoryRules.forEach(r => ruleTags.append(badge(`${r.phrase} → ${categoryLabels[r.category] || r.category}`, 'teal')));
+      categoryBox.append(ruleTags);
+    }
+    inspector.append(categoryBox);
+
+    // Item routing & dedicated reminders card
+    const routingBox = el('div', 'sub-card');
+    const routeSummary = task.override
+      ? task.override.mode === 'automatic' && task.override.destinations.length
+        ? `Override: always routes to ${task.override.destinations.map(d => calendarName(d.connectionId, d.calendarId)).join(', ')}`
+        : task.override.mode === 'review'
+          ? 'Override: review before creating events'
+          : 'Override: never creates calendar events'
+      : 'Rule / default routing';
+    const writable = s.calendars.filter(c => c.writable);
+    const routeSelect = el('select');
+    routeSelect.setAttribute('aria-label', 'Item routing destination');
+    const inherit = el('option', '', 'Rule / default routing');
+    inherit.value = '';
+    routeSelect.append(inherit);
+    const grouped = new Map<string, typeof writable>();
+    writable.forEach(c => grouped.set(c.connectionId, [...(grouped.get(c.connectionId) ?? []), c]));
+    grouped.forEach((calendars, connectionId) => {
+      const group = el('optgroup');
+      group.label = accountName(connectionId);
+      calendars.forEach(c => {
+        const option = el('option', '', c.summary);
+        option.value = `${c.connectionId}|${c.id}`;
+        group.append(option);
+      });
+      routeSelect.append(group);
+    });
+    if (task.override?.mode === 'automatic' && task.override.destinations[0]) {
+      routeSelect.value = `${task.override.destinations[0].connectionId}|${task.override.destinations[0].calendarId}`;
+    }
+    const routeWrap = el('label', 'field');
+    routeWrap.style.margin = '8px 0 12px';
+    add(routeWrap, el('span', 'field-label', 'Item routing destination'), routeSelect);
+
+    const routeActions = el('div', 'form-actions');
+    const addCalendar = button(
+      'Add to Calendar',
+      () => {
+        if (!routeSelect.value) {
+          showError('Choose a writable calendar destination first.');
+          return;
+        }
+        const [connectionId, calendarId] = routeSelect.value.split('|');
+        perform('task.addToCalendar', { id: task.id, destination: { connectionId, calendarId } }, undefined, 'Added to calendar.');
+      },
+      'button primary'
+    );
+    addCalendar.disabled = !writable.length || Boolean(task.importedUnreviewed);
+    const saveOverride = button(
+      'Save override',
+      () => {
+        if (!routeSelect.value) {
+          showError('Choose a calendar for the item override first.');
+          return;
+        }
+        const [connectionId, calendarId] = routeSelect.value.split('|');
+        perform(
+          'task.update',
+          { id: task.id, version: task.version, patch: { override: { mode: 'automatic', destinations: [{ connectionId, calendarId }] } } },
+          undefined,
+          'Item routing override saved.'
+        );
+      },
+      'button secondary',
+      'Save item routing override'
+    );
+    saveOverride.disabled = !writable.length || Boolean(task.importedUnreviewed);
+    add(routeActions, addCalendar, saveOverride);
+    if (task.override) {
+      const clearOverride = button(
+        'Clear override',
+        () =>
+          perform(
+            'task.update',
+            { id: task.id, version: task.version, patch: { override: null } },
+            undefined,
+            'Item override cleared. This item falls back to your rules and account defaults.'
+          ),
+        'button secondary',
+        'Clear item routing override'
+      );
+      clearOverride.disabled = Boolean(task.importedUnreviewed);
+      routeActions.append(clearOverride);
+    }
+
+    add(routingBox, el('p', 'eyebrow', 'Item routing & dedicated reminders'), el('p', 'xs subtle', routeSummary), routeWrap, routeActions);
+
+    const sched = task.category ? reminderScheduleText[task.category] : undefined;
+    if (sched) {
+      const remCallout = el('div', 'reminder-callout');
+      const targetText = s.settings.remindersCalendar
+        ? `Target calendar: ${calendarName(s.settings.remindersCalendar.connectionId, s.settings.remindersCalendar.calendarId)}.`
+        : 'Choose a dedicated reminders calendar in Settings to schedule these alerts.';
+      add(remCallout, icon('bell', 16), el('span', '', `${sched}. ${targetText}`));
+      routingBox.append(remCallout);
+    } else {
+      const note = el('p', 'xs subtle', 'Assign an explicit category (Assignment, Book return, Exam, Interview or Meeting) to enable category reminder schedules.');
+      note.style.marginTop = '10px';
+      routingBox.append(note);
+    }
+    inspector.append(routingBox);
+
+    task.sourceRefs.forEach(ref => {
+      const source = s.sources.find(x => x.id === ref.id && x.connectionId === ref.connectionId);
+      const sourceBox = el('div', 'source-preview');
+      add(
+        sourceBox,
+        el('p', 'eyebrow', `${ref.type} source · read-only`),
+        el('p', 'xs subtle', accountName(ref.connectionId)),
+        el('h4', '', source?.title || 'Original source'),
+        el('p', 'prewrap', source?.text || 'Source content is unavailable. Reconnect or sync this account.'),
+        safeLink(source?.url || ref.url)
+      );
+      inspector.append(sourceBox);
+    });
+
+    if (task.kind === 'classroom') {
+      const note = el('p', 'xs subtle', 'Completing this task is personal tracking. It does not submit coursework or change Classroom.');
+      note.style.marginTop = '12px';
+      inspector.append(note);
+    }
+  }
+
+  grid.append(inspector);
+  host.append(grid);
+}
+
+function modal(title: string): HTMLDialogElement {
+  const dialog = el('dialog', 'modal');
+  const header = el('div', 'section-toolbar');
+  add(header, el('h2', '', title), iconBtn('close', () => dialog.close(), 'Close dialog'));
+  dialog.append(header);
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+function taskDialog(task?: Task) {
+  const dialog = modal(task ? 'Edit task' : 'Add a task');
+  const form = el('form', 'form-stack');
+  const title = field('Task title', 'text', task?.title || '', true, 'e.g. Signals & Systems revision');
+  const notes = area('Notes', task?.notes || '', 3);
+  const due = makeDue(
+    task ? 'Personal planned time' : 'Due date',
+    task?.plannedDue || (!task ? undefined : task.kind === 'manual' ? task.officialDue : undefined)
+  );
+  const actions = el('div', 'modal-actions');
+  add(
+    actions,
+    button('Cancel', () => dialog.close(), 'button secondary'),
+    formSubmit(form, task ? 'Save task' : 'Create task', () =>
+      perform(
+        task ? 'task.update' : 'task.create',
+        task
+          ? { id: task.id, version: task.version, patch: { title: title.input.value.trim(), notes: notes.input.value, plannedDue: due.read() } }
+          : { title: title.input.value.trim(), notes: notes.input.value, due: due.read() },
+        () => dialog.close(),
+        task ? 'Task updated.' : 'Task created.'
+      )
+    )
+  );
+  add(form, title.wrap, notes.wrap, due.wrap, actions);
+  dialog.append(form);
+  title.input.focus();
+}
+
+function chat(host: HTMLElement) {
+  const s = state!;
+  if (!s.conversations.find(c => c.id === selectedChat)) selectedChat = s.conversations[0]?.id || '';
+  const grid = el('div', 'chat-grid');
+  const side = panel('Conversations', 'Saved across your devices.');
+  side.append(
+    button(
+      'New conversation',
+      () => {
+        const d = modal('New conversation');
+        const f = el('form', 'form-stack');
+        const title = field('Conversation title', 'text', '', true);
+        const acts = el('div', 'modal-actions');
+        add(
+          acts,
+          button('Cancel', () => d.close(), 'button secondary'),
+          formSubmit(f, 'Create conversation', () =>
+            perform('conversation.create', { title: title.input.value.trim() }, value => {
+              selectedChat = (value as { id?: string } | undefined)?.id || '';
+              d.close();
+            })
+          )
+        );
+        add(f, title.wrap, acts);
+        d.append(f);
+        title.input.focus();
+      },
+      'button secondary full'
+    )
+  );
+  const cList = el('div', 'list-stack');
+  s.conversations.forEach(c =>
+    cList.append(
+      button(
+        c.title,
+        () => {
+          selectedChat = c.id;
+          render();
+        },
+        `conversation ${c.id === selectedChat ? 'active' : ''}`
+      )
+    )
+  );
+  side.append(cList);
+
+  const main = panel(s.conversations.find(c => c.id === selectedChat)?.title || 'Your saved space');
+  main.classList.add('chat-panel');
+  const messages = el('div', 'messages');
+  const items = s.messages.filter(m => m.conversationId === selectedChat);
+  if (!items.length) messages.append(empty('Start a thought', 'Messages are saved to your private workspace.', 'chat'));
+  items.forEach(m => {
+    const bubble = el('article', `message ${m.role}`);
+    add(bubble, el('p', 'eyebrow', m.role === 'user' ? 'You' : 'OrbitDesk'), el('p', 'prewrap', m.text), el('time', 'subtle', dateLabel(m.createdAt)));
+    messages.append(bubble);
+  });
+  main.append(messages);
+
+  if (selectedChat) {
+    const form = el('form', 'chat-compose');
+    const text = area('Message', '', 3, 'A thought, a plan, a question…');
+    text.input.required = true;
+    add(
+      form,
+      text.wrap,
+      formSubmit(form, 'Save message', () =>
+        perform('message.append', { conversationId: selectedChat, text: text.input.value.trim() }, undefined, 'Message saved.')
+      )
+    );
+    const aiHint = el(
+      'p',
+      'xs subtle',
+      s.settings.aiEnabled && s.settings.aiConsent && s.app.aiConfigured
+        ? 'AI assistance uses your enabled free service.'
+        : 'AI is off. Your messages are still saved and available on your other devices.'
+    );
+    aiHint.style.marginTop = '8px';
+    add(main, form, aiHint);
+  }
+
+  add(grid, side, main);
+  host.append(grid);
+}
+
+function replies(host: HTMLElement) {
+  const s = state!;
+  if (!s.drafts.find(d => d.id === selectedDraft)) selectedDraft = s.drafts[0]?.id || '';
+  const grid = el('div', 'reply-grid');
+
+  const list = panel('Reply drafts', 'Your words. Your final say.');
+  const dList = el('div', 'list-stack');
+  s.drafts.forEach(d => {
+    const row = button(
+      d.subject || '(No subject)',
+      () => {
+        selectedDraft = d.id;
+        render();
+      },
+      `draft-item ${d.id === selectedDraft ? 'active' : ''}`
+    );
+    add(row, el('span', 'subtle', `${accountName(d.connectionId)} · v${d.version}`), badge(d.status, d.status === 'sent' ? 'teal' : 'purple'));
+    if (d.importedUnreviewed) row.append(badge('Review imported', 'amber'));
+    dList.append(row);
+  });
+  list.append(dList);
+
+  const sources = s.sources.filter(x => x.type === 'gmail');
+  if (sources.length) {
+    const create = el('form', 'form-stack source-form');
+    const source = select(
+      'Message to reply to',
+      sources.map(x => ({ value: `${x.connectionId}|${x.id}`, text: x.title }))
+    );
+    const content = area('Content for new reply', '', 3);
+    add(
+      create,
+      source.wrap,
+      content.wrap,
+      formSubmit(
+        create,
+        'Create reply draft',
+        () => {
+          if (!content.input.value.trim()) {
+            showError('Add your reply content before creating a draft.');
+            return;
+          }
+          const [connectionId, sourceId] = source.input.value.split('|');
+          perform('draft.create', { sourceId, connectionId, userContent: content.input.value }, v => {
+            selectedDraft = (v as { id?: string } | undefined)?.id || '';
+          });
+        },
+        'button secondary'
+      )
+    );
+    list.append(create);
+  }
+  grid.append(list);
+
+  const draft = s.drafts.find(d => d.id === selectedDraft);
+  if (!draft) {
+    const emptyPanel = panel();
+    emptyPanel.append(empty('No reply drafts', 'Select an imported Gmail message and add the content you want to say.', 'replies'));
+    grid.append(emptyPanel);
+    host.append(grid);
+    return;
+  }
+
+  const p = panel();
+  const pHead = el('div', 'panel-head');
+  add(pHead, el('h2', '', draft.subject || 'Reply draft'), badge(draft.status, draft.status === 'sent' ? 'teal' : 'purple'));
+  add(p, pHead, el('p', 'xs subtle', `From ${accountName(draft.connectionId)} · Version ${draft.version}`));
+
+  const source = s.sources.find(x => x.id === draft.sourceId && x.connectionId === draft.connectionId);
+  if (source) {
+    const preview = el('details', 'source-details');
+    add(preview, el('summary', '', 'Original message'), el('p', 'prewrap', source.text), safeLink(source.url));
+    p.append(preview);
+  }
+
+  const locked = ['sent', 'pending', 'unknown'].includes(draft.status);
+  const gate = Boolean(draft.importedUnreviewed) && !locked;
+  if (draft.status === 'unknown') {
+    p.append(el('div', 'alert error', 'The send outcome is unknown. Check the original mailbox before taking any further action. Automatic retry is disabled.'));
+  }
+  if (draft.status === 'sent') p.append(el('div', 'alert success', 'Sent'));
+  if (gate) {
+    p.append(el('div', 'alert warn', 'This reply was imported and has not been reviewed. Check the recipients and content, then confirm below. Sending and rephrasing stay locked until you keep this draft.'));
+  }
+
+  const form = el('form', 'form-stack');
+  form.style.marginTop = '14px';
+  const to = field('Recipients', 'text', draft.to.join(', '), true);
+  const content = area('Your reply content', draft.userContent, 3, 'What do you want to tell them? Your content is required.');
+  const body = area('Draft body', draft.body, 6);
+  [to.input, content.input, body.input].forEach(x => {
+    x.disabled = locked;
+  });
+
+  const buttons = el('div', 'form-actions');
+  const save = formSubmit(form, 'Save draft', () =>
+    perform(
+      'draft.save',
+      {
+        id: draft.id,
+        version: draft.version,
+        to: to.input.value.split(',').map(x => x.trim()).filter(Boolean),
+        body: body.input.value,
+        userContent: content.input.value,
+      },
+      undefined,
+      'Draft saved.'
+    )
+  );
+  save.disabled = locked || gate;
+
+  const review = button(
+    'Review & send',
+    () => {
+      if (!content.input.value.trim() || !body.input.value.trim()) {
+        showError('Add your reply content and a draft body before sending.');
+        return;
+      }
+      if (content.input.value !== draft.userContent || body.input.value !== draft.body || to.input.value !== draft.to.join(', ')) {
+        showError('Save your changes before reviewing this exact reply.');
+        return;
+      }
+      confirmReply(draft);
+    },
+    'button secondary'
+  );
+  review.disabled = locked || gate;
+  add(buttons, save, review);
+
+  if (gate) {
+    buttons.append(
+      button(
+        'Review & keep draft',
+        () => {
+          const recipients = to.input.value.split(',').map(x => x.trim()).filter(Boolean);
+          if (!recipients.length) {
+            showError('Add at least one recipient before keeping this draft.');
+            return;
+          }
+          perform(
+            'draft.save',
+            { id: draft.id, version: draft.version, to: recipients, body: body.input.value, userContent: content.input.value },
+            undefined,
+            'Imported draft reviewed and saved. Sending is available again.'
+          );
+        },
+        'button primary',
+        'Review and keep the imported draft'
+      )
+    );
+  }
+
+  const tone = select(
+    'Rephrase tone',
+    [
+      { value: 'clear', text: 'Clear and concise' },
+      { value: 'friendly', text: 'Friendly' },
+      { value: 'formal', text: 'Formal' },
+    ],
+    'clear'
+  );
+  const rephrase = button(
+    'Rephrase saved draft',
+    () =>
+      perform('draft.rephrase', { id: draft.id, version: draft.version, tone: tone.input.value }, value => {
+        notice = 'Suggested wording (not saved): ' + String((value as { replyText?: string } | undefined)?.replyText ?? '').slice(0, 300);
+      }),
+    'text-button'
+  );
+  rephrase.disabled = locked || gate || !s.settings.aiConsent || !s.settings.aiEnabled || !s.app.aiConfigured;
+
+  add(
+    form,
+    to.wrap,
+    content.wrap,
+    el('p', 'xs subtle', 'A reply must contain content you supplied. AI suggestions cannot authorize a send.'),
+    body.wrap,
+    buttons,
+    el('hr'),
+    tone.wrap,
+    rephrase,
+    el(
+      'p',
+      'xs subtle',
+      rephrase.disabled
+        ? 'Rephrasing requires your AI consent, enabled AI and an eligible free key configured securely.'
+        : 'Rephrasing changes wording only. Review and save before sending.'
+    )
+  );
+  p.append(form);
+  grid.append(p);
+  host.append(grid);
+}
+
+function confirmReply(draft: ReplyDraft) {
+  const exact = { ...draft, to: [...draft.to] };
+  const d = modal('Confirm this exact reply');
+  d.append(
+    el(
+      'p',
+      'muted',
+      state!.app.mode === 'demo'
+        ? 'Demo action only. No real email will be sent.'
+        : `OrbitDesk sends the exact saved Version ${exact.version} below. No automatic retries on unknown outcomes.`
+    )
+  );
+  const box = el('div', 'send-preview');
+  add(
+    box,
+    badge(`Exact Version ${exact.version} · locked`, 'purple'),
+    el('p', 'small muted', `From: ${accountName(exact.connectionId)}`),
+    el('p', 'small', `To: ${exact.to.join(', ')}`),
+    el('h4', '', `Re: ${exact.subject.replace(/^Re:\s*/i, '')}`),
+    el('p', 'prewrap', exact.body),
+    el('p', 'xs subtle', `Thread: ${exact.threadId}`)
+  );
+  const authorize = check('I authorize this exact message');
+  const send = button(
+    'Send this exact reply',
+    () => {
+      if (!authorize.input.checked) return;
+      d.close();
+      perform('draft.send', { id: exact.id, version: exact.version, instruction: 'send' }, undefined, 'Send request processed. Check the saved status below.');
+    },
+    'button primary'
+  );
+  send.disabled = true;
+  authorize.input.addEventListener('change', () => {
+    send.disabled = !authorize.input.checked;
+  });
+  const actions = el('div', 'modal-actions');
+  add(actions, button('Cancel', () => d.close(), 'button secondary'), send);
+  add(d, box, authorize.wrap, actions);
+}
+
+function accounts(host: HTMLElement) {
+  const s = state!;
+  const toolbar = el('div', 'section-toolbar');
+  add(
+    toolbar,
+    el('p', 'muted', 'Authorize only the access you need. Sync health reflects the last fully completed import; an unfinished page never looks fresh.'),
+    button('Connect Google account', () => connectDialog(), 'button primary')
+  );
+  host.append(toolbar);
+
+  const grid = el('div', 'account-grid');
+  s.accounts.forEach(a => {
+    const p = panel();
+    p.classList.add('account-card');
+    const topLine = el('div', 'account-card-top');
+    const statusText = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
+    const statusKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
+    add(topLine, el('p', 'xs subtle', a.label || 'Google account'), badge(statusText, statusKind));
+    const syncText = s.app.mode === 'demo'
+      ? 'Sample account · no live connection'
+      : `${a.lastSync ? `Last sync ${dateLabel(a.lastSync)}` : 'Not synced yet'}${a.backgroundReady ? ' · Background ready' : ''}`;
+    add(p, topLine, el('h3', 'account-email', a.email), el('p', 'xs subtle', syncText));
+    if (a.error) p.append(el('p', 'connection-error', a.error));
+    if (a.freshnessWarning && a.freshnessWarning !== a.error) p.append(el('p', 'connection-error', a.freshnessWarning));
+
+    const capabilities = el('div', 'row-tags');
+    a.capabilities.forEach(c => capabilities.append(badge(c.replace('.', ' · '), 'blue')));
+    p.append(capabilities);
+
+    if (a.status === 'disconnected') {
+      const msg = el('p', 'xs subtle', 'Disconnected. Connect again to use this account.');
+      msg.style.marginTop = 'auto';
+      msg.style.paddingTop = '8px';
+      p.append(msg);
+      grid.append(p);
+      return;
+    }
+
+    const foot = el('div', 'account-card-foot');
+    const actions = el('div', 'form-actions');
+    if (a.status === 'reconnect' || a.status === 'blocked') {
+      actions.append(
+        button(
+          'Reconnect',
+          () => perform('account.connect', { email: a.email, capabilities: a.capabilities, workflow: 'manual' }, authorizationResult),
+          'button primary'
+        )
+      );
+    }
+    add(
+      actions,
+      button(a.paused ? 'Resume' : 'Pause', () => perform('account.pause', { id: a.id, paused: !a.paused }), 'button secondary'),
+      button(
+        'Disconnect',
+        () => {
+          const d = modal('Disconnect this account?');
+          const acts = el('div', 'modal-actions');
+          add(
+            acts,
+            button('Cancel', () => d.close(), 'button secondary'),
+            button(
+              'Disconnect account',
+              () => {
+                d.close();
+                perform('account.disconnect', { id: a.id });
+              },
+              'button danger'
+            )
+          );
+          add(d, el('p', '', a.email), el('p', 'muted', 'Importing and routing for this connection will stop. Your saved workspace records remain available.'), acts);
+        },
+        'button danger'
+      )
+    );
+    add(
+      foot,
+      actions,
+      button('Authorize background access', () => backgroundDialog(a.email), 'text-button')
+    );
+    p.append(foot);
+    grid.append(p);
+  });
+
+  if (!s.accounts.length) {
+    const emptyPanel = panel();
+    emptyPanel.style.gridColumn = '1 / -1';
+    emptyPanel.append(empty('Bring your accounts together', 'Connect a Google account after deployment to start importing bounded changes.', 'accounts'));
+    grid.append(emptyPanel);
+  }
+  host.append(grid);
+
+  const calendar = panel('Calendar destinations', 'Only explicitly authorized writable calendars can receive events.');
+  const calList = el('div', 'calendar-list');
+  s.calendars.forEach(c => {
+    const row = el('div', 'calendar-row');
+    const info = el('div', 'calendar-info');
+    const text = el('div', 'calendar-text');
+    add(text, el('p', 'calendar-name', c.summary), el('p', 'calendar-owner', accountName(c.connectionId)));
+    add(info, icon('calendar', 18), text);
+    add(row, info, badge(c.writable ? 'Writable' : 'Read only', c.writable ? 'teal' : 'amber'));
+    calList.append(row);
+  });
+  calendar.append(calList);
+  host.append(calendar);
+}
+
+function authorizationResult(value: unknown) {
+  const url = (value as { authorizationUrl?: string; url?: string } | undefined)?.authorizationUrl || (value as { url?: string } | undefined)?.url;
+  if (!url) return;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com') {
+      const d = modal('Authorize Google access');
+      const a = el('a', 'button primary', 'Continue to Google ↗');
+      a.href = parsed.href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      const acts = el('div', 'modal-actions');
+      add(acts, button('Close', () => d.close(), 'button secondary'), a);
+      add(d, el('p', 'muted', 'Review the requested scopes with Google. Return here after authorization.'), acts);
+    }
+  } catch {
+    showError('The server did not return a valid Google authorization link.');
+  }
+}
+
+function connectDialog() {
+  const d = modal('Connect a Google account');
+  const f = el('form', 'form-stack');
+  const email = field('Google account email', 'email');
+  add(f, email.wrap, el('p', 'small muted', 'Choose capabilities for direct access. Background work requires a separate authorization. Credentials remain in restricted server storage.'));
+  const scopes: Capability[] = ['mail.read', 'mail.send', 'calendar.list', 'calendar.read', 'calendar.write', 'classroom.read'];
+  const checks = scopes.map(scope => ({ scope, ...check(scope, false) }));
+  checks.forEach(c => f.append(c.wrap));
+  const acts = el('div', 'modal-actions');
+  add(
+    acts,
+    button('Cancel', () => d.close(), 'button secondary'),
+    formSubmit(f, 'Begin Google authorization', () => {
+      const capabilities = checks.filter(c => c.input.checked).map(c => c.scope);
+      if (!capabilities.length) {
+        showError('Select at least one capability.');
+        return;
+      }
+      d.close();
+      perform('account.connect', { capabilities, email: email.input.value || undefined, workflow: 'manual' }, authorizationResult);
+    })
+  );
+  f.append(acts);
+  d.append(f);
+}
+
+function backgroundDialog(email: string) {
+  const d = modal('Authorize background access');
+  const f = el('form', 'form-stack');
+  f.append(
+    el(
+      'p',
+      'small muted',
+      'Background (scheduled) work is authorized separately from your direct connection and uses its own Google client. Select only the capabilities scheduled imports need — your direct connection is not changed.'
+    )
+  );
+  const scopes: Capability[] = ['mail.read', 'mail.send', 'calendar.list', 'calendar.read', 'calendar.write', 'classroom.read'];
+  const checks = scopes.map(scope => ({ scope, ...check(scope, false) }));
+  checks.forEach(c => f.append(c.wrap));
+  const acts = el('div', 'modal-actions');
+  add(
+    acts,
+    button('Cancel', () => d.close(), 'button secondary'),
+    formSubmit(f, 'Begin background authorization', () => {
+      const capabilities = checks.filter(c => c.input.checked).map(c => c.scope);
+      if (!capabilities.length) {
+        showError('Select at least one capability.');
+        return;
+      }
+      d.close();
+      perform('account.connect', { email, capabilities, workflow: 'agent' }, authorizationResult);
+    })
+  );
+  f.append(acts);
+  d.append(f);
+}
+
+function routing(host: HTMLElement) {
+  const s = state!;
+  const grid = el('div', 'routing-grid');
+  const list = panel('Routing rules', 'Item overrides → highest priority matching rule → account default. No destination is chosen silently.');
+  list.append(
+    button(
+      'New rule',
+      () => {
+        selectedRule = '';
+        render();
+      },
+      'button secondary full'
+    )
+  );
+  const rList = el('div', 'list-stack');
+  s.routes.forEach(r => {
+    const b = button(
+      r.label,
+      () => {
+        selectedRule = r.id;
+        render();
+      },
+      `conversation ${r.id === selectedRule ? 'active' : ''}`
+    );
+    b.append(el('span', 'subtle', `Priority ${r.priority} · ${r.enabled ? 'Enabled' : 'Paused'}`));
+    rList.append(b);
+  });
+  if (!s.routes.length) rList.append(el('p', 'small muted', 'No saved rules. Start with one explicit destination.'));
+  list.append(rList);
+
+  const rule = s.routes.find(r => r.id === selectedRule);
+  const p = panel(rule ? 'Edit routing rule' : 'Create a routing rule');
+  const form = el('form', 'form-stack');
+  form.style.marginTop = '12px';
+  const name = field('Rule name', 'text', rule?.label || '', true);
+  const priority = field('Priority', 'number', String(rule?.priority ?? 100), true);
+  const enabled = toggleCard('Rule enabled', 'Disabled rules stay saved without matching new items.', rule?.enabled ?? true);
+  const sources = el('fieldset', 'source-options');
+  sources.append(el('legend', '', 'Source accounts (none means any authorized account)'));
+  const sourceChecks = s.accounts.map(a => ({ id: a.id, ...check(a.email, rule?.sourceConnectionIds.includes(a.id) || false) }));
+  sourceChecks.forEach(c => sources.append(c.wrap));
+  const sender = field('Sender contains', 'text', rule?.conditions.sender || '');
+  const course = field('Classroom course ID', 'text', rule?.conditions.courseId || '');
+  const keyword = field('Title or content keyword', 'text', rule?.conditions.keyword || '');
+  const mode = select(
+    'Routing action',
+    [
+      { value: 'review', text: 'Review before creating events' },
+      { value: 'automatic', text: 'Automatically route eligible items' },
+      { value: 'ignore', text: 'Ignore matching items' },
+    ],
+    rule?.decision.mode || 'review'
+  );
+  const destination = select(
+    'Destination calendar',
+    [
+      { value: '', text: 'Choose an explicit destination' },
+      ...s.calendars.map(c => ({ value: `${c.connectionId}|${c.id}`, text: `${c.summary} · ${c.writable ? 'writable' : 'read only'}` })),
+    ],
+    rule?.decision.destinations[0] ? `${rule.decision.destinations[0].connectionId}|${rule.decision.destinations[0].calendarId}` : ''
+  );
+  const extra = el('div', 'extra-destinations');
+  const extraChecks = s.calendars.map(c => ({
+    calendar: c,
+    ...check(
+      `${c.summary} · ${accountName(c.connectionId)}`,
+      Boolean(rule?.decision.destinations.slice(1).some(x => x.connectionId === c.connectionId && x.calendarId === c.id))
+    ),
+  }));
+  const advanced = el('details');
+  advanced.append(el('summary', '', 'Additional explicit destinations (optional)'));
+  extraChecks.forEach(c => extra.append(c.wrap));
+  advanced.append(extra);
+
+  const preview = el('div', 'route-preview');
+  preview.dataset.testid = 'route-preview';
+
+  function read(): RoutingRule {
+    const destinations: { connectionId: string; calendarId: string }[] = [];
+    if (destination.input.value) {
+      const [connectionId, calendarId] = destination.input.value.split('|');
+      destinations.push({ connectionId, calendarId });
+    }
+    extraChecks
+      .filter(c => c.input.checked)
+      .forEach(c => {
+        if (!destinations.some(x => x.connectionId === c.calendar.connectionId && x.calendarId === c.calendar.id)) {
+          destinations.push({ connectionId: c.calendar.connectionId, calendarId: c.calendar.id });
+        }
+      });
+    return {
+      id: rule?.id || crypto.randomUUID(),
+      version: rule?.version || 0,
+      label: name.input.value.trim(),
+      sourceConnectionIds: sourceChecks.filter(c => c.input.checked).map(c => c.id),
+      priority: Number(priority.input.value),
+      enabled: enabled.input.checked,
+      conditions: {
+        ...(sender.input.value ? { sender: sender.input.value } : {}),
+        ...(course.input.value ? { courseId: course.input.value } : {}),
+        ...(keyword.input.value ? { keyword: keyword.input.value } : {}),
+      },
+      decision: {
+        mode: mode.input.value as RoutingRule['decision']['mode'],
+        destinations: mode.input.value === 'ignore' ? [] : destinations,
+      },
+    };
+  }
+
+  const actions = el('div', 'form-actions');
+  add(
+    actions,
+    formSubmit(form, 'Save rule', () =>
+      perform('route.save', { rule: read(), ...(rule ? { version: rule.version } : {}) }, undefined, 'Routing rule saved.')
+    ),
+    button(
+      'Preview rule',
+      () => {
+        const resultRule = read();
+        perform(
+          'route.preview',
+          { rule: resultRule },
+          value => {
+            const errors = (value as { errors?: string[] } | undefined)?.errors;
+            if (Array.isArray(errors) && errors.length) {
+              showError(errors.join(' '));
+              return;
+            }
+            const output = el('div', 'route-preview');
+            output.dataset.testid = 'route-preview';
+            add(
+              output,
+              el('h3', '', 'Preview result'),
+              el('p', '', resultRule.decision.destinations.map(x => calendarName(x.connectionId, x.calendarId)).join(', ') || 'No calendar destination'),
+              el('pre', 'preview-json', JSON.stringify(value, null, 2))
+            );
+            queueMicrotask(() => document.querySelector('[data-testid="route-preview"]')?.replaceWith(output));
+          },
+          '',
+          false
+        );
+      },
+      'button secondary'
+    )
+  );
+
+  add(
+    form,
+    name.wrap,
+    priority.wrap,
+    enabled.wrap,
+    sources,
+    sender.wrap,
+    course.wrap,
+    keyword.wrap,
+    mode.wrap,
+    destination.wrap,
+    advanced,
+    el('p', 'xs subtle', 'Preview does not create or change calendar events. Multiple destinations must be selected explicitly.'),
+    actions
+  );
+  add(p, form, preview);
+  add(grid, list, p);
+  host.append(grid);
+}
+
+function activity(host: HTMLElement) {
+  const p = panel('Workspace activity', 'A record of imports, changes and actions. Credentials and tokens are never shown.');
+  if (!state!.activity.length) {
+    p.append(empty('A quiet start', 'Workspace activity will appear here as you work.', 'activity'));
+  } else {
+    const list = el('div', 'activity-list');
+    [...state!.activity].reverse().forEach(a => {
+      const row = el('article', 'activity-row');
+      add(
+        row,
+        badge(a.status, a.status === 'success' ? 'teal' : a.status === 'error' ? 'red' : 'amber'),
+        el('div', 'activity-copy', a.message),
+        el('time', 'subtle', dateLabel(a.at))
+      );
+      list.append(row);
+    });
+    p.append(list);
+  }
+  host.append(p);
+}
+
+function settings(host: HTMLElement) {
+  const s = state!;
+  const grid = el('div', 'columns');
+
+  const p = panel('Preferences & automation', 'These settings follow your saved workspace.');
+  const f = el('form', 'form-stack');
+  const zone = field('Display time zone', 'text', s.settings.timeZone, true);
+  const retention = field('Retention in days', 'number', String(s.settings.retentionDays), true);
+  retention.input.min = '1';
+  retention.input.max = '3650';
+  const remindersCal = select(
+    'Dedicated reminders calendar',
+    [
+      { value: '', text: 'None · reminders off' },
+      ...s.calendars.filter(c => c.writable).map(c => ({ value: `${c.connectionId}|${c.id}`, text: `${c.summary} · ${accountName(c.connectionId)}` })),
+    ],
+    s.settings.remindersCalendar ? `${s.settings.remindersCalendar.connectionId}|${s.settings.remindersCalendar.calendarId}` : ''
+  );
+  const automation = toggleCard(
+    'Enable calendar automation',
+    'Scheduled 10-minute sync & managed reconciliation. Off by default.',
+    s.settings.automationEnabled
+  );
+  const consent = check('I consent to sending selected content to my configured AI provider for processing', s.settings.aiConsent);
+  const ai = toggleCard(
+    'Enable AI assistance',
+    s.app.aiConfigured
+      ? 'Eligible free API key is configured securely on the server. No paid fallback.'
+      : 'Requires explicit consent and a verified free-tier key configured securely on the server.',
+    s.settings.aiEnabled
+  );
+
+  add(
+    f,
+    zone.wrap,
+    retention.wrap,
+    remindersCal.wrap,
+    automation.wrap,
+    el('hr'),
+    el('p', 'eyebrow', 'Optional Groq AI proposals'),
+    consent.wrap,
+    ai.wrap,
+    formSubmit(
+      f,
+      'Save settings',
+      () => {
+        if (ai.input.checked && !consent.input.checked) {
+          showError('Give explicit data-processing consent before enabling AI.');
+          return;
+        }
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: zone.input.value }).format();
+        } catch {
+          showError('Enter a valid IANA time zone, such as Asia/Kolkata.');
+          return;
+        }
+        const [remConn, remCal] = remindersCal.input.value.split('|');
+        const next: Settings = {
+          ...s.settings,
+          timeZone: zone.input.value,
+          retentionDays: Number(retention.input.value),
+          automationEnabled: automation.input.checked,
+          aiEnabled: ai.input.checked,
+          aiConsent: consent.input.checked,
+          remindersCalendar: remConn && remCal ? { connectionId: remConn, calendarId: remCal } : null,
+        };
+        perform('settings.save', { settings: next }, undefined, 'Settings saved.');
+      },
+      'button primary full'
+    )
+  );
+  p.append(f);
+
+  const data = panel('Your data', 'Export app-owned records, or review an import before applying it. Account credentials are excluded.');
+  data.append(
+    button(
+      'Export workspace',
+      () =>
+        perform(
+          'export.create',
+          {},
+          value => {
+            const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = el('a');
+            a.href = url;
+            a.download = `orbitdesk-${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          },
+          'Export prepared without account credentials.'
+        ),
+      'button secondary'
+    )
+  );
+  const importForm = el('form', 'form-stack source-form');
+  const json = area('Import bundle (JSON)', '', 7);
+  const preview = el('div', 'import-preview');
+  const actions = el('div', 'form-actions');
+  actions.append(
+    formSubmit(
+      importForm,
+      'Preview import',
+      () => {
+        let bundle: unknown;
+        try {
+          bundle = JSON.parse(json.input.value);
+        } catch {
+          showError('The import is not valid JSON.');
+          return;
+        }
+        perform(
+          'import.preview',
+          { bundle },
+          value => {
+            importPreview = (value as { previewId?: string } | undefined)?.previewId || '';
+            queueMicrotask(() => {
+              const result = document.querySelector<HTMLElement>('.import-preview');
+              if (!result) return;
+              const shown: HTMLElement[] = [el('pre', 'preview-json', JSON.stringify(value, null, 2))];
+              if (importPreview) {
+                shown.push(
+                  button(
+                    'Apply reviewed import',
+                    () =>
+                      perform(
+                        'import.apply',
+                        { previewId: importPreview },
+                        () => {
+                          importPreview = '';
+                        },
+                        'Reviewed import applied. Verify imported tasks and routing decisions.'
+                      ),
+                    'button primary'
+                  )
+                );
+              }
+              result.replaceChildren(...shown);
+            });
+          },
+          '',
+          false
+        );
+      },
+      'button secondary'
+    )
+  );
+  add(importForm, json.wrap, actions);
+  add(data, importForm, preview, el('p', 'xs subtle', 'Imports never authorize sends. Imported tasks may need review before automation.'));
+
+  add(grid, p, data);
+  host.append(grid);
+
+  const defaults = panel('Account routing defaults', 'A matching item override or rule takes priority. Each account default has one explicit destination.');
+  const defStack = el('div', 'defaults-stack');
+  s.accounts.forEach(account => {
+    const df = el('form', 'defaults-row');
+    const existing = s.settings.accountDefaults[account.id];
+    const destination = select(
+      `${account.email} default destination`,
+      [
+        { value: '', text: 'No default · keep for review' },
+        ...s.calendars.filter(c => c.writable).map(c => ({ value: `${c.connectionId}|${c.id}`, text: c.summary })),
+      ],
+      existing?.destinations[0] ? `${existing.destinations[0].connectionId}|${existing.destinations[0].calendarId}` : ''
+    );
+    add(
+      df,
+      destination.wrap,
+      formSubmit(
+        df,
+        'Save default',
+        () => {
+          const [connectionId, calendarId] = destination.input.value.split('|');
+          const next = {
+            ...s.settings,
+            accountDefaults: {
+              ...s.settings.accountDefaults,
+              [account.id]: { mode: 'review' as const, destinations: connectionId && calendarId ? [{ connectionId, calendarId }] : [] },
+            },
+          };
+          perform('settings.save', { settings: next }, undefined, 'Account routing default saved.');
+        },
+        'button secondary'
+      )
+    );
+    defStack.append(df);
+  });
+  defaults.append(defStack);
+  host.append(defaults);
+}
+
+window.addEventListener('hashchange', () => {
+  const next = location.hash.slice(1) as View;
+  if (views.includes(next) && next !== view) {
+    view = next;
+    mobileMoreOpen = false;
+    render();
+  }
+});
+
 perform('state.get');
-
-
-
