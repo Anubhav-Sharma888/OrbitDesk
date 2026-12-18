@@ -180,3 +180,20 @@ test('dedicatedRemindersCalendarSavesInSettings',async({page,context})=>{
  await expect(page.getByRole('status')).toContainText('Settings saved.');
  expect(rpc.commands.some(c=>c.type==='settings.save'&&(c.payload as any).settings?.remindersCalendar?.calendarId==='primary')).toBe(true);
 });
+test('selectiveAppPermissionPickerPresetsEduAccount',async({page,context})=>{
+ const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Accounts');
+ await expect(page.getByText('Gmail: Read & Reply',{exact:true})).toBeVisible();
+ await expect(page.getByText('Calendar: Read & Write',{exact:true})).toBeVisible();
+ await expect(page.getByText('Classroom: Read-only',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Connect Google account',exact:true}).click();
+ const dialog=page.getByRole('dialog');
+ await dialog.getByLabel('Google account email').fill('anubhav.26ece@bmu.edu.in');
+ await dialog.getByRole('button',{name:'Student / Edu',exact:true}).click();
+ await expect(dialog.getByLabel('Gmail access')).toHaveValue('read');
+ await expect(dialog.getByLabel('Google Calendar access')).toHaveValue('off');
+ await expect(dialog.getByLabel('Google Classroom access')).toHaveValue('read');
+ await dialog.getByLabel('Google Calendar access').selectOption('read');
+ await dialog.getByRole('button',{name:'Begin Google authorization',exact:true}).click();
+ const connectCmd=rpc.commands.find(c=>c.type==='account.connect');
+ expect(connectCmd?.payload).toMatchObject({email:'anubhav.26ece@bmu.edu.in',workflow:'manual',capabilities:['mail.read','calendar.list','calendar.read','classroom.read']});
+});

@@ -1544,7 +1544,20 @@ function accounts(host: HTMLElement) {
     if (a.freshnessWarning && a.freshnessWarning !== a.error) p.append(el('p', 'connection-error', a.freshnessWarning));
 
     const capabilities = el('div', 'row-tags');
-    a.capabilities.forEach(c => capabilities.append(badge(c.replace('.', ' · '), 'blue')));
+    const hasMailRead = a.capabilities.includes('mail.read');
+    const hasMailSend = a.capabilities.includes('mail.send');
+    const hasCalList = a.capabilities.includes('calendar.list');
+    const hasCalRead = a.capabilities.includes('calendar.read');
+    const hasCalWrite = a.capabilities.includes('calendar.write');
+    const hasClassRead = a.capabilities.includes('classroom.read');
+    if (hasMailRead || hasMailSend) {
+      capabilities.append(badge(`Gmail: ${hasMailRead && hasMailSend ? 'Read & Reply' : hasMailSend ? 'Send only' : 'Read-only'}`, 'blue'));
+    }
+    if (hasCalList || hasCalRead || hasCalWrite) {
+      capabilities.append(badge(`Calendar: ${hasCalWrite ? 'Read & Write' : hasCalRead ? 'Read-only' : 'List only'}`, 'teal'));
+    }
+    if (hasClassRead) capabilities.append(badge('Classroom: Read-only', 'purple'));
+    if (!a.capabilities.length) capabilities.append(badge('No app access', 'amber'));
     p.append(capabilities);
 
     if (a.status === 'disconnected') {
@@ -1562,13 +1575,14 @@ function accounts(host: HTMLElement) {
       actions.append(
         button(
           'Reconnect',
-          () => perform('account.connect', { email: a.email, capabilities: a.capabilities, workflow: 'manual' }, authorizationResult),
+          () => perform('account.connect', { email: a.email, capabilities: a.capabilities, workflow: 'manual' }, value => authorizationResult(value, a.email)),
           'button primary'
         )
       );
     }
     add(
       actions,
+      button('Apps & access', () => connectDialog({ email: a.email, capabilities: a.capabilities, workflow: 'manual' }), 'button secondary'),
       button(a.paused ? 'Resume' : 'Pause', () => perform('account.pause', { id: a.id, paused: !a.paused }), 'button secondary'),
       button(
         'Disconnect',
@@ -1592,7 +1606,7 @@ function accounts(host: HTMLElement) {
         'button danger'
       )
     );
-    add(foot, actions, button('Authorize background access', () => backgroundDialog(a.email), 'text-button'));
+    add(foot, actions, button('Authorize background access', () => backgroundDialog(a.email, a.backgroundCapabilities), 'text-button'));
     p.append(foot);
     grid.append(p);
   });
@@ -1622,77 +1636,232 @@ function accounts(host: HTMLElement) {
   host.append(calendar);
 }
 
-function authorizationResult(value: unknown) {
+function authorizationResult(value: unknown, hintedEmail?: string) {
   const url = (value as { authorizationUrl?: string; url?: string } | undefined)?.authorizationUrl || (value as { url?: string } | undefined)?.url;
   if (!url) return;
   try {
     const parsed = new URL(url);
     if (parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com') {
+      const owner = state?.app.owner.toLowerCase() ?? '';
+      const target = (hintedEmail ?? '').trim().toLowerCase();
+      const isSecondary = Boolean(target && owner && target !== owner);
       const d = modal('Authorize Google access');
+      add(d, el('p', 'muted', 'Review every requested permission on Google’s consent screen, then return here and refresh account status.'));
+      if (isSecondary) {
+        const tip = el('div', 'alert warn');
+        add(
+          tip,
+          el(
+            'p',
+            'small',
+            `Secondary/edu/work account (${target}): copy this link and open it in a single-account Incognito/private window signed into only ${target} to avoid Google’s multi-login redirect bug. Tick every granular permission checkbox.`
+          )
+        );
+        d.append(tip);
+      }
+      const acts = el('div', 'modal-actions');
+      const copyBtn = button(
+        'Copy link',
+        () => {
+          navigator.clipboard?.writeText(parsed.href).then(
+            () => {
+              copyBtn.textContent = 'Copied!';
+            },
+            () => {
+              showError('Could not access clipboard; right-click Continue to Google to copy.');
+            }
+          );
+        },
+        'button secondary'
+      );
       const a = el('a', 'button primary', 'Continue to Google ↗');
       a.href = parsed.href;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
-      const acts = el('div', 'modal-actions');
-      add(acts, button('Close', () => d.close(), 'button secondary'), a);
-      add(d, el('p', 'muted', 'Review the requested scopes with Google. Return here after authorization.'), acts);
+      add(acts, button('Close', () => d.close(), 'button secondary'), copyBtn, a);
+      d.append(acts);
     }
   } catch {
     showError('The server did not return a valid Google authorization link.');
   }
 }
 
-function connectDialog() {
-  const d = modal('Connect a Google account');
+type AppSelection = { gmail: 'off' | 'read' | 'read_send'; calendar: 'off' | 'list' | 'read' | 'read_write'; classroom: 'off' | 'read' };
+
+function capsToApps(caps: Capability[]): AppSelection {
+  const set = new Set(caps);
+  return {
+    gmail: set.has('mail.read') && set.has('mail.send') ? 'read_send' : set.has('mail.read') ? 'read' : 'off',
+    calendar: set.has('calendar.write') ? 'read_write' : set.has('calendar.read') ? 'read' : set.has('calendar.list') ? 'list' : 'off',
+    classroom: set.has('classroom.read') ? 'read' : 'off',
+  };
+}
+
+function appsToCaps(sel: AppSelection): Capability[] {
+  const out: Capability[] = [];
+  if (sel.gmail === 'read') out.push('mail.read');
+  if (sel.gmail === 'read_send') out.push('mail.read', 'mail.send');
+  if (sel.calendar === 'list') out.push('calendar.list');
+  if (sel.calendar === 'read') out.push('calendar.list', 'calendar.read');
+  if (sel.calendar === 'read_write') out.push('calendar.list', 'calendar.read', 'calendar.write');
+  if (sel.classroom === 'read') out.push('classroom.read');
+  return out;
+}
+
+function buildAppPermissionPicker(initialCaps: Capability[]) {
+  const current = capsToApps(initialCaps);
+  const wrap = el('div', 'perm-picker');
+
+  const presets = el('div', 'perm-presets');
+  const applyPreset = (sel: AppSelection) => {
+    gmailSel.input.value = sel.gmail;
+    calSel.input.value = sel.calendar;
+    classSel.input.value = sel.classroom;
+    updateSummary();
+  };
+  add(
+    presets,
+    el('span', 'xs subtle', 'Quick preset:'),
+    button('Personal', () => applyPreset({ gmail: 'read_send', calendar: 'read_write', classroom: 'off' }), 'tab'),
+    button('Work (read-only)', () => applyPreset({ gmail: 'read', calendar: 'read', classroom: 'off' }), 'tab'),
+    button('Student / Edu', () => applyPreset({ gmail: 'read', calendar: 'off', classroom: 'read' }), 'tab')
+  );
+
+  const makeRow = (glyph: IconName, tone: string, title: string, desc: string, ctrl: HTMLElement) => {
+    const row = el('div', 'perm-row');
+    const tile = el('div', `cat-tile sm ${tone}`);
+    tile.append(icon(glyph, 15));
+    const meta = el('div', 'perm-row-meta');
+    add(meta, el('strong', 'perm-row-title', title), el('span', 'xs subtle', desc));
+    add(row, tile, meta, ctrl);
+    return row;
+  };
+
+  const gmailSel = select(
+    'Gmail access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read-only' },
+      { value: 'read_send', text: 'Read & Reply (safe send)' },
+    ],
+    current.gmail
+  );
+  const calSel = select(
+    'Google Calendar access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'list', text: 'List calendars only' },
+      { value: 'read', text: 'Read-only events' },
+      { value: 'read_write', text: 'Read & Manage events' },
+    ],
+    current.calendar
+  );
+  const classSel = select(
+    'Google Classroom access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read-only coursework' },
+    ],
+    current.classroom
+  );
+
+  const rows = el('div', 'perm-rows');
+  add(
+    rows,
+    makeRow('replies', 'book_return', 'Gmail', 'Import deadlines & optional explicit replies', gmailSel.wrap),
+    makeRow('calendar', 'interview', 'Google Calendar', 'Check writability & route managed events', calSel.wrap),
+    makeRow('cap', 'assignment', 'Google Classroom', 'Personal tracking only; never submits work', classSel.wrap)
+  );
+
+  const scopeLine = el('p', 'xs subtle perm-scope-line');
+  const read = (): Capability[] =>
+    appsToCaps({
+      gmail: gmailSel.input.value as AppSelection['gmail'],
+      calendar: calSel.input.value as AppSelection['calendar'],
+      classroom: classSel.input.value as AppSelection['classroom'],
+    });
+  const updateSummary = () => {
+    const caps = read();
+    scopeLine.textContent = caps.length
+      ? `Google permissions requested: ${caps.join(', ')}`
+      : 'Select at least one app access level above.';
+  };
+  [gmailSel.input, calSel.input, classSel.input].forEach(sel => sel.addEventListener('change', updateSummary));
+  updateSummary();
+
+  const note = el(
+    'p',
+    'xs subtle',
+    'Note: While the OAuth app is in Testing mode, add every Google/work/edu email under GCP Test users first. Drive, Docs, and Meet are not wired yet; Microsoft/Outlook and WhatsApp are excluded.'
+  );
+  add(wrap, presets, rows, scopeLine, note);
+  return { wrap, read };
+}
+
+function connectDialog(preset?: { email?: string; capabilities?: Capability[]; workflow?: 'manual' | 'agent' }) {
+  const isEdit = Boolean(preset?.email);
+  const d = modal(isEdit ? 'Manage apps & permissions' : 'Connect a Google account');
   const f = el('form', 'form-stack');
-  const email = field('Google account email', 'email');
-  add(f, email.wrap, el('p', 'small muted', 'Choose capabilities for direct access. Background work requires a separate authorization. Credentials remain in restricted server storage.'));
-  const scopes: Capability[] = ['mail.read', 'mail.send', 'calendar.list', 'calendar.read', 'calendar.write', 'classroom.read'];
-  const checks = scopes.map(scope => ({ scope, ...check(scope, false) }));
-  checks.forEach(c => f.append(c.wrap));
+  const email = field('Google account email', 'email', preset?.email ?? '', false, 'you@gmail.com, work, or student@bmu.edu.in');
+  if (isEdit) email.input.readOnly = true;
+  add(
+    f,
+    email.wrap,
+    el(
+      'p',
+      'small muted',
+      'Pick exactly which Google apps this account shares and how much access each app gets. Credentials remain in restricted server storage.'
+    )
+  );
+  const picker = buildAppPermissionPicker(preset?.capabilities ?? []);
+  f.append(picker.wrap);
   const acts = el('div', 'modal-actions');
   add(
     acts,
     button('Cancel', () => d.close(), 'button secondary'),
-    formSubmit(f, 'Begin Google authorization', () => {
-      const capabilities = checks.filter(c => c.input.checked).map(c => c.scope);
+    formSubmit(f, isEdit ? 'Update permissions on Google' : 'Begin Google authorization', () => {
+      const capabilities = picker.read();
       if (!capabilities.length) {
-        showError('Select at least one capability.');
+        showError('Select at least one app permission.');
         return;
       }
+      const targetEmail = email.input.value.trim() || undefined;
       d.close();
-      perform('account.connect', { capabilities, email: email.input.value || undefined, workflow: 'manual' }, authorizationResult);
+      perform(
+        'account.connect',
+        { capabilities, email: targetEmail, workflow: preset?.workflow ?? 'manual' },
+        value => authorizationResult(value, targetEmail)
+      );
     })
   );
   f.append(acts);
   d.append(f);
 }
 
-function backgroundDialog(email: string) {
+function backgroundDialog(email: string, existingCapabilities?: Capability[]) {
   const d = modal('Authorize background access');
   const f = el('form', 'form-stack');
   f.append(
     el(
       'p',
       'small muted',
-      'Background (scheduled) work is authorized separately from your direct connection and uses its own Google client. Select only the capabilities scheduled imports need — your direct connection is not changed.'
+      `Background (scheduled) access for ${email} is granted separately from direct access and strictly rejects extra scopes. Select only what scheduled imports need.`
     )
   );
-  const scopes: Capability[] = ['mail.read', 'mail.send', 'calendar.list', 'calendar.read', 'calendar.write', 'classroom.read'];
-  const checks = scopes.map(scope => ({ scope, ...check(scope, false) }));
-  checks.forEach(c => f.append(c.wrap));
+  const picker = buildAppPermissionPicker(existingCapabilities ?? []);
+  f.append(picker.wrap);
   const acts = el('div', 'modal-actions');
   add(
     acts,
     button('Cancel', () => d.close(), 'button secondary'),
     formSubmit(f, 'Begin background authorization', () => {
-      const capabilities = checks.filter(c => c.input.checked).map(c => c.scope);
+      const capabilities = picker.read();
       if (!capabilities.length) {
-        showError('Select at least one capability.');
+        showError('Select at least one app permission.');
         return;
       }
       d.close();
-      perform('account.connect', { email, capabilities, workflow: 'agent' }, authorizationResult);
+      perform('account.connect', { email, capabilities, workflow: 'agent' }, value => authorizationResult(value, email));
     })
   );
   f.append(acts);

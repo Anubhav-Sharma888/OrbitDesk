@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "orbitdesk-mcp": {
+      "command": "node",
+      "args": [
+        "c:/Anubhav Sharma/AVI Work Projects/Automating Mailbox and Calender/dist/mcp/server.mjs"
+      ],
+      "env": {}
+    }
+  }
+}

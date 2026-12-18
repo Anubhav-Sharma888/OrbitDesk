@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "preview": "node scripts/preview.mjs",
+    "mcp": "node dist/mcp/server.mjs",
     "test:browser": "playwright test",
     "check": "npm run typecheck && npm run test && npm run build && npm run test:browser"
   },

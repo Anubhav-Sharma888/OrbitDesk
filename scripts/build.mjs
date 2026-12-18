@@ -26,4 +26,6 @@ if(existsSync('src/ui/index.html')&&existsSync('src/ui/main.ts')) {
   .replace(/<script\b[^>]*src=["']\/client\.js["'][^>]*>\s*<\/script>/i,'<script>'+js+'</script>');
 }
 await writeFile('dist/apps-script/Index.html',html);
-console.log('Built Apps Script globals and browser assets (no credentials included).');
+await mkdir('dist/mcp',{recursive:true});
+await build({entryPoints:['src/mcp/server.ts'],bundle:true,format:'esm',target:'node24',platform:'node',outfile:'dist/mcp/server.mjs'});
+console.log('Built Apps Script globals, browser assets, and OrbitDesk MCP server (no credentials included).');
