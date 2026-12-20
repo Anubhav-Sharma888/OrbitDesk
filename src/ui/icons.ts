@@ -30,7 +30,12 @@ export type IconName =
   | 'wrench'
   | 'copy'
   | 'send'
-  | 'chevron';
+  | 'chevron'
+  | 'folder'
+  | 'doc'
+  | 'table'
+  | 'contacts'
+  | 'slides';
 
 interface PathSpec {
   d: string;
@@ -140,6 +145,25 @@ const ICON_PATHS: Record<IconName, PathSpec[]> = {
   ],
   chevron: [
     { d: 'M7.5 5.2L12.5 10L7.5 14.8', strokeWidth: '1.8', linecap: 'round', linejoin: 'round' },
+  ],
+  folder: [
+    { d: 'M2.8 6C2.8 5 3.6 4.2 4.6 4.2H8L9.6 6H15.4C16.4 6 17.2 6.8 17.2 7.8V14.2C17.2 15.2 16.4 16 15.4 16H4.6C3.6 16 2.8 15.2 2.8 14.2V6Z', linejoin: 'round' },
+  ],
+  doc: [
+    { d: 'M5.2 2.8H12L15.6 6.4V16C15.6 16.8 15 17.4 14.2 17.4H5.2C4.4 17.4 3.8 16.8 3.8 16V4.2C3.8 3.4 4.4 2.8 5.2 2.8Z', linejoin: 'round' },
+    { d: 'M11.6 2.8V6.8H15.6M6.8 10.4H12.6M6.8 13.4H10.8', linecap: 'round', linejoin: 'round' },
+  ],
+  table: [
+    { d: 'M3.2 4.4C3.2 3.6 3.8 3 4.6 3H15.4C16.2 3 16.8 3.6 16.8 4.4V15.6C16.8 16.4 16.2 17 15.4 17H4.6C3.8 17 3.2 16.4 3.2 15.6V4.4Z' },
+    { d: 'M3.2 7.6H16.8M3.2 12.2H16.8M8.8 7.6V17', linecap: 'round' },
+  ],
+  contacts: [
+    { d: 'M4.2 3.2H15.8C16.6 3.2 17.2 3.8 17.2 4.6V15.4C17.2 16.2 16.6 16.8 15.8 16.8H4.2C3.4 16.8 2.8 16.2 2.8 15.4V4.6C2.8 3.8 3.4 3.2 4.2 3.2Z' },
+    { d: 'M12.2 8.2A2.2 2.2 0 1 1 7.8 8.2A2.2 2.2 0 0 1 12.2 8.2ZM6.4 14.2C7.2 12.6 8.5 11.8 10 11.8C11.5 11.8 12.8 12.6 13.6 14.2', linecap: 'round' },
+  ],
+  slides: [
+    { d: 'M2.8 4.2H17.2V13.4H2.8V4.2Z', linejoin: 'round' },
+    { d: 'M10 13.4V16.6M7 16.6H13M6.8 7.6H13.2M6.8 10.4H11', linecap: 'round' },
   ],
 };
 
