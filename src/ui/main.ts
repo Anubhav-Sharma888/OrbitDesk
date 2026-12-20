@@ -2,8 +2,29 @@ import type { Capability, Category, ChatMessage, Due, ReplyDraft, RoutingRule, S
 import { icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call } from './rpc-client.js';
 
-type AiProviderId = 'gemini' | 'groq';
+type AiProviderId =
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'groq'
+  | 'openrouter'
+  | 'deepseek'
+  | 'mistral'
+  | 'xai'
+  | 'together'
+  | 'fireworks'
+  | 'custom';
 type AiBillingTier = 'free' | 'byok_payg';
+type AiProviderInfoLike = {
+  id: AiProviderId;
+  label: string;
+  defaultModel: string;
+  models: string[];
+  keyProperty: string;
+  configured: boolean;
+  supportsFreeTier: boolean;
+  requiresBaseUrl?: boolean;
+};
 type AiStatusLike = {
   provider: AiProviderId;
   model: string;
@@ -14,6 +35,8 @@ type AiStatusLike = {
   availableModels: string[];
   configuredProviders: AiProviderId[];
   managedPaygAvailable: false;
+  providers?: AiProviderInfoLike[];
+  customBaseUrlConfigured?: boolean;
 };
 type ToolTraceLike = {
   id: string;
@@ -35,7 +58,7 @@ type AgentMetaLike = {
   model: string;
   mode: 'live' | 'demo';
 };
-type SettingsWithAi = Settings & {
+type SettingsWithAi = Omit<Settings, 'aiProvider'> & {
   aiProvider?: AiProviderId;
   aiModel?: string;
   aiBillingTier?: AiBillingTier;
@@ -50,31 +73,232 @@ type AppWithAi = UiState['app'] & {
   ai?: AiStatusLike;
 };
 
-const GEMINI_MODEL_FALLBACKS = [
-  'gemini-3.8-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
+interface UiProviderCatalogEntry {
+  id: AiProviderId;
+  label: string;
+  shortLabel: string;
+  keyProperty: string;
+  prefix: string;
+  defaultModel: string;
+  models: string[];
+  supportsFreeTier: boolean;
+  requiresBaseUrl?: boolean;
+  hint: string;
+}
+
+const AI_PROVIDER_FALLBACK_CATALOG: UiProviderCatalogEntry[] = [
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    shortLabel: 'Gemini',
+    keyProperty: 'GEMINI_API_KEY',
+    prefix: 'GEMINI',
+    defaultModel: 'gemini-3.8-flash',
+    models: ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+    supportsFreeTier: true,
+    hint: 'Google AI Studio key (x-goog-api-key header only)',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    shortLabel: 'OpenAI',
+    keyProperty: 'OPENAI_API_KEY',
+    prefix: 'OPENAI',
+    defaultModel: 'gpt-4.1-mini',
+    models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'o4-mini'],
+    supportsFreeTier: false,
+    hint: 'OpenAI Platform API key (Bearer header only)',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic (Claude)',
+    shortLabel: 'Claude',
+    keyProperty: 'ANTHROPIC_API_KEY',
+    prefix: 'ANTHROPIC',
+    defaultModel: 'claude-sonnet-4-20250514',
+    models: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest', 'claude-opus-4-20250514'],
+    supportsFreeTier: false,
+    hint: 'Anthropic Console key (x-api-key header only)',
+  },
+  {
+    id: 'groq',
+    label: 'Groq',
+    shortLabel: 'Groq',
+    keyProperty: 'GROQ_API_KEY',
+    prefix: 'GROQ',
+    defaultModel: 'llama-3.3-70b-versatile',
+    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'mixtral-8x7b-32768'],
+    supportsFreeTier: true,
+    hint: 'Groq Cloud API key (fast inference, free tier available)',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter (100+ models)',
+    shortLabel: 'OpenRouter',
+    keyProperty: 'OPENROUTER_API_KEY',
+    prefix: 'OPENROUTER',
+    defaultModel: 'openai/gpt-4.1-mini',
+    models: ['openai/gpt-4.1-mini', 'anthropic/claude-sonnet-4', 'google/gemini-2.5-flash', 'meta-llama/llama-3.3-70b-instruct:free'],
+    supportsFreeTier: true,
+    hint: 'OpenRouter key (free & paid models via one API)',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    shortLabel: 'DeepSeek',
+    keyProperty: 'DEEPSEEK_API_KEY',
+    prefix: 'DEEPSEEK',
+    defaultModel: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    supportsFreeTier: false,
+    hint: 'DeepSeek Platform API key (Bearer header only)',
+  },
+  {
+    id: 'mistral',
+    label: 'Mistral',
+    shortLabel: 'Mistral',
+    keyProperty: 'MISTRAL_API_KEY',
+    prefix: 'MISTRAL',
+    defaultModel: 'mistral-small-latest',
+    models: ['mistral-small-latest', 'mistral-large-latest'],
+    supportsFreeTier: true,
+    hint: 'Mistral La Plateforme API key (free tier available)',
+  },
+  {
+    id: 'xai',
+    label: 'xAI (Grok)',
+    shortLabel: 'xAI',
+    keyProperty: 'XAI_API_KEY',
+    prefix: 'XAI',
+    defaultModel: 'grok-3-mini',
+    models: ['grok-3-mini', 'grok-3'],
+    supportsFreeTier: false,
+    hint: 'xAI API key (Bearer header only)',
+  },
+  {
+    id: 'together',
+    label: 'Together AI',
+    shortLabel: 'Together',
+    keyProperty: 'TOGETHER_API_KEY',
+    prefix: 'TOGETHER',
+    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    models: ['meta-llama/Llama-3.3-70B-Instruct-Turbo'],
+    supportsFreeTier: false,
+    hint: 'Together AI API key (Bearer header only)',
+  },
+  {
+    id: 'fireworks',
+    label: 'Fireworks AI',
+    shortLabel: 'Fireworks',
+    keyProperty: 'FIREWORKS_API_KEY',
+    prefix: 'FIREWORKS',
+    defaultModel: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+    models: ['accounts/fireworks/models/llama-v3p3-70b-instruct'],
+    supportsFreeTier: false,
+    hint: 'Fireworks AI API key (Bearer header only)',
+  },
+  {
+    id: 'custom',
+    label: 'Custom (OpenAI-compatible)',
+    shortLabel: 'Custom',
+    keyProperty: 'AI_API_KEY',
+    prefix: 'AI',
+    defaultModel: '',
+    models: [],
+    supportsFreeTier: true,
+    requiresBaseUrl: true,
+    hint: 'Any HTTPS OpenAI-compatible API endpoint (SSRF-guarded)',
+  },
 ];
-const GROQ_MODEL_FALLBACKS = [
-  'llama-3.3-70b-versatile',
-  'llama-3.1-8b-instant',
-  'qwen-qwq-32b',
-];
+
 const AGENT_STARTER_PROMPTS = [
   'Summarize my Classroom & Gmail',
   'Add upcoming deadlines to Calendar',
   'What needs my review?',
   'Draft a reply to the latest email',
 ];
-const SCRIPT_PROPERTY_SPECS: { name: string; display: string; description: string }[] = [
-  { name: 'GEMINI_API_KEY', display: 'GEMINI_API_KEY', description: 'Google AI Studio key (header-only, never stored in Sheets or browser)' },
-  { name: 'GEMINI_MODEL', display: 'GEMINI_MODEL', description: 'Optional default model, e.g. gemini-3.8-flash' },
-  { name: 'GEMINI_BILLING_TIER', display: 'GEMINI_BILLING_TIER', description: "Billing mode: 'free' or 'byok_payg'" },
-  { name: 'GEMINI_FREE_PLAN_CONFIRMED', display: "GEMINI_FREE_PLAN_CONFIRMED='true'", description: 'Required explicit confirmation for free-tier Gemini calls' },
-  { name: 'GROQ_API_KEY', display: 'GROQ_API_KEY', description: 'Optional Groq API key (paired with free-tier confirmation)' },
-];
-const MODEL_ID_PATTERN = /^[-A-Za-z0-9_/.]{1,100}$/;
+const MODEL_ID_PATTERN = /^[-A-Za-z0-9_/.:]{1,120}$/;
+
+function resolveProviderCatalog(ai?: AiStatusLike): UiProviderCatalogEntry[] {
+  const byId = new Map<AiProviderId, AiProviderInfoLike>();
+  (ai?.providers ?? []).forEach(p => byId.set(p.id, p));
+  return AI_PROVIDER_FALLBACK_CATALOG.map(base => {
+    const server = byId.get(base.id);
+    if (!server) return base;
+    return {
+      ...base,
+      label: server.label || base.label,
+      keyProperty: server.keyProperty || base.keyProperty,
+      defaultModel: server.defaultModel ?? base.defaultModel,
+      models: Array.isArray(server.models) && server.models.length ? server.models : base.models,
+      supportsFreeTier: typeof server.supportsFreeTier === 'boolean' ? server.supportsFreeTier : base.supportsFreeTier,
+      requiresBaseUrl: server.requiresBaseUrl ?? base.requiresBaseUrl,
+    };
+  });
+}
+
+function getCatalogEntry(id: string | undefined, ai?: AiStatusLike): UiProviderCatalogEntry {
+  const list = resolveProviderCatalog(ai);
+  return list.find(p => p.id === id) ?? list[0];
+}
+
+function buildPropertySpecsFor(
+  entry: UiProviderCatalogEntry,
+  tier: AiBillingTier
+): { name: string; display: string; description: string }[] {
+  const specs: { name: string; display: string; description: string }[] = [
+    {
+      name: entry.keyProperty,
+      display: entry.keyProperty,
+      description: entry.hint,
+    },
+  ];
+  if (entry.requiresBaseUrl || entry.id === 'custom') {
+    specs.push({
+      name: 'AI_BASE_URL',
+      display: 'AI_BASE_URL',
+      description: 'Required HTTPS base URL (e.g. https://api.example.com/v1; private/loopback IPs blocked)',
+    });
+  }
+  const modelProp = entry.id === 'custom' ? 'AI_MODEL' : `${entry.prefix}_MODEL`;
+  const tierProp = entry.id === 'custom' ? 'AI_BILLING_TIER' : `${entry.prefix}_BILLING_TIER`;
+  const confirmProp =
+    tier === 'byok_payg'
+      ? entry.id === 'custom'
+        ? 'AI_PAYG_CONFIRMED'
+        : `${entry.prefix}_PAYG_CONFIRMED`
+      : entry.id === 'custom'
+        ? 'AI_FREE_PLAN_CONFIRMED'
+        : `${entry.prefix}_FREE_PLAN_CONFIRMED`;
+  specs.push(
+    {
+      name: modelProp,
+      display: modelProp,
+      description: entry.defaultModel ? `Optional default model, e.g. ${entry.defaultModel}` : 'Model ID supported by your endpoint',
+    },
+    {
+      name: tierProp,
+      display: tierProp,
+      description: "Billing mode: 'free' or 'byok_payg' (zero silent paid fallback)",
+    },
+    {
+      name: confirmProp,
+      display: `${confirmProp}='true'`,
+      description:
+        tier === 'byok_payg'
+          ? `Required explicit confirmation for personal BYOK pay-as-you-go on ${entry.shortLabel}`
+          : `Required explicit confirmation for free-tier calls on ${entry.shortLabel}`,
+    }
+  );
+  if (entry.keyProperty !== 'AI_API_KEY') {
+    specs.push({
+      name: 'AI_API_KEY',
+      display: 'AI_API_KEY',
+      description: 'Optional unified fallback API key used if the provider-specific key is unset',
+    });
+  }
+  return specs;
+}
 
 const categoryLabels: Record<Category, string> = {
   assignment: 'Assignment',
@@ -498,8 +722,7 @@ function triggerSync() {
 }
 
 function providerLabel(id?: string): string {
-  if (id === 'groq') return 'Groq';
-  return 'Gemini';
+  return getCatalogEntry(id, state ? getAiStatus(state) : undefined).shortLabel;
 }
 
 function tierLabel(tier?: AiBillingTier): string {
@@ -523,18 +746,19 @@ function agentStatusSummary(s: UiState): { label: string; tone: 'teal' | 'purple
   const ai = getAiStatus(s);
   const cfg = getAiSettings(s);
   const provider = ai?.provider || cfg.aiProvider || 'gemini';
-  const model = ai?.model || cfg.aiModel || (provider === 'groq' ? GROQ_MODEL_FALLBACKS[0] : GEMINI_MODEL_FALLBACKS[0]);
+  const entry = getCatalogEntry(provider, ai);
+  const model = ai?.model || cfg.aiModel || entry.defaultModel || 'custom';
   const tier = ai?.tier || cfg.aiBillingTier || 'free';
   if (s.app.mode === 'demo') {
     return {
-      label: ai?.configured ? `${providerLabel(provider)} · ${model} · Demo simulation` : 'Demo simulation · Preview agent',
+      label: ai?.configured ? `${entry.shortLabel} · ${model} · Demo simulation` : 'Demo simulation · Preview agent',
       tone: 'purple',
       dot: 'violet',
     };
   }
   if (isAiLiveConfigured(s)) {
     return {
-      label: `${providerLabel(provider)} · ${model} · ${tierLabel(tier)}`,
+      label: `${entry.shortLabel} · ${model} · ${tierLabel(tier)}`,
       tone: 'teal',
       dot: 'emerald',
     };
@@ -546,7 +770,7 @@ function availableModelsFor(provider: AiProviderId, ai?: AiStatusLike): string[]
   if (ai && ai.provider === provider && ai.availableModels.length) {
     return ai.availableModels;
   }
-  return provider === 'groq' ? [...GROQ_MODEL_FALLBACKS] : [...GEMINI_MODEL_FALLBACKS];
+  return [...getCatalogEntry(provider, ai).models];
 }
 
 function jumpToAiSettings() {
@@ -2780,27 +3004,26 @@ function settings(host: HTMLElement) {
     s.settings.automationEnabled
   );
 
-  // Build BYOK AI Provider & Billing Tier Card controls
+  // Build Universal Multi-Provider BYOK AI Card controls (11 providers, zero raw key inputs!)
+  const catalog = resolveProviderCatalog(ai);
   const initialProvider: AiProviderId = aiCfg.aiProvider || ai?.provider || 'gemini';
+  const initialEntry = getCatalogEntry(initialProvider, ai);
   const initialTier: AiBillingTier = aiCfg.aiBillingTier || ai?.tier || 'free';
   const initialPresets = availableModelsFor(initialProvider, ai);
-  const initialModel = aiCfg.aiModel || ai?.model || initialPresets[0];
-  const initialIsCustom = !initialPresets.includes(initialModel);
+  const initialModel = aiCfg.aiModel || ai?.model || initialPresets[0] || initialEntry.defaultModel;
+  const initialIsCustom = initialPresets.length === 0 || !initialPresets.includes(initialModel);
 
   const consent = check('I consent to sending selected content to my configured AI provider for processing', s.settings.aiConsent);
   const aiToggle = toggleCard(
     'Enable AI Agent',
     isAiLiveConfigured(s)
-      ? 'An API key is configured securely in Script Properties. No silent paid fallback.'
-      : 'Requires explicit consent and a verified BYOK key in Script Properties.',
+      ? 'An API key is configured securely server-side. Any legit free or paid BYOK key works; zero silent fallback.'
+      : 'Requires explicit consent and a verified BYOK key configured in Script Properties or Worker Secrets.',
     s.settings.aiEnabled
   );
   const providerSel = select(
     'AI provider',
-    [
-      { value: 'gemini', text: 'Gemini (Google AI Studio)' },
-      { value: 'groq', text: 'Groq' },
-    ],
+    catalog.map(entry => ({ value: entry.id, text: entry.label })),
     initialProvider
   );
   providerSel.input.setAttribute('aria-label', 'AI provider');
@@ -2813,8 +3036,53 @@ function settings(host: HTMLElement) {
     initialIsCustom ? '__custom__' : initialModel
   );
   modelSel.input.setAttribute('aria-label', 'AI model');
-  const customModel = field('Custom model ID', 'text', initialIsCustom ? initialModel : '', false, 'e.g. gemini-3.8-flash');
+  const customModel = field(
+    'Custom model ID',
+    'text',
+    initialIsCustom ? initialModel : '',
+    false,
+    'e.g. meta-llama/llama-3.3-70b-instruct:free'
+  );
   customModel.wrap.hidden = !initialIsCustom;
+
+  const propsList = el('div', 'script-props-list');
+  const propsSubtitle = el('p', 'xs muted');
+  const customUrlNotice = el('div', 'alert warn custom-url-note');
+
+  const renderPropsForSelection = (providerId: AiProviderId, tier: AiBillingTier) => {
+    const entry = getCatalogEntry(providerId, ai);
+    propsSubtitle.textContent = `Store keys for ${entry.label} exclusively in Apps Script → Script Properties or Cloudflare Worker Secrets. OrbitDesk never accepts API keys in this UI, Google Sheets, exports, or browser storage.`;
+    const showCustomNote = entry.id === 'custom' || Boolean(entry.requiresBaseUrl);
+    customUrlNotice.hidden = !showCustomNote;
+    if (showCustomNote) {
+      const configuredText = ai?.customBaseUrlConfigured ? ' (currently configured server-side)' : '';
+      customUrlNotice.textContent = `Custom OpenAI-compatible endpoints require server-side AI_BASE_URL (HTTPS only, SSRF-guarded against private/loopback/metadata IPs)${configuredText}.`;
+    }
+    propsList.replaceChildren();
+    buildPropertySpecsFor(entry, tier).forEach(spec => {
+      const row = el('div', 'script-prop-row');
+      const info = el('div', 'script-prop-info');
+      add(info, el('code', 'script-prop-name', spec.display), el('span', 'xs subtle', spec.description));
+      const copyBtn = button('', () => {
+        const done = () => {
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => {
+            copyBtn.replaceChildren(icon('copy', 12), el('span', '', 'Copy'));
+          }, 1600);
+        };
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(spec.name).then(done, () => {
+            showError(`Copy ${spec.name} manually.`);
+          });
+        } else {
+          showError(`Copy ${spec.name} manually.`);
+        }
+      }, 'prop-copy-btn', `Copy ${spec.name}`);
+      add(copyBtn, icon('copy', 12), el('span', '', 'Copy'));
+      add(row, info, copyBtn);
+      propsList.append(row);
+    });
+  };
 
   const syncModelOptions = (provider: AiProviderId, preferred?: string) => {
     const models = availableModelsFor(provider, ai);
@@ -2827,20 +3095,17 @@ function settings(host: HTMLElement) {
     const customOpt = el('option', '', 'Custom model…');
     customOpt.value = '__custom__';
     modelSel.input.append(customOpt);
-    const chosen = preferred && models.includes(preferred) ? preferred : models[0];
-    modelSel.input.value = chosen;
-    customModel.wrap.hidden = true;
-    customModel.input.value = '';
+    if (models.length === 0) {
+      modelSel.input.value = '__custom__';
+      customModel.wrap.hidden = false;
+      customModel.input.value = preferred ?? '';
+    } else {
+      const chosen = preferred && models.includes(preferred) ? preferred : models[0];
+      modelSel.input.value = chosen;
+      customModel.wrap.hidden = true;
+      customModel.input.value = '';
+    }
   };
-
-  providerSel.input.addEventListener('change', () => {
-    syncModelOptions(providerSel.input.value as AiProviderId);
-  });
-  modelSel.input.addEventListener('change', () => {
-    const useCustom = modelSel.input.value === '__custom__';
-    customModel.wrap.hidden = !useCustom;
-    if (useCustom) customModel.input.focus();
-  });
 
   const tierSel = select(
     'Billing tier',
@@ -2851,6 +3116,21 @@ function settings(host: HTMLElement) {
     initialTier
   );
   tierSel.input.setAttribute('aria-label', 'Billing tier');
+
+  providerSel.input.addEventListener('change', () => {
+    const pid = providerSel.input.value as AiProviderId;
+    syncModelOptions(pid);
+    renderPropsForSelection(pid, tierSel.input.value as AiBillingTier);
+  });
+  modelSel.input.addEventListener('change', () => {
+    const useCustom = modelSel.input.value === '__custom__';
+    customModel.wrap.hidden = !useCustom;
+    if (useCustom) customModel.input.focus();
+  });
+  tierSel.input.addEventListener('change', () => {
+    renderPropsForSelection(providerSel.input.value as AiProviderId, tierSel.input.value as AiBillingTier);
+  });
+
   const autoExtract = toggleCard(
     'Auto-extract tasks & deadlines on sync',
     'Optional & off by default. Reads Gmail and read-only Classroom only; calendar writes strictly require writable destinations.',
@@ -2870,7 +3150,7 @@ function settings(host: HTMLElement) {
     }
     const chosenModel = modelSel.input.value === '__custom__' ? customModel.input.value.trim() : modelSel.input.value;
     if (!MODEL_ID_PATTERN.test(chosenModel)) {
-      showError('Enter a valid model ID (letters, numbers, hyphens, underscores, slashes, or dots).');
+      showError('Enter a valid model ID (letters, numbers, hyphens, underscores, slashes, dots, or colons).');
       return;
     }
     const [remConn, remCal] = remindersCal.input.value.split('|');
@@ -2900,7 +3180,7 @@ function settings(host: HTMLElement) {
   );
   p.append(f);
 
-  // Polished BYOK AI Provider & Billing Tier Glass Card (zero raw key inputs!)
+  // Polished Universal Multi-Provider BYOK AI Card (zero raw key inputs!)
   const aiCard = el('section', 'panel ai-provider-card');
   aiCard.id = 'ai-provider-card';
   const aiHead = el('div', 'ai-card-head');
@@ -2910,7 +3190,7 @@ function settings(host: HTMLElement) {
   const aiHeadCopy = el('div');
   add(
     aiHeadCopy,
-    el('p', 'eyebrow purple', 'BYOK AI Provider & Billing Tier'),
+    el('p', 'eyebrow purple', 'Universal Multi-Provider BYOK'),
     el('h2', '', 'AI Agent Configuration')
   );
   add(aiHeadLeft, aiTile, aiHeadCopy);
@@ -2922,23 +3202,26 @@ function settings(host: HTMLElement) {
   add(aiHead, aiHeadLeft, aiBadge);
   aiCard.append(aiHead);
 
-  // Live provider status chips (boolean status only) + disabled roadmap pill
+  // Compact Provider Key Status pill strip (boolean configured state ONLY — zero raw keys!)
   const configuredSet = new Set<AiProviderId>(ai?.configuredProviders ?? []);
+  (ai?.providers ?? []).forEach(pv => {
+    if (pv.configured) configuredSet.add(pv.id);
+  });
   if (configuredSet.size === 0 && s.app.aiConfigured) {
     configuredSet.add(ai?.provider ?? initialProvider);
   }
   const providerChips = el('div', 'provider-status-row');
-  const geminiChip = badge(
-    `Gemini: ${configuredSet.has('gemini') ? 'Configured' : 'Not configured'}`,
-    configuredSet.has('gemini') ? 'teal' : ''
-  );
-  const groqChip = badge(
-    `Groq: ${configuredSet.has('groq') ? 'Configured' : 'Not configured'}`,
-    configuredSet.has('groq') ? 'teal' : ''
-  );
+  providerChips.setAttribute('aria-label', 'Provider key status');
+  catalog.forEach(entry => {
+    const isOn = configuredSet.has(entry.id);
+    const chip = badge(`${entry.shortLabel}: ${isOn ? 'Configured' : 'Not configured'}`, isOn ? 'teal' : '');
+    chip.classList.add('provider-status-chip');
+    chip.dataset.provider = entry.id;
+    providerChips.append(chip);
+  });
   const roadmapPill = el('span', 'roadmap-pill', 'Managed Pay-As-You-Go (Coming soon)');
   roadmapPill.setAttribute('aria-disabled', 'true');
-  add(providerChips, geminiChip, groqChip, roadmapPill);
+  providerChips.append(roadmapPill);
   aiCard.append(providerChips);
 
   const aiForm = el('form', 'form-stack');
@@ -2948,41 +3231,19 @@ function settings(host: HTMLElement) {
   const billingNote = el(
     'p',
     'xs subtle ai-billing-note',
-    'Fail-closed billing: no silent paid fallback. Free tier requires explicit free-plan confirmation in Script Properties; BYOK pay-as-you-go bills directly through your own provider account.'
+    'Any legit free or paid BYOK API key works — bring Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or any HTTPS OpenAI-compatible endpoint. Fail-closed billing: zero silent paid fallback and zero checkout charges.'
   );
 
-  // Copy-friendly Script Property setup instructions (NEVER accepts raw keys in UI!)
+  // Dynamic copy-friendly Server-Side Property / Secret Setup block
   const propsBox = el('div', 'script-props-box');
+  renderPropsForSelection(initialProvider, initialTier);
   add(
     propsBox,
-    el('p', 'eyebrow', 'Apps Script Property setup (server-only)'),
-    el('p', 'xs muted', 'Store API keys exclusively in Apps Script → Project Settings → Script Properties. OrbitDesk never accepts API keys here, in Google Sheets, exports, or browser storage.')
+    el('p', 'eyebrow', 'Server-side property / secret setup'),
+    propsSubtitle,
+    customUrlNotice,
+    propsList
   );
-  const propsList = el('div', 'script-props-list');
-  SCRIPT_PROPERTY_SPECS.forEach(spec => {
-    const row = el('div', 'script-prop-row');
-    const info = el('div', 'script-prop-info');
-    add(info, el('code', 'script-prop-name', spec.display), el('span', 'xs subtle', spec.description));
-    const copyBtn = button('', () => {
-      const done = () => {
-        copyBtn.textContent = 'Copied';
-        setTimeout(() => {
-          copyBtn.replaceChildren(icon('copy', 12), el('span', '', 'Copy'));
-        }, 1600);
-      };
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(spec.name).then(done, () => {
-          showError(`Copy ${spec.name} manually.`);
-        });
-      } else {
-        showError(`Copy ${spec.name} manually.`);
-      }
-    }, 'prop-copy-btn', `Copy ${spec.name}`);
-    add(copyBtn, icon('copy', 12), el('span', '', 'Copy'));
-    add(row, info, copyBtn);
-    propsList.append(row);
-  });
-  propsBox.append(propsList);
 
   add(
     aiForm,
