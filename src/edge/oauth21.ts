@@ -1,0 +1,1259 @@
+// OrbitDesk OAuth 2.1 + PKCE Authorization Server (Cloudflare Workers + D1)
+// Supports:
+// - RFC 9728 Protected Resource Metadata (/.well-known/oauth-protected-resource)
+// - RFC 8414 Authorization Server Metadata (/.well-known/oauth-authorization-server)
+// - RFC 7591 Dynamic Client Registration (POST /oauth/register)
+// - OAuth 2.1 Authorization Code Flow with mandatory S256 PKCE (/oauth/authorize, /oauth/google/callback, /oauth/token)
+// - Refresh token rotation with family reuse revocation
+// - RFC 7009 Token Revocation (POST /oauth/revoke)
+// - Browser session cookies for the v3 Living Orbit web app (/oauth/login, /oauth/logout)
+//
+// Security invariants:
+// - Only SHA-256 hashes of auth codes, access tokens, refresh tokens, session tokens, and Google OAuth states are stored in D1.
+// - Google refresh/access tokens are encrypted per-tenant in EdgeSecretVault (AES-256-GCM + AAD).
+// - Zero Node-only imports (pure Web Crypto + Fetch + URL).
+
+import { AppError, type Capability, type ConnectionView } from '../shared/contracts.js';
+import { scopesFor } from '../accounts/oauth.js';
+import {
+ EdgeD1Store,
+ EdgeSecretVault,
+ base64UrlEncode,
+ randomToken,
+ sha256Hex
+} from './d1-store.js';
+import {
+ buildGoogleAuthUrl,
+ exchangeGoogleCode,
+ fetchGoogleIdentity,
+ refreshGoogleToken
+} from './google-async.js';
+import type { EdgeEnv, EdgeMode, GoogleGrantRecord, TenantContext } from './types.js';
+
+export const SUPPORTED_SCOPES = ['orbitdesk:read', 'orbitdesk:write', 'orbitdesk:sync'] as const;
+export type OrbitDeskScope = (typeof SUPPORTED_SCOPES)[number];
+
+export const DEFAULT_MAX_BETA_TENANTS = 100;
+export const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
+export const PENDING_GOOGLE_TTL_MS = 10 * 60 * 1000;
+export const ACCESS_TOKEN_TTL_SECONDS = 3600;
+export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600;
+export const SESSION_TTL_SECONDS = 7 * 24 * 3600;
+export const SESSION_COOKIE_NAME = 'orbitdesk_session';
+
+const textEncoder = new TextEncoder();
+
+export interface OAuthHandlerOptions {
+ fetchImpl?: typeof fetch;
+ now?: () => number;
+}
+
+interface OAuthClientRow {
+ client_id: string;
+ client_name: string;
+ redirect_uris_json: string;
+ grant_types_json: string;
+ response_types_json: string;
+ token_endpoint_auth_method: string;
+ scope: string | null;
+ created_at: string;
+}
+
+interface PendingGoogleRow {
+ state_hash: string;
+ mode: string;
+ client_id: string | null;
+ redirect_uri: string | null;
+ scope: string | null;
+ code_challenge: string | null;
+ code_challenge_method: string | null;
+ client_state: string | null;
+ resource: string | null;
+ pkce_verifier: string;
+ tenant_id: string | null;
+ connection_hint: string | null;
+ capabilities_json: string | null;
+ expires_at: number;
+ created_at: string;
+}
+
+interface AuthCodeRow {
+ code_hash: string;
+ client_id: string;
+ tenant_id: string;
+ redirect_uri: string;
+ scope: string;
+ code_challenge: string;
+ code_challenge_method: string;
+ resource: string | null;
+ expires_at: number;
+ consumed_at: number | null;
+ created_at: string;
+}
+
+interface TokenRow {
+ token_hash: string;
+ token_type: string;
+ family_id: string;
+ client_id: string;
+ tenant_id: string;
+ scope: string;
+ expires_at: number;
+ revoked_at: number | null;
+ created_at: string;
+}
+
+interface TenantRow {
+ tenant_id: string;
+ email: string;
+ name: string | null;
+ created_at: string;
+ updated_at: string;
+ last_seen_at: string | null;
+}
+
+function normalizedBaseUrl(env: EdgeEnv): string {
+ return env.ORBITDESK_BASE_URL.replace(/\/+$/, '');
+}
+
+function effectiveMode(env: EdgeEnv): EdgeMode {
+ return env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
+}
+
+function maxBetaTenants(env: EdgeEnv): number {
+ const parsed = Number(env.MAX_BETA_TENANTS);
+ if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 10000) return Math.floor(parsed);
+ return DEFAULT_MAX_BETA_TENANTS;
+}
+
+function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+ return new Response(JSON.stringify(body), {
+  status,
+  headers: {
+   'Content-Type': 'application/json; charset=utf-8',
+   'Cache-Control': 'no-store',
+   Pragma: 'no-cache',
+   'X-Content-Type-Options': 'nosniff',
+   ...extraHeaders
+  }
+ });
+}
+
+function htmlResponse(html: string, status = 200, extraHeaders: Record<string, string> = {}): Response {
+ return new Response(html, {
+  status,
+  headers: {
+   'Content-Type': 'text/html; charset=utf-8',
+   'Cache-Control': 'no-store',
+   'X-Content-Type-Options': 'nosniff',
+   'X-Frame-Options': 'DENY',
+   'Referrer-Policy': 'no-referrer',
+   ...extraHeaders
+  }
+ });
+}
+
+function escapeHtml(value: string): string {
+ return value
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+}
+
+function oauthError(error: string, description: string, status = 400): Response {
+ return jsonResponse({ error, error_description: description }, status);
+}
+
+export function isValidRedirectUri(raw: string): boolean {
+ if (typeof raw !== 'string' || !raw || raw.length > 2048 || /[\s\r\n\0]/.test(raw)) return false;
+ if (raw.includes('#')) return false;
+ let url: URL;
+ try {
+  url = new URL(raw);
+ } catch {
+  return false;
+ }
+ if (url.hash) return false;
+ if (url.protocol === 'https:') return Boolean(url.hostname);
+ if (url.protocol === 'http:') {
+  const host = url.hostname.toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+ }
+ return false;
+}
+
+export function isValidCodeChallenge(value: string): boolean {
+ return typeof value === 'string' && /^[A-Za-z0-9\-_]{43,128}$/.test(value);
+}
+
+export function isValidCodeVerifier(value: string): boolean {
+ return typeof value === 'string' && /^[A-Za-z0-9\-._~]{43,128}$/.test(value);
+}
+
+export async function computeS256Challenge(verifier: string): Promise<string> {
+ const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(verifier));
+ return base64UrlEncode(new Uint8Array(digest));
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+ const aBytes = textEncoder.encode(a);
+ const bBytes = textEncoder.encode(b);
+ const maxLen = Math.max(aBytes.length, bBytes.length);
+ let diff = aBytes.length ^ bBytes.length;
+ for (let i = 0; i < maxLen; i++) {
+  diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+ }
+ return diff === 0;
+}
+
+function parseScopes(raw: string | null | undefined, fallbackAll = true): OrbitDeskScope[] {
+ const allowed = new Set<string>(SUPPORTED_SCOPES);
+ if (!raw || !raw.trim()) return fallbackAll ? [...SUPPORTED_SCOPES] : [];
+ const tokens = raw
+  .trim()
+  .split(/\s+/)
+  .filter(t => allowed.has(t)) as OrbitDeskScope[];
+ const unique = [...new Set(tokens)];
+ return unique.length > 0 ? unique : fallbackAll ? [...SUPPORTED_SCOPES] : [];
+}
+
+function hasOnlySupportedScopes(raw: string): boolean {
+ const allowed = new Set<string>(SUPPORTED_SCOPES);
+ return raw
+  .trim()
+  .split(/\s+/)
+  .filter(Boolean)
+  .every(t => allowed.has(t));
+}
+
+function appendParams(baseUri: string, params: Record<string, string | undefined>): string {
+ const url = new URL(baseUri);
+ for (const [key, value] of Object.entries(params)) {
+  if (value !== undefined) url.searchParams.set(key, value);
+ }
+ return url.toString();
+}
+
+function parseCookieHeader(header: string | null): Record<string, string> {
+ const out: Record<string, string> = {};
+ if (!header) return out;
+ for (const part of header.split(';')) {
+  const idx = part.indexOf('=');
+  if (idx < 0) continue;
+  const key = part.slice(0, idx).trim();
+  const value = part.slice(idx + 1).trim();
+  if (key) out[key] = value;
+ }
+ return out;
+}
+
+function sessionCookie(token: string, maxAgeSeconds: number, baseUrl: string): string {
+ const secure = baseUrl.startsWith('https://') ? '; Secure' : '';
+ return `${SESSION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure}`;
+}
+
+async function parseBodyParams(request: Request): Promise<Record<string, string>> {
+ const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
+ const text = await request.text();
+ if (!text.trim()) return {};
+ if (contentType.includes('application/json')) {
+  const parsed = JSON.parse(text) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+   if (typeof v === 'string') out[k] = v;
+   else if (Array.isArray(v)) out[k] = v.filter(x => typeof x === 'string').join(' ');
+  }
+  return out;
+ }
+ const params = new URLSearchParams(text);
+ const out: Record<string, string> = {};
+ for (const [k, v] of params.entries()) out[k] = v;
+ return out;
+}
+
+async function loadTenantFromTokenHash(
+ env: EdgeEnv,
+ tokenHash: string,
+ allowedTypes: string[],
+ nowMs: number
+): Promise<TenantContext | null> {
+ const row = await env.DB.prepare(
+  'SELECT token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at FROM oauth_tokens WHERE token_hash = ?'
+ )
+  .bind(tokenHash)
+  .first<TokenRow>();
+ if (!row) return null;
+ if (!allowedTypes.includes(row.token_type)) return null;
+ if (row.revoked_at !== null) return null;
+ if (row.expires_at <= nowMs) return null;
+
+ const tenant = await env.DB.prepare(
+  'SELECT tenant_id, email, name, created_at, updated_at, last_seen_at FROM tenants WHERE tenant_id = ?'
+ )
+  .bind(row.tenant_id)
+  .first<TenantRow>();
+ if (!tenant) return null;
+
+ return {
+  tenantId: tenant.tenant_id,
+  email: tenant.email,
+  ...(tenant.name ? { name: tenant.name } : {}),
+  scopes: parseScopes(row.scope, false),
+  ...(row.client_id && row.client_id !== '__session__' ? { clientId: row.client_id } : {})
+ };
+}
+
+export async function authenticateBearerToken(
+ token: string,
+ env: EdgeEnv,
+ nowMs = Date.now()
+): Promise<TenantContext | null> {
+ if (!token || token.length < 16 || token.length > 512) return null;
+ const tokenHash = await sha256Hex(token);
+ return loadTenantFromTokenHash(env, tokenHash, ['access'], nowMs);
+}
+
+export async function authenticateSessionCookie(
+ request: Request,
+ env: EdgeEnv,
+ nowMs = Date.now()
+): Promise<TenantContext | null> {
+ const cookies = parseCookieHeader(request.headers.get('cookie'));
+ const token = cookies[SESSION_COOKIE_NAME];
+ if (!token || token.length < 16 || token.length > 512) return null;
+ const tokenHash = await sha256Hex(token);
+ return loadTenantFromTokenHash(env, tokenHash, ['session'], nowMs);
+}
+
+export async function createSessionToken(
+ env: EdgeEnv,
+ tenantId: string,
+ scopes: string[] = [...SUPPORTED_SCOPES],
+ nowMs = Date.now()
+): Promise<{ token: string; expiresAt: number }> {
+ const token = 'ods_' + randomToken(32);
+ const tokenHash = await sha256Hex(token);
+ const familyId = 'sess_' + randomToken(16);
+ const expiresAt = nowMs + SESSION_TTL_SECONDS * 1000;
+ const iso = new Date(nowMs).toISOString();
+ await env.DB.prepare(
+  'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+ )
+  .bind(tokenHash, 'session', familyId, '__session__', tenantId, scopes.join(' '), expiresAt, null, iso)
+  .run();
+ return { token, expiresAt };
+}
+
+export function unauthorizedMcpResponse(env: EdgeEnv, error?: string, description?: string): Response {
+ const baseUrl = normalizedBaseUrl(env);
+ const metadataUrl = `${baseUrl}/.well-known/oauth-protected-resource`;
+ const parts = [
+  'Bearer realm="OrbitDesk"',
+  `resource_metadata="${metadataUrl}"`,
+  `scope="${SUPPORTED_SCOPES.join(' ')}"`
+ ];
+ if (error) parts.push(`error="${error}"`);
+ if (description) parts.push(`error_description="${description.replace(/"/g, '')}"`);
+ return jsonResponse(
+  { error: error ?? 'unauthorized', error_description: description ?? 'Valid Bearer access token required' },
+  401,
+  { 'WWW-Authenticate': parts.join(', ') }
+ );
+}
+
+export async function authenticateMcpRequest(
+ request: Request,
+ env: EdgeEnv,
+ nowMs = Date.now()
+): Promise<{ ok: true; tenant: TenantContext } | { ok: false; response: Response }> {
+ const auth = request.headers.get('authorization') ?? '';
+ if (!auth.toLowerCase().startsWith('bearer ')) {
+  return { ok: false, response: unauthorizedMcpResponse(env) };
+ }
+ const token = auth.slice(7).trim();
+ const tenant = await authenticateBearerToken(token, env, nowMs);
+ if (!tenant) {
+  return {
+   ok: false,
+   response: unauthorizedMcpResponse(env, 'invalid_token', 'Access token is invalid, expired, or revoked')
+  };
+ }
+ return { ok: true, tenant };
+}
+
+function renderConsentPage(params: {
+ clientName: string;
+ mode: EdgeMode;
+ clientId: string;
+ redirectUri: string;
+ scope: string;
+ codeChallenge: string;
+ codeChallengeMethod: string;
+ state: string;
+ resource: string;
+ error?: string;
+}): Response {
+ const modeLabel =
+  params.mode === 'beta_multi_tenant' ? 'Beta multi-tenant (up to 100 users)' : 'Self-hosted owner workspace';
+ const scopeItems = parseScopes(params.scope)
+  .map(s => {
+   const desc =
+    s === 'orbitdesk:read'
+     ? 'Read tasks, sources, calendars, drafts, routes, and activity'
+     : s === 'orbitdesk:write'
+       ? 'Create/update tasks, schedule on writable calendars, and save reply drafts (never sends email)'
+       : 'Sync connected Gmail, Classroom (read-only), and Calendar sources';
+   return `<li><span class="scope-pill">${escapeHtml(s)}</span><span>${escapeHtml(desc)}</span></li>`;
+  })
+  .join('');
+
+ const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Authorize ${escapeHtml(params.clientName)} — OrbitDesk</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: radial-gradient(circle at top, #1f1b4b 0%, #090b16 58%); color: #f4f6ff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .card { width: 100%; max-width: 520px; background: rgba(17, 21, 39, 0.92); border: 1px solid rgba(139, 152, 255, 0.25); border-radius: 20px; padding: 28px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); }
+  .badge { display: inline-block; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #a5b4fc; background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.35); border-radius: 999px; padding: 4px 10px; margin-bottom: 12px; }
+  h1 { margin: 0 0 8px; font-size: 22px; }
+  p { margin: 0 0 16px; color: #b9c1df; line-height: 1.5; font-size: 14px; }
+  ul { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 8px; }
+  li { display: flex; flex-direction: column; gap: 4px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: #d6dcf5; }
+  .scope-pill { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #7dd3fc; font-weight: 600; }
+  fieldset { border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 12px; padding: 14px; margin: 0 0 18px; }
+  legend { font-size: 12px; font-weight: 600; color: #cbd5f5; padding: 0 6px; }
+  .app-row { display: flex; align-items: flex-start; gap: 10px; margin: 10px 0; font-size: 13px; color: #e2e8f0; }
+  .app-row small { display: block; color: #94a3b8; font-size: 12px; margin-top: 2px; }
+  .safety { background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 12px; padding: 12px; font-size: 13px; color: #a7f3d0; margin-bottom: 18px; }
+  .err { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(248, 113, 113, 0.4); border-radius: 10px; padding: 10px 12px; color: #fecaca; font-size: 13px; margin-bottom: 14px; }
+  .actions { display: flex; gap: 10px; }
+  button { flex: 1; border-radius: 12px; border: 0; padding: 12px 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .approve { background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff; }
+  .deny { background: rgba(255, 255, 255, 0.08); color: #e2e8f0; flex: 0 0 110px; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <span class="badge">${escapeHtml(modeLabel)}</span>
+    <h1>Authorize ${escapeHtml(params.clientName)}</h1>
+    <p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace.</p>
+    ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
+    <ul>${scopeItems}</ul>
+    <form method="post" action="/oauth/authorize">
+      <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
+      <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
+      <input type="hidden" name="scope" value="${escapeHtml(params.scope)}" />
+      <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}" />
+      <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}" />
+      <input type="hidden" name="state" value="${escapeHtml(params.state)}" />
+      <input type="hidden" name="resource" value="${escapeHtml(params.resource)}" />
+      <fieldset>
+        <legend>Selective Google Workspace access</legend>
+        <label class="app-row">
+          <input type="checkbox" name="cap_gmail_read" value="1" checked />
+          <span><strong>Gmail (read-only)</strong><small>Import messages and deadlines for triage and draft context.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_gmail_send" value="1" />
+          <span><strong>Gmail (allow approved replies later)</strong><small>Optional: enables sending ONLY after explicit human approval inside OrbitDesk UI.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_calendar_write" value="1" checked />
+          <span><strong>Google Calendar (writable calendars only)</strong><small>List calendars and create/update events strictly on writable calendars.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_classroom_read" value="1" checked />
+          <span><strong>Google Classroom (strictly read-only)</strong><small>Import active courses and coursework. OrbitDesk never submits coursework.</small></span>
+        </label>
+      </fieldset>
+      <div class="safety">
+        <strong>Human-approval boundary:</strong> MCP clients can create reply drafts, but <strong>never</strong> send email directly. Sending always requires explicit confirmation in OrbitDesk.
+      </div>
+      <div class="actions">
+        <button class="deny" type="submit" name="decision" value="deny">Deny</button>
+        <button class="approve" type="submit" name="decision" value="approve">Approve &amp; continue with Google</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>`;
+ return htmlResponse(html);
+}
+
+function renderSimplePage(title: string, message: string, status = 200): Response {
+ const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>${escapeHtml(title)} — OrbitDesk</title>
+<style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#090b16;color:#f4f6ff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}.card{max-width:460px;background:#111527;border:1px solid rgba(139,152,255,.25);border-radius:16px;padding:28px}h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#b9c1df;line-height:1.5;font-size:14px}</style>
+</head><body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></main></body></html>`;
+ return htmlResponse(html, status);
+}
+
+function capabilitiesFromForm(params: Record<string, string>): Capability[] {
+ const caps: Capability[] = [];
+ if (params.cap_gmail_read === '1') caps.push('mail.read');
+ if (params.cap_gmail_send === '1') {
+  if (!caps.includes('mail.read')) caps.push('mail.read');
+  caps.push('mail.send');
+ }
+ if (params.cap_calendar_write === '1') {
+  caps.push('calendar.list', 'calendar.read', 'calendar.write');
+ } else if (params.cap_calendar_read === '1') {
+  caps.push('calendar.list', 'calendar.read');
+ }
+ if (params.cap_classroom_read === '1') caps.push('classroom.read');
+ return caps;
+}
+
+async function handleRegister(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ let body: Record<string, unknown>;
+ try {
+  const parsed = (await request.json()) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+   return oauthError('invalid_client_metadata', 'Request body must be a JSON object');
+  }
+  body = parsed as Record<string, unknown>;
+ } catch {
+  return oauthError('invalid_client_metadata', 'Invalid JSON body');
+ }
+
+ const clientName = typeof body.client_name === 'string' ? body.client_name.trim() : '';
+ if (!clientName || clientName.length > 120) {
+  return oauthError('invalid_client_metadata', 'client_name must be a non-empty string up to 120 characters');
+ }
+ if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length === 0 || body.redirect_uris.length > 10) {
+  return oauthError('invalid_redirect_uri', 'Provide 1 to 10 valid redirect_uris');
+ }
+ const redirectUris: string[] = [];
+ for (const uri of body.redirect_uris) {
+  if (typeof uri !== 'string' || !isValidRedirectUri(uri)) {
+   return oauthError(
+    'invalid_redirect_uri',
+    'redirect_uris must use https:// or loopback http://127.0.0.1 / http://localhost with no fragments'
+   );
+  }
+  redirectUris.push(uri);
+ }
+
+ const requestedScope = typeof body.scope === 'string' ? body.scope.trim() : SUPPORTED_SCOPES.join(' ');
+ if (requestedScope && !hasOnlySupportedScopes(requestedScope)) {
+  return oauthError('invalid_scope', 'Unsupported scope requested');
+ }
+ const finalScope = parseScopes(requestedScope).join(' ');
+
+ const clientId = 'odc_' + randomToken(18);
+ const grantTypes = ['authorization_code', 'refresh_token'];
+ const responseTypes = ['code'];
+ const createdAt = new Date(nowMs).toISOString();
+
+ await env.DB.prepare(
+  'INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, grant_types_json, response_types_json, token_endpoint_auth_method, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+ )
+  .bind(
+   clientId,
+   clientName,
+   JSON.stringify(redirectUris),
+   JSON.stringify(grantTypes),
+   JSON.stringify(responseTypes),
+   'none',
+   finalScope,
+   createdAt
+  )
+  .run();
+
+ return jsonResponse(
+  {
+   client_id: clientId,
+   client_name: clientName,
+   redirect_uris: redirectUris,
+   grant_types: grantTypes,
+   response_types: responseTypes,
+   token_endpoint_auth_method: 'none',
+   scope: finalScope,
+   client_id_issued_at: Math.floor(nowMs / 1000)
+  },
+  201
+ );
+}
+
+async function getClient(env: EdgeEnv, clientId: string): Promise<{ row: OAuthClientRow; redirectUris: string[] } | null> {
+ if (!clientId || clientId.length > 128) return null;
+ const row = await env.DB.prepare(
+  'SELECT client_id, client_name, redirect_uris_json, grant_types_json, response_types_json, token_endpoint_auth_method, scope, created_at FROM oauth_clients WHERE client_id = ?'
+ )
+  .bind(clientId)
+  .first<OAuthClientRow>();
+ if (!row) return null;
+ try {
+  const uris = JSON.parse(row.redirect_uris_json) as unknown;
+  if (!Array.isArray(uris)) return null;
+  return { row, redirectUris: uris.filter((u): u is string => typeof u === 'string') };
+ } catch {
+  return null;
+ }
+}
+
+async function handleAuthorizeGet(url: URL, env: EdgeEnv): Promise<Response> {
+ const responseType = url.searchParams.get('response_type') ?? '';
+ const clientId = url.searchParams.get('client_id') ?? '';
+ const redirectUri = url.searchParams.get('redirect_uri') ?? '';
+ const scopeRaw = url.searchParams.get('scope') ?? SUPPORTED_SCOPES.join(' ');
+ const codeChallenge = url.searchParams.get('code_challenge') ?? '';
+ const codeChallengeMethod = url.searchParams.get('code_challenge_method') ?? '';
+ const state = url.searchParams.get('state') ?? '';
+ const resource = url.searchParams.get('resource') ?? '';
+
+ const client = await getClient(env, clientId);
+ if (!client) return renderSimplePage('Invalid client', 'The requesting OAuth client is not registered.', 400);
+ if (!client.redirectUris.includes(redirectUri) || !isValidRedirectUri(redirectUri)) {
+  return renderSimplePage('Invalid redirect URI', 'The redirect URI does not match the registered client.', 400);
+ }
+ if (responseType !== 'code') {
+  return Response.redirect(appendParams(redirectUri, { error: 'unsupported_response_type', state: state || undefined }), 302);
+ }
+ if (codeChallengeMethod !== 'S256' || !isValidCodeChallenge(codeChallenge)) {
+  return Response.redirect(
+   appendParams(redirectUri, {
+    error: 'invalid_request',
+    error_description: 'PKCE code_challenge with method S256 is required',
+    state: state || undefined
+   }),
+   302
+  );
+ }
+ if (scopeRaw && !hasOnlySupportedScopes(scopeRaw)) {
+  return Response.redirect(appendParams(redirectUri, { error: 'invalid_scope', state: state || undefined }), 302);
+ }
+
+ return renderConsentPage({
+  clientName: client.row.client_name,
+  mode: effectiveMode(env),
+  clientId,
+  redirectUri,
+  scope: parseScopes(scopeRaw).join(' '),
+  codeChallenge,
+  codeChallengeMethod,
+  state,
+  resource
+ });
+}
+
+async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const params = await parseBodyParams(request);
+ const clientId = params.client_id ?? '';
+ const redirectUri = params.redirect_uri ?? '';
+ const scopeRaw = params.scope ?? SUPPORTED_SCOPES.join(' ');
+ const codeChallenge = params.code_challenge ?? '';
+ const codeChallengeMethod = params.code_challenge_method ?? '';
+ const state = params.state ?? '';
+ const resource = params.resource ?? '';
+ const decision = params.decision ?? 'approve';
+
+ const client = await getClient(env, clientId);
+ if (!client) return renderSimplePage('Invalid client', 'The requesting OAuth client is not registered.', 400);
+ if (!client.redirectUris.includes(redirectUri) || !isValidRedirectUri(redirectUri)) {
+  return renderSimplePage('Invalid redirect URI', 'The redirect URI does not match the registered client.', 400);
+ }
+ if (decision === 'deny') {
+  return Response.redirect(appendParams(redirectUri, { error: 'access_denied', state: state || undefined }), 302);
+ }
+ if (codeChallengeMethod !== 'S256' || !isValidCodeChallenge(codeChallenge)) {
+  return Response.redirect(
+   appendParams(redirectUri, { error: 'invalid_request', error_description: 'PKCE S256 required', state: state || undefined }),
+   302
+  );
+ }
+ if (scopeRaw && !hasOnlySupportedScopes(scopeRaw)) {
+  return Response.redirect(appendParams(redirectUri, { error: 'invalid_scope', state: state || undefined }), 302);
+ }
+
+ const capabilities = capabilitiesFromForm(params);
+ if (capabilities.length === 0) {
+  return renderConsentPage({
+   clientName: client.row.client_name,
+   mode: effectiveMode(env),
+   clientId,
+   redirectUri,
+   scope: parseScopes(scopeRaw).join(' '),
+   codeChallenge,
+   codeChallengeMethod,
+   state,
+   resource,
+   error: 'Select at least one Google Workspace app to continue.'
+  });
+ }
+
+ const googleState = randomToken(32);
+ const stateHash = await sha256Hex(googleState);
+ const googleVerifier = randomToken(48);
+ const googleChallenge = await computeS256Challenge(googleVerifier);
+ const expiresAt = nowMs + PENDING_GOOGLE_TTL_MS;
+ const createdAt = new Date(nowMs).toISOString();
+
+ await env.DB.prepare(
+  'INSERT INTO oauth_pending_google (state_hash, mode, client_id, redirect_uri, scope, code_challenge, code_challenge_method, client_state, resource, pkce_verifier, tenant_id, connection_hint, capabilities_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+ )
+  .bind(
+   stateHash,
+   'mcp',
+   clientId,
+   redirectUri,
+   parseScopes(scopeRaw).join(' '),
+   codeChallenge,
+   'S256',
+   state || null,
+   resource || null,
+   googleVerifier,
+   null,
+   null,
+   JSON.stringify(capabilities),
+   expiresAt,
+   createdAt
+  )
+  .run();
+
+ const baseUrl = normalizedBaseUrl(env);
+ const googleScopes = [...new Set(['openid', 'email', 'profile', ...scopesFor(capabilities)])];
+ const googleUrl = buildGoogleAuthUrl({
+  clientId: env.GOOGLE_CLIENT_ID,
+  redirectUri: `${baseUrl}/oauth/google/callback`,
+  state: googleState,
+  codeChallenge: googleChallenge,
+  scopes: googleScopes,
+  loginHint: effectiveMode(env) === 'self_hosted' ? env.OWNER_EMAIL : undefined
+ });
+
+ return Response.redirect(googleUrl, 302);
+}
+
+async function handleWebLogin(env: EdgeEnv, nowMs: number): Promise<Response> {
+ const capabilities: Capability[] = ['mail.read', 'calendar.list', 'calendar.read', 'calendar.write', 'classroom.read'];
+ const googleState = randomToken(32);
+ const stateHash = await sha256Hex(googleState);
+ const googleVerifier = randomToken(48);
+ const googleChallenge = await computeS256Challenge(googleVerifier);
+ const expiresAt = nowMs + PENDING_GOOGLE_TTL_MS;
+ const createdAt = new Date(nowMs).toISOString();
+
+ await env.DB.prepare(
+  'INSERT INTO oauth_pending_google (state_hash, mode, client_id, redirect_uri, scope, code_challenge, code_challenge_method, client_state, resource, pkce_verifier, tenant_id, connection_hint, capabilities_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+ )
+  .bind(
+   stateHash,
+   'web',
+   null,
+   null,
+   SUPPORTED_SCOPES.join(' '),
+   null,
+   null,
+   null,
+   null,
+   googleVerifier,
+   null,
+   null,
+   JSON.stringify(capabilities),
+   expiresAt,
+   createdAt
+  )
+  .run();
+
+ const baseUrl = normalizedBaseUrl(env);
+ const googleScopes = [...new Set(['openid', 'email', 'profile', ...scopesFor(capabilities)])];
+ const googleUrl = buildGoogleAuthUrl({
+  clientId: env.GOOGLE_CLIENT_ID,
+  redirectUri: `${baseUrl}/oauth/google/callback`,
+  state: googleState,
+  codeChallenge: googleChallenge,
+  scopes: googleScopes,
+  loginHint: effectiveMode(env) === 'self_hosted' ? env.OWNER_EMAIL : undefined
+ });
+ return Response.redirect(googleUrl, 302);
+}
+
+async function handleGoogleCallback(
+ url: URL,
+ env: EdgeEnv,
+ options: OAuthHandlerOptions,
+ nowMs: number
+): Promise<Response> {
+ const state = url.searchParams.get('state') ?? '';
+ const code = url.searchParams.get('code') ?? '';
+ const upstreamError = url.searchParams.get('error');
+ if (!state) {
+  return renderSimplePage('Connection cancelled', 'Missing OAuth state token. Please start a new authorization.', 400);
+ }
+ const stateHash = await sha256Hex(state);
+ const pending = await env.DB.prepare(
+  'SELECT state_hash, mode, client_id, redirect_uri, scope, code_challenge, code_challenge_method, client_state, resource, pkce_verifier, tenant_id, connection_hint, capabilities_json, expires_at, created_at FROM oauth_pending_google WHERE state_hash = ?'
+ )
+  .bind(stateHash)
+  .first<PendingGoogleRow>();
+ if (!pending) {
+  return renderSimplePage('Invalid or expired state', 'This sign-in request was already used or does not exist.', 400);
+ }
+ // Enforce single-use before any outbound call.
+ await env.DB.prepare('DELETE FROM oauth_pending_google WHERE state_hash = ?').bind(stateHash).run();
+ if (pending.expires_at <= nowMs) {
+  return renderSimplePage('Sign-in expired', 'Please start a new authorization request.', 400);
+ }
+ if (upstreamError) {
+  if (pending.mode === 'mcp' && pending.redirect_uri && isValidRedirectUri(pending.redirect_uri)) {
+   return Response.redirect(
+    appendParams(pending.redirect_uri, { error: 'access_denied', state: pending.client_state ?? undefined }),
+    302
+   );
+  }
+  return renderSimplePage('Access not granted', 'Google authorization was cancelled. No account was changed.', 403);
+ }
+ if (!code) {
+  return renderSimplePage('Missing code', 'Google did not return an authorization code.', 400);
+ }
+
+ const baseUrl = normalizedBaseUrl(env);
+ let tokens;
+ let identity;
+ try {
+  tokens = await exchangeGoogleCode({
+   clientId: env.GOOGLE_CLIENT_ID,
+   clientSecret: env.GOOGLE_CLIENT_SECRET,
+   code,
+   codeVerifier: pending.pkce_verifier,
+   redirectUri: `${baseUrl}/oauth/google/callback`,
+   fetchImpl: options.fetchImpl
+  });
+  identity = await fetchGoogleIdentity(tokens.accessToken, options.fetchImpl);
+ } catch {
+  return renderSimplePage('Google sign-in failed', 'Could not verify your Google account. Please try again.', 502);
+ }
+
+ const email = identity.email.trim().toLowerCase();
+ if (!email || !identity.emailVerified) {
+  return renderSimplePage('Unverified email', 'A verified Google email address is required.', 403);
+ }
+
+ const mode = effectiveMode(env);
+ if (mode === 'self_hosted' && env.OWNER_EMAIL && env.OWNER_EMAIL.trim()) {
+  if (email !== env.OWNER_EMAIL.trim().toLowerCase()) {
+   return renderSimplePage(
+    'Owner access required',
+    'This self-hosted OrbitDesk instance is locked to its configured owner account.',
+    403
+   );
+  }
+ }
+
+ const existingTenant = await env.DB.prepare(
+  'SELECT tenant_id, email, name, created_at, updated_at, last_seen_at FROM tenants WHERE email = ?'
+ )
+  .bind(email)
+  .first<TenantRow>();
+
+ const iso = new Date(nowMs).toISOString();
+ let tenantId: string;
+ if (existingTenant) {
+  tenantId = existingTenant.tenant_id;
+  await env.DB.prepare('UPDATE tenants SET updated_at = ?, last_seen_at = ? WHERE tenant_id = ?')
+   .bind(iso, iso, tenantId)
+   .run();
+ } else {
+  if (mode === 'beta_multi_tenant') {
+   const countRow = await env.DB.prepare('SELECT COUNT(*) AS count FROM tenants').first<{ count: number }>();
+   const currentCount = Number(countRow?.count ?? 0);
+   if (currentCount >= maxBetaTenants(env)) {
+    return renderSimplePage(
+     'Beta capacity reached',
+     `This hosted OrbitDesk beta is currently capped at ${maxBetaTenants(env)} tenants. You can self-host OrbitDesk free on Cloudflare Workers.`,
+     403
+    );
+   }
+  }
+  tenantId = 't_' + (await sha256Hex('google:' + identity.sub)).slice(0, 24);
+  await env.DB.prepare(
+   'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+  )
+   .bind(tenantId, email, identity.name ?? null, iso, iso, iso)
+   .run();
+ }
+
+ const capabilities: Capability[] = (() => {
+  try {
+   const parsed = JSON.parse(pending.capabilities_json ?? '[]') as unknown;
+   return Array.isArray(parsed) ? (parsed.filter(x => typeof x === 'string') as Capability[]) : [];
+  } catch {
+   return [];
+  }
+ })();
+
+ const connectionId = 'g_' + (await sha256Hex(identity.sub)).slice(0, 16);
+ const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+ const priorGrant = await vault.getJson<GoogleGrantRecord>(`grant:${connectionId}`);
+ const grantRecord: GoogleGrantRecord = {
+  connectionId,
+  email,
+  sub: identity.sub,
+  accessToken: tokens.accessToken,
+  refreshToken: tokens.refreshToken ?? priorGrant?.refreshToken,
+  expiresAt: nowMs + tokens.expiresIn * 1000,
+  scopes: tokens.scopes.length ? tokens.scopes : scopesFor(capabilities),
+  capabilities,
+  updatedAt: iso
+ };
+ await vault.setJson(`grant:${connectionId}`, grantRecord);
+
+ // Store non-secret connection view inside tenant's D1 record store (zero tokens!).
+ const store = await EdgeD1Store.load(env.DB, tenantId, { now: () => nowMs, iso: () => iso });
+ const existingConn = store.get<ConnectionView>('edge_connections', connectionId);
+ const connectionView: ConnectionView = {
+  id: connectionId,
+  email,
+  label: identity.name ? `${identity.name} (${email})` : email,
+  status: 'active',
+  capabilities,
+  paused: false,
+  backgroundReady: Boolean(grantRecord.refreshToken),
+  backgroundCapabilities: grantRecord.refreshToken ? capabilities : [],
+  ...(existingConn?.data.lastSync ? { lastSync: existingConn.data.lastSync } : {})
+ };
+ store.put('edge_connections', connectionId, connectionView, existingConn?.version ?? null);
+ await store.flush();
+
+ if (pending.mode === 'mcp') {
+  if (
+   !pending.client_id ||
+   !pending.redirect_uri ||
+   !pending.code_challenge ||
+   pending.code_challenge_method !== 'S256'
+  ) {
+   return renderSimplePage('Authorization error', 'Incomplete pending OAuth request.', 400);
+  }
+  const authCode = 'odac_' + randomToken(32);
+  const codeHash = await sha256Hex(authCode);
+  await env.DB.prepare(
+   'INSERT INTO oauth_auth_codes (code_hash, client_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, resource, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+   .bind(
+    codeHash,
+    pending.client_id,
+    tenantId,
+    pending.redirect_uri,
+    pending.scope ?? SUPPORTED_SCOPES.join(' '),
+    pending.code_challenge,
+    'S256',
+    pending.resource,
+    nowMs + AUTH_CODE_TTL_MS,
+    null,
+    iso
+   )
+   .run();
+
+  return Response.redirect(
+   appendParams(pending.redirect_uri, {
+    code: authCode,
+    state: pending.client_state ?? undefined
+   }),
+   302
+  );
+ }
+
+ // Web UI login mode: mint HttpOnly session cookie (only SHA-256 hash in D1).
+ const session = await createSessionToken(env, tenantId, [...SUPPORTED_SCOPES], nowMs);
+ return new Response(null, {
+  status: 302,
+  headers: {
+   Location: '/',
+   'Set-Cookie': sessionCookie(session.token, SESSION_TTL_SECONDS, baseUrl)
+  }
+ });
+}
+
+async function mintTokenPair(
+ env: EdgeEnv,
+ params: { tenantId: string; clientId: string; scope: string; familyId?: string },
+ nowMs: number
+): Promise<{ access_token: string; token_type: 'Bearer'; expires_in: number; refresh_token: string; scope: string }> {
+ const familyId = params.familyId ?? 'fam_' + randomToken(16);
+ const accessToken = 'odat_' + randomToken(32);
+ const refreshToken = 'odrt_' + randomToken(32);
+ const [accessHash, refreshHash] = await Promise.all([sha256Hex(accessToken), sha256Hex(refreshToken)]);
+ const iso = new Date(nowMs).toISOString();
+
+ await env.DB.batch([
+  env.DB.prepare(
+   'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(
+   accessHash,
+   'access',
+   familyId,
+   params.clientId,
+   params.tenantId,
+   params.scope,
+   nowMs + ACCESS_TOKEN_TTL_SECONDS * 1000,
+   null,
+   iso
+  ),
+  env.DB.prepare(
+   'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(
+   refreshHash,
+   'refresh',
+   familyId,
+   params.clientId,
+   params.tenantId,
+   params.scope,
+   nowMs + REFRESH_TOKEN_TTL_SECONDS * 1000,
+   null,
+   iso
+  )
+ ]);
+
+ return {
+  access_token: accessToken,
+  token_type: 'Bearer',
+  expires_in: ACCESS_TOKEN_TTL_SECONDS,
+  refresh_token: refreshToken,
+  scope: params.scope
+ };
+}
+
+async function handleToken(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const params = await parseBodyParams(request);
+ const grantType = params.grant_type ?? '';
+ const clientId = params.client_id ?? '';
+
+ if (grantType === 'authorization_code') {
+  const code = params.code ?? '';
+  const redirectUri = params.redirect_uri ?? '';
+  const codeVerifier = params.code_verifier ?? '';
+  if (!code || !clientId || !redirectUri) {
+   return oauthError('invalid_request', 'code, client_id, and redirect_uri are required');
+  }
+  if (!isValidCodeVerifier(codeVerifier)) {
+   return oauthError('invalid_grant', 'A valid PKCE code_verifier is required');
+  }
+
+  const codeHash = await sha256Hex(code);
+  const row = await env.DB.prepare(
+   'SELECT code_hash, client_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, resource, expires_at, consumed_at, created_at FROM oauth_auth_codes WHERE code_hash = ?'
+  )
+   .bind(codeHash)
+   .first<AuthCodeRow>();
+  if (!row) return oauthError('invalid_grant', 'Authorization code is invalid');
+  if (row.consumed_at !== null) {
+   return oauthError('invalid_grant', 'Authorization code has already been used');
+  }
+  if (row.expires_at <= nowMs) {
+   return oauthError('invalid_grant', 'Authorization code has expired');
+  }
+  if (row.client_id !== clientId || row.redirect_uri !== redirectUri) {
+   return oauthError('invalid_grant', 'Client or redirect_uri mismatch');
+  }
+  if (row.code_challenge_method !== 'S256') {
+   return oauthError('invalid_grant', 'Unsupported code_challenge_method');
+  }
+
+  const computed = await computeS256Challenge(codeVerifier);
+  if (!timingSafeEqual(computed, row.code_challenge)) {
+   return oauthError('invalid_grant', 'PKCE code_verifier verification failed');
+  }
+
+  // Mark code consumed atomically before minting tokens.
+  const update = await env.DB.prepare(
+   'UPDATE oauth_auth_codes SET consumed_at = ? WHERE code_hash = ? AND consumed_at IS NULL'
+  )
+   .bind(nowMs, codeHash)
+   .run();
+  if ((update.meta?.changes ?? 0) === 0) {
+   return oauthError('invalid_grant', 'Authorization code has already been used');
+  }
+
+  const pair = await mintTokenPair(
+   env,
+   { tenantId: row.tenant_id, clientId: row.client_id, scope: row.scope },
+   nowMs
+  );
+  return jsonResponse(pair, 200);
+ }
+
+ if (grantType === 'refresh_token') {
+  const refreshToken = params.refresh_token ?? '';
+  if (!refreshToken || !clientId) {
+   return oauthError('invalid_request', 'refresh_token and client_id are required');
+  }
+  const tokenHash = await sha256Hex(refreshToken);
+  const row = await env.DB.prepare(
+   'SELECT token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at FROM oauth_tokens WHERE token_hash = ?'
+  )
+   .bind(tokenHash)
+   .first<TokenRow>();
+  if (!row || row.token_type !== 'refresh' || row.client_id !== clientId) {
+   return oauthError('invalid_grant', 'Refresh token is invalid');
+  }
+  if (row.revoked_at !== null) {
+   // OAuth 2.1 refresh token reuse detected: revoke the entire family.
+   await env.DB.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE tenant_id = ? AND family_id = ?')
+    .bind(nowMs, row.tenant_id, row.family_id)
+    .run();
+   return oauthError('invalid_grant', 'Refresh token was revoked or reused');
+  }
+  if (row.expires_at <= nowMs) {
+   return oauthError('invalid_grant', 'Refresh token has expired');
+  }
+
+  const revoke = await env.DB.prepare(
+   'UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL'
+  )
+   .bind(nowMs, tokenHash)
+   .run();
+  if ((revoke.meta?.changes ?? 0) === 0) {
+   await env.DB.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE tenant_id = ? AND family_id = ?')
+    .bind(nowMs, row.tenant_id, row.family_id)
+    .run();
+   return oauthError('invalid_grant', 'Refresh token was already rotated');
+  }
+
+  const pair = await mintTokenPair(
+   env,
+   { tenantId: row.tenant_id, clientId: row.client_id, scope: row.scope, familyId: row.family_id },
+   nowMs
+  );
+  return jsonResponse(pair, 200);
+ }
+
+ return oauthError('unsupported_grant_type', 'Supported grant types: authorization_code, refresh_token');
+}
+
+async function handleRevoke(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const params = await parseBodyParams(request);
+ const token = params.token ?? '';
+ if (token) {
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+   'SELECT token_hash, token_type, family_id, tenant_id FROM oauth_tokens WHERE token_hash = ?'
+  )
+   .bind(tokenHash)
+   .first<Pick<TokenRow, 'token_hash' | 'token_type' | 'family_id' | 'tenant_id'>>();
+  if (row) {
+   if (row.token_type === 'refresh') {
+    await env.DB.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE tenant_id = ? AND family_id = ?')
+     .bind(nowMs, row.tenant_id, row.family_id)
+     .run();
+   } else {
+    await env.DB.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ?')
+     .bind(nowMs, tokenHash)
+     .run();
+   }
+  }
+ }
+ // Per RFC 7009, always respond 200 regardless of whether the token existed.
+ return jsonResponse({}, 200);
+}
+
+async function handleLogout(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const cookies = parseCookieHeader(request.headers.get('cookie'));
+ const token = cookies[SESSION_COOKIE_NAME];
+ if (token) {
+  const tokenHash = await sha256Hex(token);
+  await env.DB.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ?')
+   .bind(nowMs, tokenHash)
+   .run();
+ }
+ return jsonResponse(
+  { ok: true },
+  200,
+  { 'Set-Cookie': sessionCookie('', 0, normalizedBaseUrl(env)) }
+ );
+}
+
+export async function handleOAuthRequest(
+ request: Request,
+ env: EdgeEnv,
+ options: OAuthHandlerOptions = {}
+): Promise<Response | null> {
+ const url = new URL(request.url);
+ const path = url.pathname.replace(/\/+$/, '') || '/';
+ const method = request.method.toUpperCase();
+ const nowMs = (options.now ?? Date.now)();
+ const baseUrl = normalizedBaseUrl(env);
+
+ if (path === '/.well-known/oauth-protected-resource' && method === 'GET') {
+  return jsonResponse({
+   resource: `${baseUrl}/mcp`,
+   authorization_servers: [baseUrl],
+   scopes_supported: [...SUPPORTED_SCOPES],
+   bearer_methods_supported: ['header'],
+   resource_name: 'OrbitDesk Remote MCP'
+  });
+ }
+
+ if (path === '/.well-known/oauth-authorization-server' && method === 'GET') {
+  return jsonResponse({
+   issuer: baseUrl,
+   authorization_endpoint: `${baseUrl}/oauth/authorize`,
+   token_endpoint: `${baseUrl}/oauth/token`,
+   registration_endpoint: `${baseUrl}/oauth/register`,
+   revocation_endpoint: `${baseUrl}/oauth/revoke`,
+   scopes_supported: [...SUPPORTED_SCOPES],
+   response_types_supported: ['code'],
+   grant_types_supported: ['authorization_code', 'refresh_token'],
+   code_challenge_methods_supported: ['S256'],
+   token_endpoint_auth_methods_supported: ['none']
+  });
+ }
+
+ if (path === '/oauth/register' && method === 'POST') return handleRegister(request, env, nowMs);
+ if (path === '/oauth/authorize' && method === 'GET') return handleAuthorizeGet(url, env);
+ if (path === '/oauth/authorize' && method === 'POST') return handleAuthorizePost(request, env, nowMs);
+ if (path === '/oauth/login' && method === 'GET') return handleWebLogin(env, nowMs);
+ if (path === '/oauth/logout' && method === 'POST') return handleLogout(request, env, nowMs);
+ if (path === '/oauth/google/callback' && method === 'GET') {
+  return handleGoogleCallback(url, env, options, nowMs);
+ }
+ if (path === '/oauth/token' && method === 'POST') return handleToken(request, env, nowMs);
+ if (path === '/oauth/revoke' && method === 'POST') return handleRevoke(request, env, nowMs);
+
+ return null;
+}
+
+// Helper for server-side edge routes (sync, calendar write, explicit human-approved send)
+// to obtain a valid Google access token for a tenant's encrypted grant.
+// NEVER return the result of this helper to MCP clients or LLM contexts!
+export async function getGoogleAccessToken(
+ env: EdgeEnv,
+ tenantId: string,
+ connectionId: string,
+ options: OAuthHandlerOptions = {}
+): Promise<{ accessToken: string; grant: GoogleGrantRecord }> {
+ const nowMs = (options.now ?? Date.now)();
+ const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+ const grant = await vault.getJson<GoogleGrantRecord>(`grant:${connectionId}`);
+ if (!grant) {
+  throw new AppError('NO_CONNECTION', 'Google connection not found for this tenant');
+ }
+ if (grant.expiresAt > nowMs + 60_000) {
+  return { accessToken: grant.accessToken, grant };
+ }
+ if (!grant.refreshToken) {
+  throw new AppError('REAUTH_REQUIRED', 'Google access token expired; reconnect your account');
+ }
+ const refreshed = await refreshGoogleToken({
+  clientId: env.GOOGLE_CLIENT_ID,
+  clientSecret: env.GOOGLE_CLIENT_SECRET,
+  refreshToken: grant.refreshToken,
+  fetchImpl: options.fetchImpl
+ });
+ const updated: GoogleGrantRecord = {
+  ...grant,
+  accessToken: refreshed.accessToken,
+  expiresAt: nowMs + refreshed.expiresIn * 1000,
+  scopes: refreshed.scopes?.length ? refreshed.scopes : grant.scopes,
+  updatedAt: new Date(nowMs).toISOString()
+ };
+ await vault.setJson(`grant:${connectionId}`, updated);
+ return { accessToken: updated.accessToken, grant: updated };
+}
