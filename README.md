@@ -10,6 +10,17 @@ No billing activation or paid fallback. Microsoft and WhatsApp are excluded. Nev
 
 OrbitDesk includes an optional, fail-closed **BYOK AI Agent** supporting **Google AI Studio Gemini Flash** (`gemini-3.8-flash` default, plus `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) and **Groq**, wired to a bounded 12-tool loop (`agent.run`) with collapsible tool traces, writable-only Calendar checks, read-only Classroom access, and `confirm_send_draft` human approval cards (no autonomous email sending). API keys stay strictly in restricted Apps Script Properties; see [docs/ai-agent-design.md](docs/ai-agent-design.md) and [docs/setup.md](docs/setup.md). Managed Pay-As-You-Go / UPI is roadmap-only (`managedPaygAvailable: false`).
 
+## ₹0 Edge Remote MCP (Cloudflare Workers + D1)
+
+OrbitDesk also ships a zero-cost, zero-extra-dependency **Edge Remote MCP** runtime supporting both **self-hosted personal clouds** (`self_hosted`, unlimited users on their own deploys) and **100-user hosted betas** (`beta_multi_tenant`, `MAX_BETA_TENANTS=100`). It pairs the same v3 Living Orbit UI with **Cloudflare D1 SQLite**, **AES-256-GCM encrypted secrets**, **OAuth 2.1 + PKCE S256**, and **live Streamable HTTP `/mcp`** (no `send_email` tool; Classroom strictly read-only).
+
+```sh
+npm run build:edge   # builds dist/edge/worker.mjs + dist/edge/node-server.mjs
+npm run edge:dev     # local edge server at http://127.0.0.1:8787
+```
+
+See [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for the complete ₹0 / $0 deployment guide and MCP configs for Antigravity, Gemini CLI, Claude, and ChatGPT.
+
 ## Local checks
 
 Node.js 24 or newer:

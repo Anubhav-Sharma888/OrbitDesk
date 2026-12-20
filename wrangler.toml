@@ -1,0 +1,44 @@
+# OrbitDesk Zero-Cost Edge Remote MCP — Cloudflare Workers + D1 Template
+#
+# Safety: NO real account IDs, database IDs, OAuth secrets, or API keys belong
+# in this file. Store every sensitive value with `wrangler secret put <NAME>`.
+#
+# Quick start:
+#   1. npx wrangler d1 create orbitdesk-db
+#   2. Paste the returned database_id below (locally or in your fork; never commit real IDs if public).
+#   3. npx wrangler d1 migrations apply orbitdesk-db --remote
+#   4. Set secrets (see bottom of this file).
+#   5. npm run build:edge && npx wrangler deploy
+
+name = "orbitdesk-edge"
+main = "dist/edge/worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+# "self_hosted" (Approach B: single owner, unlimited public users on their own deploys)
+# or "beta_multi_tenant" (Approach C Phase 1: capped 100-user beta)
+ORBITDESK_MODE = "self_hosted"
+ORBITDESK_BASE_URL = "https://orbitdesk.YOUR_SUBDOMAIN.workers.dev"
+MAX_BETA_TENANTS = "100"
+GEMINI_MODEL = "gemini-3.8-flash"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "orbitdesk-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+# Fair bounded async sync every 10 minutes (only tenants with automationEnabled = true)
+crons = ["*/10 * * * *"]
+
+# Required secrets (set via `npx wrangler secret put <NAME>`, NEVER in [vars]):
+#   ORBITDESK_MASTER_KEY   — 32-byte random base64 key for AES-256-GCM secret vault
+#   GOOGLE_CLIENT_ID       — Google Cloud OAuth 2.0 Web Client ID
+#   GOOGLE_CLIENT_SECRET   — Google Cloud OAuth 2.0 Web Client Secret
+#
+# Optional secrets:
+#   OWNER_EMAIL            — Required in self_hosted mode to lock access to your Google account
+#   GEMINI_API_KEY         — Google AI Studio BYOK key (sent via x-goog-api-key header only)
+#   GROQ_API_KEY           — Optional Groq BYOK key

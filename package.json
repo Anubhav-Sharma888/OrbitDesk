@@ -10,6 +10,8 @@
     "test": "vitest run --exclude tests/browser/**",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
+    "build:edge": "node scripts/build-edge.mjs",
+    "edge:dev": "node dist/edge/node-server.mjs",
     "preview": "node scripts/preview.mjs",
     "mcp": "node dist/mcp/server.mjs",
     "test:browser": "playwright test",
