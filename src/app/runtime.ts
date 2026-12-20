@@ -30,7 +30,12 @@ const outboundHosts:Record<string,boolean>={
  'classroom.googleapis.com':true,
  'openidconnect.googleapis.com':true,
  'api.groq.com':true,
- 'generativelanguage.googleapis.com':true
+ 'generativelanguage.googleapis.com':true,
+ 'tasks.googleapis.com':true,
+ 'docs.googleapis.com':true,
+ 'sheets.googleapis.com':true,
+ 'slides.googleapis.com':true,
+ 'people.googleapis.com':true
 };
 export function outboundHostAllowed(host:string):boolean {return outboundHosts[String(host).toLowerCase().replace(/\.$/,'')]===true}
 // All application endpoints are portless: any explicit :port after the host is rejected.

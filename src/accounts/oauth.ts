@@ -12,7 +12,16 @@ export const GOOGLE_SCOPES:Record<Capability,string>={
  'calendar.list':'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
  'calendar.read':'https://www.googleapis.com/auth/calendar.events.readonly',
  'calendar.write':'https://www.googleapis.com/auth/calendar.events',
- 'classroom.read':'https://www.googleapis.com/auth/classroom.coursework.me.readonly'
+ 'classroom.read':'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+ 'tasks.read':'https://www.googleapis.com/auth/tasks.readonly',
+ 'tasks.write':'https://www.googleapis.com/auth/tasks',
+ 'drive.read':'https://www.googleapis.com/auth/drive.readonly',
+ 'docs.read':'https://www.googleapis.com/auth/documents.readonly',
+ 'docs.write':'https://www.googleapis.com/auth/documents',
+ 'sheets.read':'https://www.googleapis.com/auth/spreadsheets.readonly',
+ 'sheets.write':'https://www.googleapis.com/auth/spreadsheets',
+ 'contacts.read':'https://www.googleapis.com/auth/contacts.readonly',
+ 'slides.read':'https://www.googleapis.com/auth/presentations.readonly'
 };
 export function scopesFor(capabilities:Capability[]):string[] {
  const scopes=['openid','https://www.googleapis.com/auth/userinfo.email'];
@@ -40,7 +49,7 @@ export class OAuthBroker {
  }
  beginConnection(actor:string,caps:Capability[],hint?:string,workflow:'manual'|'agent'='manual'):{pendingId:string;serviceName:string;authorizationUrl:string}{
   this.assertOwner(actor);if(!['manual','agent'].includes(workflow))throw new AppError('INVALID_WORKFLOW','Unsupported authorization workflow');const capabilities=[...new Set(caps)];
-  if(!capabilities.length||capabilities.length>6)throw new AppError('INVALID_CAPABILITY','Choose at least one account permission');
+  if(!capabilities.length||capabilities.length>15)throw new AppError('INVALID_CAPABILITY','Choose at least one account permission');
   scopesFor(capabilities);
   if(hint&&(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint)||hint.length>254))throw new AppError('INVALID_EMAIL','Enter a valid account email');
   const callback=hint&&normalize(hint)!==normalize(actor)?this.options.secondaryCallback?.():undefined;

@@ -1,4 +1,4 @@
-export type Capability = 'mail.read'|'mail.send'|'calendar.list'|'calendar.read'|'calendar.write'|'classroom.read';
+export type Capability = 'mail.read'|'mail.send'|'calendar.list'|'calendar.read'|'calendar.write'|'classroom.read'|'tasks.read'|'tasks.write'|'drive.read'|'docs.read'|'docs.write'|'sheets.read'|'sheets.write'|'contacts.read'|'slides.read';
 export type Category = 'assignment'|'book_return'|'exam'|'interview'|'meeting'|'other';
 export type Due = {kind:'unknown'}|{kind:'date';date:string}|{kind:'instant';at:string;zone:string};
 export type Destination = {connectionId:string;calendarId:string};
