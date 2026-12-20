@@ -2,17 +2,40 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { Command, UiState } from '../../src/shared/contracts';
 import { demoState, now } from './fixtures';
 
-type AiStateFixture = UiState & {
-  app: UiState['app'] & {
+type AiStateFixture = Omit<UiState, 'app'> & {
+  app: Omit<UiState['app'], 'ai'> & {
     ai?: {
-      provider: 'gemini' | 'groq';
+      provider:
+        | 'gemini'
+        | 'openai'
+        | 'anthropic'
+        | 'groq'
+        | 'openrouter'
+        | 'deepseek'
+        | 'mistral'
+        | 'xai'
+        | 'together'
+        | 'fireworks'
+        | 'custom';
       model: string;
       tier: 'free' | 'byok_payg';
       configured: boolean;
       freePlanConfirmed: boolean;
       paygConfirmed: boolean;
       availableModels: string[];
-      configuredProviders: ('gemini' | 'groq')[];
+      configuredProviders: (
+        | 'gemini'
+        | 'openai'
+        | 'anthropic'
+        | 'groq'
+        | 'openrouter'
+        | 'deepseek'
+        | 'mistral'
+        | 'xai'
+        | 'together'
+        | 'fireworks'
+        | 'custom'
+      )[];
       managedPaygAvailable: false;
     };
   };
@@ -248,9 +271,38 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
   await expect(page.locator('input[name*="key" i], input[placeholder*="AIza" i], input[placeholder*="gsk_" i]')).toHaveCount(0);
   await expect(card.getByRole('button', { name: /checkout|pay now|upi|subscribe|upgrade/i })).toHaveCount(0);
 
-  // Update AI provider configuration and save
-  await card.getByLabel('AI provider', { exact: true }).selectOption('gemini');
-  await card.getByLabel('AI model', { exact: true }).selectOption('gemini-4-hydrogen');
+  // Verify all 11 providers are selectable
+  const providerSelect = card.getByLabel('AI provider', { exact: true });
+  const providerValues = await providerSelect.locator('option').evaluateAll(opts => opts.map(o => (o as HTMLOptionElement).value));
+  expect(providerValues).toEqual([
+    'gemini',
+    'openai',
+    'anthropic',
+    'groq',
+    'openrouter',
+    'deepseek',
+    'mistral',
+    'xai',
+    'together',
+    'fireworks',
+    'custom',
+  ]);
+
+  // Dynamic switching: Anthropic -> Claude models & ANTHROPIC_API_KEY
+  await providerSelect.selectOption('anthropic');
+  await expect(card.getByText('ANTHROPIC_API_KEY', { exact: true })).toBeVisible();
+  await expect(card.getByLabel('AI model', { exact: true })).toHaveValue('claude-sonnet-4-20250514');
+
+  // Dynamic switching: Custom -> reveals Custom model ID + AI_BASE_URL hint & SSRF note
+  await providerSelect.selectOption('custom');
+  await expect(card.getByText('AI_BASE_URL', { exact: true })).toBeVisible();
+  await expect(card.locator('.custom-url-note')).toContainText('SSRF-guarded');
+  await expect(card.getByLabel('Custom model ID')).toBeVisible();
+
+  // Dynamic switching: OpenRouter -> allows model IDs with `/` and `:free`
+  await providerSelect.selectOption('openrouter');
+  await expect(card.getByText('OPENROUTER_API_KEY', { exact: true })).toBeVisible();
+  await card.getByLabel('AI model', { exact: true }).selectOption('meta-llama/llama-3.3-70b-instruct:free');
   await card.getByLabel('Billing tier', { exact: true }).selectOption('byok_payg');
   await card.getByLabel('Auto-extract tasks & deadlines on sync').check();
   await card.getByRole('button', { name: 'Save AI settings', exact: true }).click();
@@ -260,9 +312,36 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
   expect((saveCmd?.payload as any)?.settings).toMatchObject({
     aiEnabled: true,
     aiConsent: true,
-    aiProvider: 'gemini',
-    aiModel: 'gemini-4-hydrogen',
+    aiProvider: 'openrouter',
+    aiModel: 'meta-llama/llama-3.3-70b-instruct:free',
     aiBillingTier: 'byok_payg',
     aiAutoExtract: true,
   });
+});
+
+test('mobileUniversalByokSettingsAndChatHeaderRenderWithoutOverflow', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for mobile 11-provider BYOK check');
+  const rpc = new AgentMockRpc(true, 'live');
+  rpc.state.app.ai = {
+    ...rpc.state.app.ai!,
+    provider: 'anthropic',
+    model: 'claude-sonnet-4-20250514',
+    tier: 'byok_payg',
+    configured: true,
+    freePlanConfirmed: false,
+    paygConfirmed: true,
+    availableModels: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest'],
+    configuredProviders: ['anthropic'],
+  };
+  await rpc.attach(context);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Chat', exact: true }).click();
+  await expect(page.getByTestId('agent-status-pill')).toContainText('Claude · claude-sonnet-4-20250514 · BYOK pay-as-you-go');
+
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.locator('#ai-provider-card')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
