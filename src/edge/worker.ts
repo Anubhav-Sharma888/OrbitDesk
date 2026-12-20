@@ -1103,6 +1103,62 @@ export async function handleEdgeRequest(
     return new Response(null, { status: 204, headers: securityHeaders() });
   }
 
+  // PWA icon, manifest & safe shell service worker (never caches /api/*, /oauth/*, or /mcp)
+  if (path === '/icon.svg' && (method === 'GET' || method === 'HEAD')) {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">' +
+      '<defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">' +
+      '<stop stop-color="#006194"/><stop offset="1" stop-color="#006A61"/></linearGradient></defs>' +
+      '<rect width="64" height="64" rx="16" fill="url(#g)"/>' +
+      '<circle cx="32" cy="32" r="10" fill="#F7F9FF"/>' +
+      '<ellipse cx="32" cy="32" rx="22" ry="9" transform="rotate(-24 32 32)" stroke="#86F2E4" stroke-width="3.2"/>' +
+      '<circle cx="49" cy="24" r="3.6" fill="#FFB2B7"/></svg>';
+    return new Response(method === 'HEAD' ? null : svg, {
+      status: 200,
+      headers: securityHeaders({
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'cache-control': 'public, max-age=86400',
+      }),
+    });
+  }
+
+  if (path === '/manifest.webmanifest' && (method === 'GET' || method === 'HEAD')) {
+    const manifest = JSON.stringify({
+      name: 'OrbitDesk · Luminous Command Center',
+      short_name: 'OrbitDesk',
+      description: 'Unified command center for 9 Google Workspace apps, BYOK Gemini AI Agent, and Remote MCP.',
+      start_url: '/',
+      display: 'standalone',
+      background_color: '#F7F9FF',
+      theme_color: '#006194',
+      orientation: 'portrait-primary',
+      icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
+    });
+    return new Response(method === 'HEAD' ? null : manifest, {
+      status: 200,
+      headers: securityHeaders({
+        'content-type': 'application/manifest+json; charset=utf-8',
+        'cache-control': 'public, max-age=3600',
+      }),
+    });
+  }
+
+  if (path === '/sw.js' && (method === 'GET' || method === 'HEAD')) {
+    const sw =
+      "const CACHE='orbitdesk-shell-v1';" +
+      "self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/','/icon.svg','/manifest.webmanifest'])).then(()=>self.skipWaiting()))});" +
+      "self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});" +
+      "self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==self.location.origin||u.pathname.startsWith('/api/')||u.pathname.startsWith('/oauth/')||u.pathname==='/mcp')return;e.respondWith(fetch(e.request).then(r=>{if(r.ok){const c=r.clone();caches.open(CACHE).then(cs=>cs.put(e.request,c)).catch(()=>{})}return r}).catch(()=>caches.match(e.request)))});";
+    return new Response(method === 'HEAD' ? null : sw, {
+      status: 200,
+      headers: securityHeaders({
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-cache',
+        'service-worker-allowed': '/',
+      }),
+    });
+  }
+
   return jsonResp({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
 }
 

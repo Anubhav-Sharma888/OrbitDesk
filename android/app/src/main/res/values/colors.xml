@@ -1,0 +1,6 @@
+<resources>
+    <color name="orbit_bg">#F7F9FF</color>
+    <color name="orbit_primary">#006194</color>
+    <color name="orbit_secondary">#006A61</color>
+    <color name="orbit_surface">#FFFFFF</color>
+</resources>

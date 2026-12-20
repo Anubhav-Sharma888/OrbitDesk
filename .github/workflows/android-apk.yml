@@ -1,0 +1,122 @@
+name: Build Android APK & Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build OrbitDesk web & edge bundles
+        run: |
+          npm run build
+          npm run build:edge
+
+      - name: Package self-contained offline mobile HTML asset
+        run: |
+          mkdir -p android/app/src/main/assets
+          npx esbuild --bundle --format=iife --global-name=OrbitDeskDemo --platform=browser --target=es2020 \
+            --alias:node:crypto=./android/demo-crypto-shim.js \
+            --outfile=/tmp/demo-bridge.js \
+            src/app/demo-backend.ts
+          node -e '
+            const fs = require("fs");
+            let html = fs.readFileSync("src/ui/index.html", "utf8");
+            const css = fs.readFileSync("src/ui/styles.css", "utf8");
+            const demo = fs.readFileSync("/tmp/demo-bridge.js", "utf8").replace(/<\/script/gi, "<\\/script");
+            const js = fs.readFileSync("dist/web/client.js", "utf8").replace(/<\/script/gi, "<\\/script");
+            const shim = `
+              <script>${demo}</script>
+              <script>
+                (function () {
+                  var backend = window.OrbitDeskDemo.createDemoBackend();
+                  function invoke(cmd, ok, fail) {
+                    try {
+                      var res = backend.handle(cmd);
+                      setTimeout(function () { if (ok) ok(res); }, 0);
+                    } catch (err) {
+                      setTimeout(function () { if (fail) fail(err); }, 0);
+                    }
+                  }
+                  function runner(ok, fail) {
+                    return {
+                      withSuccessHandler: function (h) { return runner(h, fail); },
+                      withFailureHandler: function (h) { return runner(ok, h); },
+                      rpc: function (cmd) { invoke(cmd, ok, fail); }
+                    };
+                  }
+                  window.google = { script: { run: runner(null, null) } };
+                })();
+              </script>
+            `;
+            html = html
+              .replace(/<link[^>]*rel=["'\'']manifest["'\''][^>]*>/i, "")
+              .replace(/<link[^>]*href=["'\'']\/styles\.css["'\''][^>]*>/i, () => "<style>" + css + "</style>")
+              .replace(/<script[^>]*src=["'\'']\/client\.js["'\''][^>]*>\s*<\/script>/i, () => shim + "<script>" + js + "</script>");
+            fs.writeFileSync("android/app/src/main/assets/orbitdesk.html", html, "utf8");
+            console.log("Wrote orbitdesk.html bytes:", Buffer.byteLength(html));
+          '
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.10
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Debug APK
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Stage APK and checksums
+        run: |
+          mkdir -p release-assets
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-assets/OrbitDesk-android-debug.apk
+          cp dist/apps-script/Code.gs release-assets/Code.gs
+          cp dist/apps-script/Index.html release-assets/Index.html
+          cp dist/apps-script/appsscript.json release-assets/appsscript.json
+          cp dist/edge/worker.mjs release-assets/worker.mjs
+          cd release-assets && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitDesk-android-debug-apk
+          path: |
+            release-assets/OrbitDesk-android-debug.apk
+            release-assets/SHA256SUMS.txt
+
+      - name: Attach APK to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "OrbitDesk $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/OrbitDesk-android-debug.apk release-assets/SHA256SUMS.txt --clobber
