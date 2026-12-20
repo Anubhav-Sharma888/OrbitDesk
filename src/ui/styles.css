@@ -937,6 +937,28 @@ a:hover { text-decoration: underline; }
 .empty h3 { color: var(--text); margin-bottom: 6px; }
 .empty p { font-size: 12.5px; line-height: 1.55; }
 
+/* Unauthenticated Worker Sign-In Screen */
+.auth-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+}
+.auth-card {
+  width: min(440px, 100%);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 32px 26px;
+  border-color: var(--primary-line);
+  background: var(--hero-bg);
+}
+.auth-orb { width: 52px; height: 52px; border-radius: 16px; margin-bottom: 4px; }
+.auth-actions { width: 100%; display: flex; flex-direction: column; gap: 10px; margin: 8px 0 4px; }
+.auth-signin-btn { min-height: 44px; font-size: 14px; }
+
 .alert { font-size: 12.5px; font-weight: 500; border: 1px solid var(--border); padding: 11px 15px; border-radius: var(--r-md); margin-bottom: 14px; overflow-wrap: anywhere; }
 .alert.error { background: var(--error-bg); border-color: var(--error-line); color: var(--error-fg); }
 .alert.success { background: var(--success-bg); border-color: var(--success-line); color: var(--success-fg); }

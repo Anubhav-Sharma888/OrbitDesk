@@ -30,49 +30,7 @@ jobs:
           npm run build:edge
 
       - name: Package self-contained offline mobile HTML asset
-        run: |
-          mkdir -p android/app/src/main/assets
-          npx esbuild --bundle --format=iife --global-name=OrbitDeskDemo --platform=browser --target=es2020 \
-            --alias:node:crypto=./android/demo-crypto-shim.js \
-            --outfile=/tmp/demo-bridge.js \
-            src/app/demo-backend.ts
-          node -e '
-            const fs = require("fs");
-            let html = fs.readFileSync("src/ui/index.html", "utf8");
-            const css = fs.readFileSync("src/ui/styles.css", "utf8");
-            const demo = fs.readFileSync("/tmp/demo-bridge.js", "utf8").replace(/<\/script/gi, "<\\/script");
-            const js = fs.readFileSync("dist/web/client.js", "utf8").replace(/<\/script/gi, "<\\/script");
-            const shim = `
-              <script>${demo}</script>
-              <script>
-                (function () {
-                  var backend = window.OrbitDeskDemo.createDemoBackend();
-                  function invoke(cmd, ok, fail) {
-                    try {
-                      var res = backend.handle(cmd);
-                      setTimeout(function () { if (ok) ok(res); }, 0);
-                    } catch (err) {
-                      setTimeout(function () { if (fail) fail(err); }, 0);
-                    }
-                  }
-                  function runner(ok, fail) {
-                    return {
-                      withSuccessHandler: function (h) { return runner(h, fail); },
-                      withFailureHandler: function (h) { return runner(ok, h); },
-                      rpc: function (cmd) { invoke(cmd, ok, fail); }
-                    };
-                  }
-                  window.google = { script: { run: runner(null, null) } };
-                })();
-              </script>
-            `;
-            html = html
-              .replace(/<link[^>]*rel=["'\'']manifest["'\''][^>]*>/i, "")
-              .replace(/<link[^>]*href=["'\'']\/styles\.css["'\''][^>]*>/i, () => "<style>" + css + "</style>")
-              .replace(/<script[^>]*src=["'\'']\/client\.js["'\''][^>]*>\s*<\/script>/i, () => shim + "<script>" + js + "</script>");
-            fs.writeFileSync("android/app/src/main/assets/orbitdesk.html", html, "utf8");
-            console.log("Wrote orbitdesk.html bytes:", Buffer.byteLength(html));
-          '
+        run: node scripts/build-android-asset.mjs
 
       - name: Setup Java 21
         uses: actions/setup-java@v4

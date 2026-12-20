@@ -137,7 +137,21 @@ const server=createServer(async(req,res)=>{
   }
   if(url.pathname==='/'||url.pathname==='/index.html'){
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});
-   res.end(await readFile(resolve(root,'src/ui/index.html')));return;
+   const rawHtml=await readFile(resolve(root,'src/ui/index.html'),'utf8');
+   const html=rawHtml.replace(/<\/head>/i,'  <link rel="manifest" href="/manifest.webmanifest">\n  <link rel="icon" href="/icon.svg" type="image/svg+xml">\n</head>');
+   res.end(html);return;
+  }
+  if(url.pathname==='/manifest.webmanifest'){
+   res.writeHead(200,{'content-type':'application/manifest+json; charset=utf-8','cache-control':'no-store'});
+   res.end(JSON.stringify({name:'OrbitDesk',short_name:'OrbitDesk',start_url:'/',display:'standalone',background_color:'#F7F9FF',theme_color:'#006194',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any maskable'}]}));return;
+  }
+  if(url.pathname==='/icon.svg'){
+   res.writeHead(200,{'content-type':'image/svg+xml; charset=utf-8','cache-control':'public, max-age=86400'});
+   res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#006194"/><stop offset="100%" stop-color="#006A61"/></linearGradient></defs><rect width="64" height="64" rx="18" fill="url(#g)"/><circle cx="32" cy="32" r="14" fill="none" stroke="#fff" stroke-width="4"/><ellipse cx="32" cy="32" rx="23" ry="9" transform="rotate(-28 32 32)" fill="none" stroke="#fff" stroke-width="3"/><circle cx="47" cy="23" r="4.5" fill="#fff"/></svg>');return;
+  }
+  if(url.pathname==='/sw.js'){
+   res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});
+   res.end('self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));');return;
   }
   res.writeHead(404,{'content-type':'text/html; charset=utf-8'});
   res.end('<!doctype html><title>OrbitDesk demo</title><h1>404</h1><p>OrbitDesk local demo serves the UI at /.</p>');
