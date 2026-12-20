@@ -504,7 +504,7 @@ function runDemoAgent(
  const traces:AgentToolTrace[]=[];
  const pendingActions:AgentPendingAction[]=[];
  const providerLabel=settings.aiProvider??'gemini';
- const modelLabel=settings.aiModel??(providerLabel==='gemini'?DEFAULT_GEMINI_MODEL:'llama-3.3-70b-versatile');
+ const modelLabel=settings.aiModel??(providerLabel==='gemini'?DEFAULT_GEMINI_MODEL:PROVIDER_CATALOG[providerLabel]?.defaultModel??'openai/gpt-oss-120b');
  const meta:AgentMeta={provider:providerLabel,model:modelLabel,mode:'demo'};
  const makeTrace=(tool:string,args:Record<string,unknown>,summary:string,status:AgentToolTrace['status']):AgentToolTrace=>({
   id:'demo-trace-'+ids.next().slice(0,8),tool,args,summary,status

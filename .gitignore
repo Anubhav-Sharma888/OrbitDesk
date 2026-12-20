@@ -10,3 +10,4 @@ test-results/
 .mimosa/*
 !.mimosa/security-policy.json
 *.log
+android/app/src/main/assets/orbitdesk.html
