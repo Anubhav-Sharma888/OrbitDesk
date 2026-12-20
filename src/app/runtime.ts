@@ -31,6 +31,14 @@ const outboundHosts:Record<string,boolean>={
  'openidconnect.googleapis.com':true,
  'api.groq.com':true,
  'generativelanguage.googleapis.com':true,
+ 'api.openai.com':true,
+ 'api.anthropic.com':true,
+ 'openrouter.ai':true,
+ 'api.deepseek.com':true,
+ 'api.mistral.ai':true,
+ 'api.x.ai':true,
+ 'api.together.xyz':true,
+ 'api.fireworks.ai':true,
  'tasks.googleapis.com':true,
  'docs.googleapis.com':true,
  'sheets.googleapis.com':true,
@@ -51,9 +59,23 @@ export function loginHintParam(params:Record<string,string>):string|null {
  return hint&&hint.length<=200&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint)?hint:null;
 }
 export class AppsHttp implements HttpPort {
+ private extraHosts:Set<string>;
+ constructor(extraAllowedHosts:readonly string[]=[]){
+  this.extraHosts=new Set(
+   extraAllowedHosts
+    .map(h=>String(h).trim().toLowerCase().replace(/\.$/,''))
+    .filter(h=>h.length>0&&h.includes('.')&&/^[a-z0-9.-]+$/.test(h))
+  );
+ }
+ private allowed(raw:string):boolean {
+  if(outboundUrlAllowed(raw))return true;
+  if(!this.extraHosts.size||!/^https:\/\//i.test(raw))return false;
+  const host=raw.match(/^https:\/\/([^/:?#]+)(?:[/?#]|$)/i);
+  return host!==null&&this.extraHosts.has(host[1].toLowerCase().replace(/\.$/,''));
+ }
  fetch(outbound:HttpRequest):HttpResponse {
   const target=String(outbound.url);
-  if(!outboundUrlAllowed(target))throw new AppError('BLOCKED_URL','Outbound requests are restricted to the documented provider endpoints');
+  if(!this.allowed(target))throw new AppError('BLOCKED_URL','Outbound requests are restricted to the documented provider endpoints');
   const cleanHeaders:Record<string,string>={'Content-Type':'application/json'};
   for(const [k,v] of Object.entries(outbound.headers)){
    const name=String(k).replace(/[^A-Za-z0-9\-]/g,'');

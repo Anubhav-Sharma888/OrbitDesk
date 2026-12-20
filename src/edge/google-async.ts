@@ -1,10 +1,14 @@
+import { ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_VERSION } from '../ai/anthropic.js';
 import { DEFAULT_GEMINI_MODEL } from '../ai/gemini.js';
 import {
  AI_MODEL_PATTERN,
+ PROVIDER_CATALOG,
  clampMaxOutputTokens,
  parseRetryAfter,
  parseToolArgs,
+ validateCustomBaseUrl,
  type AiMessage,
+ type AiProviderId,
  type AiToolCall,
  type AiToolDefinition,
  type AiTurnResponse
@@ -34,6 +38,14 @@ const EDGE_OUTBOUND_HOSTS = new Set([
  'openidconnect.googleapis.com',
  'generativelanguage.googleapis.com',
  'api.groq.com',
+ 'api.openai.com',
+ 'api.anthropic.com',
+ 'openrouter.ai',
+ 'api.deepseek.com',
+ 'api.mistral.ai',
+ 'api.x.ai',
+ 'api.together.xyz',
+ 'api.fireworks.ai',
  'oauth2.googleapis.com',
  'tasks.googleapis.com',
  'docs.googleapis.com',
@@ -977,6 +989,289 @@ export async function callGeminiAsync(options: {
   ...(finishReason ? { finishReason } : {}),
   model,
   provider: 'gemini'
+ };
+}
+
+export async function callUniversalAiAsync(options: {
+ provider: AiProviderId;
+ apiKey: string;
+ model?: string;
+ baseUrl?: string;
+ messages: AiMessage[];
+ tools?: AiToolDefinition[];
+ maxOutputTokens?: number;
+ temperature?: number;
+ fetchImpl?: typeof fetch;
+}): Promise<AiTurnResponse> {
+ if (!options.apiKey || !options.apiKey.trim() || /[\r\n]/.test(options.apiKey)) {
+  throw new AppError('AI_UNCONFIGURED', 'Supply a private API key and a supported model');
+ }
+ const meta = PROVIDER_CATALOG[options.provider];
+ if (!meta) {
+  throw new AppError('AI_UNCONFIGURED', 'Select a supported AI provider');
+ }
+ if (meta.protocol === 'gemini') {
+  return callGeminiAsync({
+   apiKey: options.apiKey,
+   model: options.model,
+   messages: options.messages,
+   tools: options.tools,
+   maxOutputTokens: options.maxOutputTokens,
+   temperature: options.temperature,
+   fetchImpl: options.fetchImpl
+  });
+ }
+
+ const model = options.model === undefined ? meta.defaultModel : options.model;
+ if (!model || !AI_MODEL_PATTERN.test(model)) {
+  throw new AppError('AI_UNCONFIGURED', 'Supply a private API key and a supported model');
+ }
+
+ const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+
+ if (meta.protocol === 'anthropic') {
+  const systemParts: string[] = [];
+  const apiMessages: Record<string, unknown>[] = [];
+  for (const message of options.messages) {
+   if (message.role === 'system') {
+    if (message.content) systemParts.push(message.content);
+    continue;
+   }
+   if (message.role === 'user') {
+    const prev = apiMessages[apiMessages.length - 1];
+    if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
+     prev.content.push({ type: 'text', text: message.content });
+    } else {
+     apiMessages.push({ role: 'user', content: [{ type: 'text', text: message.content }] });
+    }
+    continue;
+   }
+   if (message.role === 'assistant') {
+    const blocks: Record<string, unknown>[] = [];
+    if (message.content) blocks.push({ type: 'text', text: message.content });
+    for (const call of message.toolCalls ?? []) {
+     blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.args });
+    }
+    if (blocks.length > 0) apiMessages.push({ role: 'assistant', content: blocks });
+    continue;
+   }
+   if (message.role === 'tool') {
+    const block = { type: 'tool_result', tool_use_id: message.toolCallId, content: message.content };
+    const prev = apiMessages[apiMessages.length - 1];
+    if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
+     prev.content.push(block);
+    } else {
+     apiMessages.push({ role: 'user', content: [block] });
+    }
+   }
+  }
+  const payload: Record<string, unknown> = {
+   model: model || ANTHROPIC_DEFAULT_MODEL,
+   max_tokens: clampMaxOutputTokens(options.maxOutputTokens, 2048),
+   messages: apiMessages
+  };
+  if (systemParts.length > 0) payload.system = systemParts.join('\n\n');
+  if (typeof options.temperature === 'number' && Number.isFinite(options.temperature)) {
+   payload.temperature = Math.max(0, Math.min(options.temperature, 1));
+  }
+  if (options.tools && options.tools.length > 0) {
+   payload.tools = options.tools.map(t => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.parameters
+   }));
+  }
+  let response: Response;
+  try {
+   response = await edgeFetch(
+    'https://api.anthropic.com/v1/messages',
+    {
+     method: 'POST',
+     headers: {
+      'x-api-key': options.apiKey,
+      'anthropic-version': ANTHROPIC_VERSION,
+      'Content-Type': 'application/json'
+     },
+     body: JSON.stringify(payload)
+    },
+    fetchImpl,
+    'api.anthropic.com'
+   );
+  } catch {
+   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+  }
+  if (response.status === 429) {
+   throw new AppError(
+    'AI_RATE_LIMITED',
+    'AI usage limit reached; structured sync remains usable',
+    parseRetryAfter(headersToRecord(response.headers))
+   );
+  }
+  if (response.status !== 200) {
+   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+  }
+  const data = (await readJsonSafe(response)) as {
+   content?: { type?: unknown; text?: unknown; id?: unknown; name?: unknown; input?: unknown }[];
+   stop_reason?: unknown;
+  } | null;
+  const blocks = Array.isArray(data?.content) ? data.content : [];
+  const texts: string[] = [];
+  const toolCalls: AiToolCall[] = [];
+  let idx = 0;
+  for (const block of blocks) {
+   if (!block || typeof block !== 'object') continue;
+   if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text);
+   else if (block.type === 'tool_use' && typeof block.name === 'string' && block.name) {
+    const id = typeof block.id === 'string' && block.id ? block.id : `anthropic-call-${idx}`;
+    idx++;
+    toolCalls.push({ id, name: block.name, args: parseToolArgs(block.input) });
+   }
+  }
+  const finishReason: AiTurnResponse['finishReason'] =
+   toolCalls.length > 0 || data?.stop_reason === 'tool_use'
+    ? 'tool_calls'
+    : data?.stop_reason === 'end_turn'
+      ? 'stop'
+      : data?.stop_reason === 'max_tokens'
+        ? 'length'
+        : typeof data?.stop_reason === 'string' && data.stop_reason
+          ? 'other'
+          : undefined;
+  return {
+   text: texts.join(''),
+   toolCalls,
+   ...(finishReason ? { finishReason } : {}),
+   model,
+   provider: 'anthropic'
+  };
+ }
+
+ // OpenAI-compatible protocol (preset providers + SSRF-validated custom baseUrl)
+ const endpointBase =
+  options.provider === 'custom'
+   ? validateCustomBaseUrl(options.baseUrl ?? '')
+   : meta.baseUrl;
+ const endpointUrl = `${endpointBase}/chat/completions`;
+ const payload: Record<string, unknown> = {
+  model,
+  messages: options.messages.map(message => {
+   if (message.role === 'tool') {
+    return {
+     role: 'tool',
+     tool_call_id: message.toolCallId,
+     name: message.name,
+     content: message.content
+    };
+   }
+   if (message.role === 'assistant') {
+    const entry: Record<string, unknown> = {
+     role: 'assistant',
+     content: message.content || (message.toolCalls?.length ? null : '')
+    };
+    if (message.toolCalls && message.toolCalls.length > 0) {
+     entry.tool_calls = message.toolCalls.map(call => ({
+      id: call.id,
+      type: 'function',
+      function: { name: call.name, arguments: JSON.stringify(call.args) }
+     }));
+    }
+    return entry;
+   }
+   return { role: message.role, content: message.content };
+  }),
+  max_tokens: clampMaxOutputTokens(options.maxOutputTokens, 2048),
+  stream: false
+ };
+ if (typeof options.temperature === 'number' && Number.isFinite(options.temperature)) {
+  payload.temperature = Math.max(0, Math.min(options.temperature, 2));
+ }
+ if (options.tools && options.tools.length > 0) {
+  payload.tools = options.tools.map(t => ({
+   type: 'function',
+   function: { name: t.name, description: t.description, parameters: t.parameters }
+  }));
+  payload.tool_choice = 'auto';
+ }
+
+ let response: Response;
+ try {
+  if (options.provider === 'custom') {
+   // Host was already strictly verified by validateCustomBaseUrl above (public HTTPS FQDN, no port/userinfo/query).
+   response = await fetchImpl(endpointUrl, {
+    method: 'POST',
+    headers: {
+     Authorization: `Bearer ${options.apiKey}`,
+     'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(payload),
+    redirect: 'manual'
+   });
+  } else {
+   response = await edgeFetch(
+    endpointUrl,
+    {
+     method: 'POST',
+     headers: {
+      Authorization: `Bearer ${options.apiKey}`,
+      'Content-Type': 'application/json'
+     },
+     body: JSON.stringify(payload)
+    },
+    fetchImpl,
+    meta.host
+   );
+  }
+ } catch {
+  throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+ }
+ if (response.status === 429) {
+  throw new AppError(
+   'AI_RATE_LIMITED',
+   'AI usage limit reached; structured sync remains usable',
+   parseRetryAfter(headersToRecord(response.headers))
+  );
+ }
+ if (response.status !== 200) {
+  throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+ }
+ const data = (await readJsonSafe(response)) as {
+  choices?: {
+   message?: {
+    content?: unknown;
+    tool_calls?: { id?: unknown; function?: { name?: unknown; arguments?: unknown } }[];
+   };
+   finish_reason?: unknown;
+  }[];
+ } | null;
+ const choice = data?.choices?.[0];
+ const msg = choice?.message;
+ const text = typeof msg?.content === 'string' ? msg.content : '';
+ const rawCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+ const toolCalls: AiToolCall[] = [];
+ let idx = 0;
+ for (const tc of rawCalls) {
+  const name = tc?.function?.name;
+  if (typeof name !== 'string' || !name) continue;
+  const id = typeof tc.id === 'string' && tc.id ? tc.id : `oai-call-${idx}`;
+  idx++;
+  toolCalls.push({ id, name, args: parseToolArgs(tc.function?.arguments) });
+ }
+ const finishReason: AiTurnResponse['finishReason'] =
+  toolCalls.length > 0 || choice?.finish_reason === 'tool_calls'
+   ? 'tool_calls'
+   : choice?.finish_reason === 'stop'
+     ? 'stop'
+     : choice?.finish_reason === 'length'
+       ? 'length'
+       : typeof choice?.finish_reason === 'string' && choice.finish_reason
+         ? 'other'
+         : undefined;
+ return {
+  text,
+  toolCalls,
+  ...(finishReason ? { finishReason } : {}),
+  model,
+  provider: options.provider
  };
 }
 
