@@ -190,9 +190,14 @@ test('selectiveAppPermissionPickerPresetsEduAccount',async({page,context})=>{
  await dialog.getByLabel('Google account email').fill('anubhav.26ece@bmu.edu.in');
  await dialog.getByRole('button',{name:'Student / Edu',exact:true}).click();
  await expect(dialog.getByLabel('Gmail access')).toHaveValue('read');
- await expect(dialog.getByLabel('Google Calendar access')).toHaveValue('off');
+ await expect(dialog.getByLabel('Google Calendar access')).toHaveValue('read');
  await expect(dialog.getByLabel('Google Classroom access')).toHaveValue('read');
- await dialog.getByLabel('Google Calendar access').selectOption('read');
+ await expect(dialog.getByLabel('Google Drive access')).toHaveValue('read');
+ await expect(dialog.getByLabel('Google Docs access')).toHaveValue('read');
+ await expect(dialog.getByLabel('Google Slides access')).toHaveValue('read');
+ await expect(dialog.getByLabel('Google Tasks access')).toHaveValue('off');
+ await expect(dialog.getByLabel('Google Sheets access')).toHaveValue('off');
+ await expect(dialog.getByLabel('Google Contacts access')).toHaveValue('off');
  await dialog.getByRole('button',{name:'Begin Google authorization',exact:true}).click();
- await expect.poll(()=>rpc.commands.find(c=>c.type==='account.connect')?.payload).toMatchObject({email:'anubhav.26ece@bmu.edu.in',workflow:'manual',capabilities:['mail.read','calendar.list','calendar.read','classroom.read']});
+ await expect.poll(()=>rpc.commands.find(c=>c.type==='account.connect')?.payload).toMatchObject({email:'anubhav.26ece@bmu.edu.in',workflow:'manual',capabilities:['mail.read','calendar.list','calendar.read','classroom.read','drive.read','docs.read','slides.read']});
 });

@@ -1942,12 +1942,22 @@ function accounts(host: HTMLElement) {
     if (a.freshnessWarning && a.freshnessWarning !== a.error) p.append(el('p', 'connection-error', a.freshnessWarning));
 
     const capabilities = el('div', 'row-tags');
-    const hasMailRead = a.capabilities.includes('mail.read');
-    const hasMailSend = a.capabilities.includes('mail.send');
-    const hasCalList = a.capabilities.includes('calendar.list');
-    const hasCalRead = a.capabilities.includes('calendar.read');
-    const hasCalWrite = a.capabilities.includes('calendar.write');
-    const hasClassRead = a.capabilities.includes('classroom.read');
+    const capSet = new Set<string>(a.capabilities);
+    const hasMailRead = capSet.has('mail.read');
+    const hasMailSend = capSet.has('mail.send');
+    const hasCalList = capSet.has('calendar.list');
+    const hasCalRead = capSet.has('calendar.read');
+    const hasCalWrite = capSet.has('calendar.write');
+    const hasClassRead = capSet.has('classroom.read');
+    const hasTasksRead = capSet.has('tasks.read');
+    const hasTasksWrite = capSet.has('tasks.write');
+    const hasDriveRead = capSet.has('drive.read');
+    const hasDocsRead = capSet.has('docs.read');
+    const hasDocsWrite = capSet.has('docs.write');
+    const hasSheetsRead = capSet.has('sheets.read');
+    const hasSheetsWrite = capSet.has('sheets.write');
+    const hasContactsRead = capSet.has('contacts.read');
+    const hasSlidesRead = capSet.has('slides.read');
     if (hasMailRead || hasMailSend) {
       capabilities.append(badge(`Gmail: ${hasMailRead && hasMailSend ? 'Read & Reply' : hasMailSend ? 'Send only' : 'Read-only'}`, 'blue'));
     }
@@ -1955,6 +1965,18 @@ function accounts(host: HTMLElement) {
       capabilities.append(badge(`Calendar: ${hasCalWrite ? 'Read & Write' : hasCalRead ? 'Read-only' : 'List only'}`, 'teal'));
     }
     if (hasClassRead) capabilities.append(badge('Classroom: Read-only', 'purple'));
+    if (hasTasksRead || hasTasksWrite) {
+      capabilities.append(badge(`Tasks: ${hasTasksWrite ? 'Read & Write' : 'Read-only'}`, 'teal'));
+    }
+    if (hasDriveRead) capabilities.append(badge('Drive: Read-only', 'blue'));
+    if (hasDocsRead || hasDocsWrite) {
+      capabilities.append(badge(`Docs: ${hasDocsWrite ? 'Read & Write' : 'Read-only'}`, 'blue'));
+    }
+    if (hasSheetsRead || hasSheetsWrite) {
+      capabilities.append(badge(`Sheets: ${hasSheetsWrite ? 'Read & Write' : 'Read-only'}`, 'teal'));
+    }
+    if (hasContactsRead) capabilities.append(badge('Contacts: Read-only', 'purple'));
+    if (hasSlidesRead) capabilities.append(badge('Slides: Read-only', 'amber'));
     if (!a.capabilities.length) capabilities.append(badge('No app access', 'amber'));
     p.append(capabilities);
 
@@ -2084,29 +2106,113 @@ function authorizationResult(value: unknown, hintedEmail?: string) {
   }
 }
 
-type AppSelection = { gmail: 'off' | 'read' | 'read_send'; calendar: 'off' | 'list' | 'read' | 'read_write'; classroom: 'off' | 'read' };
+type WorkspaceCapability =
+  | Capability
+  | 'tasks.read'
+  | 'tasks.write'
+  | 'drive.read'
+  | 'docs.read'
+  | 'docs.write'
+  | 'sheets.read'
+  | 'sheets.write'
+  | 'contacts.read'
+  | 'slides.read';
 
-function capsToApps(caps: Capability[]): AppSelection {
+type AppSelection = {
+  gmail: 'off' | 'read' | 'read_send';
+  calendar: 'off' | 'list' | 'read' | 'read_write';
+  classroom: 'off' | 'read';
+  tasks: 'off' | 'read' | 'read_write';
+  drive: 'off' | 'read';
+  docs: 'off' | 'read' | 'read_write';
+  sheets: 'off' | 'read' | 'read_write';
+  contacts: 'off' | 'read';
+  slides: 'off' | 'read';
+};
+
+function capsToApps(caps: readonly string[]): AppSelection {
   const set = new Set(caps);
   return {
     gmail: set.has('mail.read') && set.has('mail.send') ? 'read_send' : set.has('mail.read') ? 'read' : 'off',
     calendar: set.has('calendar.write') ? 'read_write' : set.has('calendar.read') ? 'read' : set.has('calendar.list') ? 'list' : 'off',
     classroom: set.has('classroom.read') ? 'read' : 'off',
+    tasks: set.has('tasks.write') ? 'read_write' : set.has('tasks.read') ? 'read' : 'off',
+    drive: set.has('drive.read') ? 'read' : 'off',
+    docs: set.has('docs.write') ? 'read_write' : set.has('docs.read') ? 'read' : 'off',
+    sheets: set.has('sheets.write') ? 'read_write' : set.has('sheets.read') ? 'read' : 'off',
+    contacts: set.has('contacts.read') ? 'read' : 'off',
+    slides: set.has('slides.read') ? 'read' : 'off',
   };
 }
 
-function appsToCaps(sel: AppSelection): Capability[] {
-  const out: Capability[] = [];
+function appsToCaps(sel: AppSelection): WorkspaceCapability[] {
+  const out: WorkspaceCapability[] = [];
   if (sel.gmail === 'read') out.push('mail.read');
   if (sel.gmail === 'read_send') out.push('mail.read', 'mail.send');
   if (sel.calendar === 'list') out.push('calendar.list');
   if (sel.calendar === 'read') out.push('calendar.list', 'calendar.read');
   if (sel.calendar === 'read_write') out.push('calendar.list', 'calendar.read', 'calendar.write');
   if (sel.classroom === 'read') out.push('classroom.read');
+  if (sel.tasks === 'read') out.push('tasks.read');
+  if (sel.tasks === 'read_write') out.push('tasks.read', 'tasks.write');
+  if (sel.drive === 'read') out.push('drive.read');
+  if (sel.docs === 'read') out.push('docs.read');
+  if (sel.docs === 'read_write') out.push('docs.read', 'docs.write');
+  if (sel.sheets === 'read') out.push('sheets.read');
+  if (sel.sheets === 'read_write') out.push('sheets.read', 'sheets.write');
+  if (sel.contacts === 'read') out.push('contacts.read');
+  if (sel.slides === 'read') out.push('slides.read');
   return out;
 }
 
-function buildAppPermissionPicker(initialCaps: Capability[]) {
+const APP_PRESETS: Record<'personal' | 'work' | 'edu' | 'full', AppSelection> = {
+  personal: {
+    gmail: 'read_send',
+    calendar: 'read_write',
+    classroom: 'off',
+    tasks: 'read_write',
+    drive: 'off',
+    docs: 'off',
+    sheets: 'off',
+    contacts: 'read',
+    slides: 'off',
+  },
+  work: {
+    gmail: 'read',
+    calendar: 'read',
+    classroom: 'off',
+    tasks: 'off',
+    drive: 'read',
+    docs: 'read',
+    sheets: 'read',
+    contacts: 'read',
+    slides: 'read',
+  },
+  edu: {
+    gmail: 'read',
+    calendar: 'read',
+    classroom: 'read',
+    tasks: 'off',
+    drive: 'read',
+    docs: 'read',
+    sheets: 'off',
+    contacts: 'off',
+    slides: 'read',
+  },
+  full: {
+    gmail: 'read_send',
+    calendar: 'read_write',
+    classroom: 'read',
+    tasks: 'read_write',
+    drive: 'read',
+    docs: 'read_write',
+    sheets: 'read_write',
+    contacts: 'read',
+    slides: 'read',
+  },
+};
+
+function buildAppPermissionPicker(initialCaps: readonly string[]) {
   const current = capsToApps(initialCaps);
   const wrap = el('div', 'perm-picker');
 
@@ -2115,23 +2221,32 @@ function buildAppPermissionPicker(initialCaps: Capability[]) {
     gmailSel.input.value = sel.gmail;
     calSel.input.value = sel.calendar;
     classSel.input.value = sel.classroom;
+    tasksSel.input.value = sel.tasks;
+    driveSel.input.value = sel.drive;
+    docsSel.input.value = sel.docs;
+    sheetsSel.input.value = sel.sheets;
+    contactsSel.input.value = sel.contacts;
+    slidesSel.input.value = sel.slides;
     updateSummary();
   };
   add(
     presets,
     el('span', 'xs subtle', 'Quick preset:'),
-    button('Personal', () => applyPreset({ gmail: 'read_send', calendar: 'read_write', classroom: 'off' }), 'tab'),
-    button('Work (read-only)', () => applyPreset({ gmail: 'read', calendar: 'read', classroom: 'off' }), 'tab'),
-    button('Student / Edu', () => applyPreset({ gmail: 'read', calendar: 'off', classroom: 'read' }), 'tab')
+    button('Personal', () => applyPreset(APP_PRESETS.personal), 'tab'),
+    button('Work (read-only)', () => applyPreset(APP_PRESETS.work), 'tab'),
+    button('Student / Edu', () => applyPreset(APP_PRESETS.edu), 'tab'),
+    button('Full Workspace', () => applyPreset(APP_PRESETS.full), 'tab')
   );
 
-  const makeRow = (glyph: IconName, tone: string, title: string, desc: string, ctrl: HTMLElement) => {
+  const makeCard = (glyph: IconName, tone: string, title: string, desc: string, ctrl: HTMLElement) => {
     const row = el('div', 'perm-row');
+    const head = el('div', 'perm-row-head');
     const tile = el('div', `cat-tile sm ${tone}`);
     tile.append(icon(glyph, 15));
     const meta = el('div', 'perm-row-meta');
     add(meta, el('strong', 'perm-row-title', title), el('span', 'xs subtle', desc));
-    add(row, tile, meta, ctrl);
+    add(head, tile, meta);
+    add(row, head, ctrl);
     return row;
   };
 
@@ -2139,66 +2254,170 @@ function buildAppPermissionPicker(initialCaps: Capability[]) {
     'Gmail access',
     [
       { value: 'off', text: 'Off' },
-      { value: 'read', text: 'Read-only' },
-      { value: 'read_send', text: 'Read & Reply (safe send)' },
+      { value: 'read', text: 'Read' },
+      { value: 'read_send', text: 'Read & Send*' },
     ],
     current.gmail
   );
+  gmailSel.input.setAttribute('aria-label', 'Gmail access');
+
   const calSel = select(
     'Google Calendar access',
     [
       { value: 'off', text: 'Off' },
-      { value: 'list', text: 'List calendars only' },
-      { value: 'read', text: 'Read-only events' },
-      { value: 'read_write', text: 'Read & Manage events' },
+      { value: 'list', text: 'List' },
+      { value: 'read', text: 'Read' },
+      { value: 'read_write', text: 'Read & Write' },
     ],
     current.calendar
   );
+  calSel.input.setAttribute('aria-label', 'Google Calendar access');
+
   const classSel = select(
     'Google Classroom access',
     [
       { value: 'off', text: 'Off' },
-      { value: 'read', text: 'Read-only coursework' },
+      { value: 'read', text: 'Read only' },
     ],
     current.classroom
   );
+  classSel.input.setAttribute('aria-label', 'Google Classroom access');
+
+  const tasksSel = select(
+    'Google Tasks access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read' },
+      { value: 'read_write', text: 'Read & Write' },
+    ],
+    current.tasks
+  );
+  tasksSel.input.setAttribute('aria-label', 'Google Tasks access');
+
+  const driveSel = select(
+    'Google Drive access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read only' },
+    ],
+    current.drive
+  );
+  driveSel.input.setAttribute('aria-label', 'Google Drive access');
+
+  const docsSel = select(
+    'Google Docs access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read' },
+      { value: 'read_write', text: 'Read & Write' },
+    ],
+    current.docs
+  );
+  docsSel.input.setAttribute('aria-label', 'Google Docs access');
+
+  const sheetsSel = select(
+    'Google Sheets access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read' },
+      { value: 'read_write', text: 'Read & Write' },
+    ],
+    current.sheets
+  );
+  sheetsSel.input.setAttribute('aria-label', 'Google Sheets access');
+
+  const contactsSel = select(
+    'Google Contacts access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read only' },
+    ],
+    current.contacts
+  );
+  contactsSel.input.setAttribute('aria-label', 'Google Contacts access');
+
+  const slidesSel = select(
+    'Google Slides access',
+    [
+      { value: 'off', text: 'Off' },
+      { value: 'read', text: 'Read only' },
+    ],
+    current.slides
+  );
+  slidesSel.input.setAttribute('aria-label', 'Google Slides access');
 
   const rows = el('div', 'perm-rows');
   add(
     rows,
-    makeRow('replies', 'book_return', 'Gmail', 'Import deadlines & optional explicit replies', gmailSel.wrap),
-    makeRow('calendar', 'interview', 'Google Calendar', 'Check writability & route managed events', calSel.wrap),
-    makeRow('cap', 'assignment', 'Google Classroom', 'Personal tracking only; never submits work', classSel.wrap)
+    makeCard('replies', 'book_return', 'Gmail', 'Import emails · *send requires approval', gmailSel.wrap),
+    makeCard('calendar', 'interview', 'Google Calendar', 'Writable destinations only for writes', calSel.wrap),
+    makeCard('cap', 'assignment', 'Google Classroom', 'Strictly read-only coursework', classSel.wrap),
+    makeCard('tasks', 'interview', 'Google Tasks', 'List, create & complete tasks', tasksSel.wrap),
+    makeCard('folder', 'book_return', 'Google Drive', 'Search & read file metadata', driveSel.wrap),
+    makeCard('doc', 'book_return', 'Google Docs', 'Read text or create new docs', docsSel.wrap),
+    makeCard('table', 'interview', 'Google Sheets', 'Read ranges or append rows safely', sheetsSel.wrap),
+    makeCard('contacts', 'assignment', 'Google Contacts', 'Read-only People lookup', contactsSel.wrap),
+    makeCard('slides', 'exam', 'Google Slides', 'Read-only slide & speaker notes', slidesSel.wrap)
   );
 
+  const writeWarn = el('div', 'alert warn perm-write-warn');
   const scopeLine = el('p', 'xs subtle perm-scope-line');
-  const read = (): Capability[] =>
+  const read = (): WorkspaceCapability[] =>
     appsToCaps({
       gmail: gmailSel.input.value as AppSelection['gmail'],
       calendar: calSel.input.value as AppSelection['calendar'],
       classroom: classSel.input.value as AppSelection['classroom'],
+      tasks: tasksSel.input.value as AppSelection['tasks'],
+      drive: driveSel.input.value as AppSelection['drive'],
+      docs: docsSel.input.value as AppSelection['docs'],
+      sheets: sheetsSel.input.value as AppSelection['sheets'],
+      contacts: contactsSel.input.value as AppSelection['contacts'],
+      slides: slidesSel.input.value as AppSelection['slides'],
     });
   const updateSummary = () => {
     const caps = read();
     scopeLine.textContent = caps.length
-      ? `Google permissions requested: ${caps.join(', ')}`
+      ? `Google permissions requested (${caps.length}): ${caps.join(', ')}`
       : 'Select at least one app access level above.';
+    const writableApps: string[] = [];
+    if (caps.includes('calendar.write')) writableApps.push('Calendar');
+    if (caps.includes('tasks.write')) writableApps.push('Tasks');
+    if (caps.includes('docs.write')) writableApps.push('Docs');
+    if (caps.includes('sheets.write')) writableApps.push('Sheets');
+    if (writableApps.length) {
+      writeWarn.hidden = false;
+      writeWarn.textContent = `Write access enabled for ${writableApps.join(', ')}. Internal OrbitDesk storage Sheets remain protected. *Gmail sending always requires explicit human approval in Replies.`;
+    } else {
+      writeWarn.hidden = true;
+      writeWarn.textContent = '';
+    }
   };
-  [gmailSel.input, calSel.input, classSel.input].forEach(sel => sel.addEventListener('change', updateSummary));
+  [
+    gmailSel.input,
+    calSel.input,
+    classSel.input,
+    tasksSel.input,
+    driveSel.input,
+    docsSel.input,
+    sheetsSel.input,
+    contactsSel.input,
+    slidesSel.input,
+  ].forEach(sel => sel.addEventListener('change', updateSummary));
   updateSummary();
 
   const note = el(
     'p',
     'xs subtle',
-    'Note: While the OAuth app is in Testing mode, add every Google/work/edu email under GCP Test users first. Drive, Docs, and Meet are not wired yet; Microsoft/Outlook and WhatsApp are excluded.'
+    'Note: While the OAuth app is in Testing mode, add every Google/work/edu email under GCP Test users first. Drive, Contacts, Slides, and Classroom are strictly read-only here; Microsoft/Outlook and WhatsApp are excluded.'
   );
-  add(wrap, presets, rows, scopeLine, note);
+  add(wrap, presets, rows, writeWarn, scopeLine, note);
   return { wrap, read };
 }
 
-function connectDialog(preset?: { email?: string; capabilities?: Capability[]; workflow?: 'manual' | 'agent' }) {
+function connectDialog(preset?: { email?: string; capabilities?: readonly string[]; workflow?: 'manual' | 'agent' }) {
   const isEdit = Boolean(preset?.email);
   const d = modal(isEdit ? 'Manage apps & permissions' : 'Connect a Google account');
+  d.classList.add('modal-wide');
   const f = el('form', 'form-stack');
   const email = field('Google account email', 'email', preset?.email ?? '', false, 'you@gmail.com, work, or student@bmu.edu.in');
   if (isEdit) email.input.readOnly = true;
@@ -2236,8 +2455,9 @@ function connectDialog(preset?: { email?: string; capabilities?: Capability[]; w
   d.append(f);
 }
 
-function backgroundDialog(email: string, existingCapabilities?: Capability[]) {
+function backgroundDialog(email: string, existingCapabilities?: readonly string[]) {
   const d = modal('Authorize background access');
+  d.classList.add('modal-wide');
   const f = el('form', 'form-stack');
   f.append(
     el(
