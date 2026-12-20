@@ -1,0 +1,484 @@
+import { AppError, type Clock, type RecordRow, type RecordStore } from '../shared/contracts.js';
+import type { D1Database, D1PreparedStatement, EdgeStoreMetrics } from './types.js';
+
+const TENANT_ID_RE = /^[-A-Za-z0-9_:.]{1,128}$/;
+const KIND_RE = /^[a-z][a-z0-9_-]{0,39}$/;
+const RECORD_ID_RE = /^[-A-Za-z0-9_:.]{1,300}$/;
+const SECRET_KEY_RE = /^[-A-Za-z0-9_:.]{1,200}$/;
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('utf-8');
+
+const defaultClock: Clock = {
+ now: () => Date.now(),
+ iso: () => new Date().toISOString()
+};
+
+function nowMs(): number {
+ return typeof performance !== 'undefined' && typeof performance.now === 'function'
+  ? performance.now()
+  : Date.now();
+}
+
+function deepCopy<T>(value: T): T {
+ return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function assertTenantId(tenantId: string): void {
+ if (!TENANT_ID_RE.test(tenantId)) {
+  throw new AppError('INVALID_TENANT', 'Invalid tenant identifier');
+ }
+}
+
+function assertRecordIds(kind: string, id: string): void {
+ if (!KIND_RE.test(kind) || !RECORD_ID_RE.test(id)) {
+  throw new AppError('INVALID_RECORD', 'Invalid record identifier');
+ }
+}
+
+function assertSecretKey(key: string): void {
+ if (!SECRET_KEY_RE.test(key)) {
+  throw new AppError('INVALID_INPUT', 'Invalid secret key identifier');
+ }
+}
+
+function recordKey(kind: string, id: string): string {
+ return `${kind}\0${id}`;
+}
+
+export function base64UrlEncode(bytes: Uint8Array): string {
+ let binary = '';
+ for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+ return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function base64UrlDecode(input: string): Uint8Array {
+ const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+ const padLen = (4 - (normalized.length % 4)) % 4;
+ const binary = atob(normalized + '='.repeat(padLen));
+ const bytes = new Uint8Array(binary.length);
+ for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+ return bytes;
+}
+
+function hexEncode(bytes: Uint8Array): string {
+ let out = '';
+ for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+ return out;
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+ const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(input));
+ return hexEncode(new Uint8Array(digest));
+}
+
+export function randomToken(bytes = 32): string {
+ const length = Number.isInteger(bytes) && bytes >= 16 && bytes <= 128 ? bytes : 32;
+ const buf = new Uint8Array(length);
+ crypto.getRandomValues(buf);
+ return base64UrlEncode(buf);
+}
+
+interface D1RecordRow {
+ kind: string;
+ id: string;
+ version: number;
+ updated_at: string;
+ data_json: string;
+}
+
+interface PendingOp {
+ kind: string;
+ id: string;
+ type: 'insert' | 'update' | 'delete';
+ nextVersion: number | null;
+}
+
+export class EdgeD1Store implements RecordStore {
+ private rows = new Map<string, RecordRow>();
+ private baselineVersions = new Map<string, number>();
+ private dirtyKeys = new Set<string>();
+ private _metrics: EdgeStoreMetrics = {
+  loadedRows: 0,
+  writtenRows: 0,
+  deletedRows: 0,
+  loadMs: 0,
+  flushMs: 0
+ };
+
+ constructor(
+  private db: D1Database,
+  public readonly tenantId: string,
+  private clock: Clock = defaultClock
+ ) {
+  assertTenantId(tenantId);
+ }
+
+ static async load(db: D1Database, tenantId: string, clock: Clock = defaultClock): Promise<EdgeD1Store> {
+  const store = new EdgeD1Store(db, tenantId, clock);
+  await store.reload();
+  return store;
+ }
+
+ async reload(): Promise<void> {
+  const start = nowMs();
+  const res = await this.db
+   .prepare('SELECT kind, id, version, updated_at, data_json FROM records WHERE tenant_id = ?')
+   .bind(this.tenantId)
+   .all<D1RecordRow>();
+  const nextRows = new Map<string, RecordRow>();
+  const nextBaselines = new Map<string, number>();
+  for (const r of res.results ?? []) {
+   assertRecordIds(r.kind, r.id);
+   if (!Number.isSafeInteger(r.version) || r.version < 1) {
+    throw new AppError('STORAGE_CORRUPT', 'Stored record version needs repair');
+   }
+   let data: unknown;
+   try {
+    data = JSON.parse(r.data_json);
+   } catch {
+    throw new AppError('STORAGE_CORRUPT', 'Stored record data needs repair');
+   }
+   const key = recordKey(r.kind, r.id);
+   nextRows.set(key, {
+    kind: r.kind,
+    id: r.id,
+    version: r.version,
+    updatedAt: r.updated_at,
+    data
+   });
+   nextBaselines.set(key, r.version);
+  }
+  this.rows = nextRows;
+  this.baselineVersions = nextBaselines;
+  this.dirtyKeys.clear();
+  this._metrics.loadedRows = nextRows.size;
+  this._metrics.loadMs = Math.round((nowMs() - start) * 100) / 100;
+ }
+
+ get<T = unknown>(kind: string, id: string): RecordRow<T> | null {
+  assertRecordIds(kind, id);
+  const row = this.rows.get(recordKey(kind, id));
+  return row ? (deepCopy(row) as RecordRow<T>) : null;
+ }
+
+ list<T = unknown>(kind: string): RecordRow<T>[] {
+  if (!KIND_RE.test(kind)) {
+   throw new AppError('INVALID_RECORD', 'Invalid record identifier');
+  }
+  const out: RecordRow<T>[] = [];
+  for (const row of this.rows.values()) {
+   if (row.kind === kind) out.push(deepCopy(row) as RecordRow<T>);
+  }
+  return out;
+ }
+
+ put<T>(kind: string, id: string, data: T, expectedVersion: number | null): RecordRow<T> {
+  assertRecordIds(kind, id);
+  const key = recordKey(kind, id);
+  const current = this.rows.get(key);
+  if ((current?.version ?? null) !== expectedVersion) {
+   throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
+  }
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+   throw new AppError('INVALID_RECORD', 'Record data must be an object');
+  }
+  let payload: string;
+  try {
+   payload = JSON.stringify(data, (_k, v) => {
+    if (typeof v === 'number' && !Number.isFinite(v)) throw new Error('nonfinite');
+    return v;
+   });
+  } catch {
+   throw new AppError('INVALID_RECORD', 'Record data must be JSON-compatible');
+  }
+  if (payload.length > 45000) {
+   throw new AppError('RECORD_LIMIT', 'This item is too large to save');
+  }
+  if (!current && this.rows.size >= 20000) {
+   throw new AppError('STORAGE_LIMIT', 'Archive or remove older app data before adding more');
+  }
+  const row: RecordRow<T> = {
+   kind,
+   id,
+   version: (current?.version ?? 0) + 1,
+   updatedAt: this.clock.iso(),
+   data: JSON.parse(payload) as T
+  };
+  this.rows.set(key, row);
+  this.dirtyKeys.add(key);
+  return deepCopy(row);
+ }
+
+ remove(kind: string, id: string, expectedVersion: number): void {
+  assertRecordIds(kind, id);
+  const key = recordKey(kind, id);
+  const row = this.rows.get(key);
+  if (!row || row.version !== expectedVersion) {
+   throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
+  }
+  this.rows.delete(key);
+  this.dirtyKeys.add(key);
+ }
+
+ atomic<T>(work: () => T): T {
+  const backupRows = new Map<string, RecordRow>();
+  for (const [k, v] of this.rows.entries()) backupRows.set(k, deepCopy(v));
+  const backupDirty = new Set(this.dirtyKeys);
+  try {
+   return work();
+  } catch (error) {
+   this.rows = backupRows;
+   this.dirtyKeys = backupDirty;
+   throw error;
+  }
+ }
+
+ isDirty(): boolean {
+  return this.dirtyKeys.size > 0;
+ }
+
+ metrics(): EdgeStoreMetrics {
+  return { ...this._metrics };
+ }
+
+ async flush(): Promise<EdgeStoreMetrics> {
+  const start = nowMs();
+  const statements: D1PreparedStatement[] = [];
+  const ops: PendingOp[] = [];
+  let written = 0;
+  let deleted = 0;
+
+  for (const key of this.dirtyKeys) {
+   const current = this.rows.get(key);
+   const baseline = this.baselineVersions.get(key);
+
+   if (!current) {
+    if (baseline === undefined) continue; // inserted and removed before flush -> no-op
+    const sep = key.indexOf('\0');
+    const kind = key.slice(0, sep);
+    const id = key.slice(sep + 1);
+    statements.push(
+     this.db
+      .prepare('DELETE FROM records WHERE tenant_id = ? AND kind = ? AND id = ? AND version = ?')
+      .bind(this.tenantId, kind, id, baseline)
+    );
+    ops.push({ kind, id, type: 'delete', nextVersion: null });
+    deleted++;
+    continue;
+   }
+
+   const dataJson = JSON.stringify(current.data);
+   if (baseline === undefined) {
+    statements.push(
+     this.db
+      .prepare(
+       'INSERT INTO records (tenant_id, kind, id, version, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .bind(this.tenantId, current.kind, current.id, current.version, current.updatedAt, dataJson)
+    );
+    ops.push({ kind: current.kind, id: current.id, type: 'insert', nextVersion: current.version });
+    written++;
+   } else {
+    statements.push(
+     this.db
+      .prepare(
+       'UPDATE records SET version = ?, updated_at = ?, data_json = ? WHERE tenant_id = ? AND kind = ? AND id = ? AND version = ?'
+      )
+      .bind(
+       current.version,
+       current.updatedAt,
+       dataJson,
+       this.tenantId,
+       current.kind,
+       current.id,
+       baseline
+      )
+    );
+    ops.push({ kind: current.kind, id: current.id, type: 'update', nextVersion: current.version });
+    written++;
+   }
+  }
+
+  if (statements.length === 0) {
+   this.dirtyKeys.clear();
+   this._metrics.flushMs = Math.round((nowMs() - start) * 100) / 100;
+   return this.metrics();
+  }
+
+  let results;
+  try {
+   results = await this.db.batch(statements);
+  } catch (error) {
+   const message = error instanceof Error ? error.message : '';
+   if (/UNIQUE constraint/i.test(message)) {
+    throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
+   }
+   throw error;
+  }
+
+  for (let i = 0; i < ops.length; i++) {
+   const changes = results[i]?.meta?.changes;
+   if (typeof changes === 'number' && changes === 0) {
+    throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
+   }
+  }
+
+  for (const op of ops) {
+   const key = recordKey(op.kind, op.id);
+   if (op.nextVersion === null) {
+    this.baselineVersions.delete(key);
+   } else {
+    this.baselineVersions.set(key, op.nextVersion);
+   }
+  }
+  this.dirtyKeys.clear();
+  this._metrics.writtenRows += written;
+  this._metrics.deletedRows += deleted;
+  this._metrics.flushMs = Math.round((nowMs() - start) * 100) / 100;
+  return this.metrics();
+ }
+}
+
+interface D1SecretRow {
+ ciphertext: string;
+ iv: string;
+ alg: string;
+ updated_at: string;
+}
+
+function tryDecodeRawKey32(masterKey: string): Uint8Array | null {
+ if (!/^[A-Za-z0-9+/=_-]{43,44}$/.test(masterKey)) return null;
+ try {
+  const bytes = base64UrlDecode(masterKey);
+  return bytes.length === 32 ? bytes : null;
+ } catch {
+  return null;
+ }
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+ const copy = new Uint8Array(bytes.byteLength);
+ copy.set(bytes);
+ return copy.buffer;
+}
+
+export class EdgeSecretVault {
+ private cryptoKeyPromise: Promise<CryptoKey> | null = null;
+
+ constructor(
+  private db: D1Database,
+  public readonly tenantId: string,
+  private masterKey: string,
+  private clock: Clock = defaultClock
+ ) {
+  assertTenantId(tenantId);
+  if (!masterKey || !masterKey.trim()) {
+   throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is required');
+  }
+ }
+
+ private keyMaterial(): Promise<CryptoKey> {
+  if (!this.cryptoKeyPromise) {
+   this.cryptoKeyPromise = (async () => {
+    const raw32 = tryDecodeRawKey32(this.masterKey);
+    const keyBytes =
+     raw32 ?? new Uint8Array(await crypto.subtle.digest('SHA-256', textEncoder.encode(this.masterKey)));
+    return crypto.subtle.importKey('raw', toArrayBuffer(keyBytes), { name: 'AES-GCM' }, false, [
+     'encrypt',
+     'decrypt'
+    ]);
+   })();
+  }
+  return this.cryptoKeyPromise;
+ }
+
+ private aad(key: string): ArrayBuffer {
+  return toArrayBuffer(textEncoder.encode(`${this.tenantId}\0${key}`));
+ }
+
+ async set(key: string, value: string): Promise<void> {
+  assertSecretKey(key);
+  const cryptoKey = await this.keyMaterial();
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const encrypted = await crypto.subtle.encrypt(
+   { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: this.aad(key) },
+   cryptoKey,
+   toArrayBuffer(textEncoder.encode(value))
+  );
+  const ciphertext = base64UrlEncode(new Uint8Array(encrypted));
+  const ivB64 = base64UrlEncode(iv);
+  const updatedAt = this.clock.iso();
+  await this.db
+   .prepare(
+    'INSERT INTO tenant_secrets (tenant_id, key, ciphertext, iv, alg, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, key) DO UPDATE SET ciphertext = excluded.ciphertext, iv = excluded.iv, alg = excluded.alg, updated_at = excluded.updated_at'
+   )
+   .bind(this.tenantId, key, ciphertext, ivB64, 'AES-256-GCM', updatedAt)
+   .run();
+ }
+
+ async get(key: string): Promise<string | null> {
+  assertSecretKey(key);
+  const row = await this.db
+   .prepare('SELECT ciphertext, iv, alg, updated_at FROM tenant_secrets WHERE tenant_id = ? AND key = ?')
+   .bind(this.tenantId, key)
+   .first<D1SecretRow>();
+  if (!row) return null;
+  if (row.alg !== 'AES-256-GCM') {
+   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret could not be decrypted');
+  }
+  const cryptoKey = await this.keyMaterial();
+  try {
+   const decrypted = await crypto.subtle.decrypt(
+    {
+     name: 'AES-GCM',
+     iv: toArrayBuffer(base64UrlDecode(row.iv)),
+     additionalData: this.aad(key)
+    },
+    cryptoKey,
+    toArrayBuffer(base64UrlDecode(row.ciphertext))
+   );
+   return textDecoder.decode(new Uint8Array(decrypted));
+  } catch {
+   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret could not be decrypted');
+  }
+ }
+
+ async remove(key: string): Promise<void> {
+  assertSecretKey(key);
+  await this.db
+   .prepare('DELETE FROM tenant_secrets WHERE tenant_id = ? AND key = ?')
+   .bind(this.tenantId, key)
+   .run();
+ }
+
+ async listKeys(prefix = ''): Promise<string[]> {
+  if (prefix) {
+   const res = await this.db
+    .prepare('SELECT key FROM tenant_secrets WHERE tenant_id = ? AND key LIKE ? ORDER BY key ASC')
+    .bind(this.tenantId, `${prefix.replace(/[%_]/g, '')}%`)
+    .all<{ key: string }>();
+   return (res.results ?? []).map(r => r.key).filter(k => k.startsWith(prefix));
+  }
+  const res = await this.db
+   .prepare('SELECT key FROM tenant_secrets WHERE tenant_id = ? ORDER BY key ASC')
+   .bind(this.tenantId)
+   .all<{ key: string }>();
+  return (res.results ?? []).map(r => r.key);
+ }
+
+ async setJson(key: string, value: unknown): Promise<void> {
+  await this.set(key, JSON.stringify(value));
+ }
+
+ async getJson<T = unknown>(key: string): Promise<T | null> {
+  const raw = await this.get(key);
+  if (raw === null) return null;
+  try {
+   return JSON.parse(raw) as T;
+  } catch {
+   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret could not be decoded');
+  }
+ }
+}
