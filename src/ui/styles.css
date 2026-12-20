@@ -859,6 +859,15 @@ a:hover { text-decoration: underline; }
 .message-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .message-meta .eyebrow { margin-bottom: 0; }
 .message p.prewrap { line-height: 1.6; margin: 0; }
+.inline-code {
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(16, 232, 184, 0.12);
+  border: 1px solid rgba(16, 232, 184, 0.24);
+  color: #a9f9e5;
+}
 .message time { display: block; margin-top: 0; font-size: 10.5px; }
 .chat-compose { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); padding-top: 12px; }
 .chat-compose-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
@@ -1326,9 +1335,8 @@ a:hover { text-decoration: underline; }
   .chat-panel { min-height: 440px; }
   .message { max-width: 96%; }
   .agent-status-pill { white-space: normal; line-height: 1.3; }
-  .starter-chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; padding-bottom: 4px; }
-  .starter-chips::-webkit-scrollbar { display: none; }
-  .starter-chip { white-space: nowrap; flex-shrink: 0; }
+  .starter-chips { flex-wrap: wrap; max-width: 100%; padding-bottom: 2px; }
+  .starter-chip { white-space: normal; text-align: left; max-width: 100%; }
   .chat-compose-actions { justify-content: stretch; }
   .chat-compose-actions .button { flex: 1; min-width: 120px; }
   .approval-foot { flex-direction: column; align-items: stretch; }

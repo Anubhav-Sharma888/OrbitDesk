@@ -1340,6 +1340,30 @@ function taskDialog(task?: Task) {
   title.input.focus();
 }
 
+function renderRichText(text: string): HTMLParagraphElement {
+  const p = el('p', 'prewrap');
+  const pattern = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\*([^*\n]+)\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      p.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    if (match[2] !== undefined) {
+      p.append(el('strong', '', match[2]));
+    } else if (match[3] !== undefined) {
+      p.append(el('code', 'inline-code', match[3]));
+    } else if (match[4] !== undefined) {
+      p.append(el('em', '', match[4]));
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    p.append(document.createTextNode(text.slice(lastIndex)));
+  }
+  return p;
+}
+
 function renderToolTrace(trace: ToolTraceLike): HTMLElement {
   const details = el('details', `trace-card status-${trace.status}`);
   const summary = el('summary', 'trace-summary');
@@ -1541,7 +1565,7 @@ function chat(host: HTMLElement) {
       const modeTag = m.agentMeta.mode === 'demo' ? 'Demo' : 'Live';
       metaRow.append(badge(`${providerLabel(m.agentMeta.provider)} · ${m.agentMeta.model} · ${modeTag}`, m.agentMeta.mode === 'demo' ? 'purple' : 'teal'));
     }
-    add(bubble, metaRow, el('p', 'prewrap', m.text));
+    add(bubble, metaRow, m.role === 'assistant' ? renderRichText(m.text) : el('p', 'prewrap', m.text));
 
     if (m.toolTraces?.length) {
       const traceWrap = el('div', 'trace-list');

@@ -75,7 +75,7 @@ class AgentMockRpc {
           id: `msg-${this.state.messages.length + 2}`,
           conversationId: String(p.conversationId),
           role: 'assistant' as const,
-          text: 'I reviewed your Classroom & Gmail items and prepared a reply draft for your approval. Nothing has been sent.',
+          text: '**Summary:** I reviewed your *read-only* Classroom & Gmail items using `list_sources` and prepared a reply draft for your approval. Nothing has been sent.',
           version: 1,
           createdAt: now,
           agentMeta: {
@@ -169,7 +169,10 @@ test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ 
   });
 
   // Collapsible tool traces render cleanly without raw JSON dump by default
-  await expect(page.getByText('list_sources', { exact: true })).toBeVisible();
+  await expect(page.locator('.message.assistant strong', { hasText: 'Summary:' })).toBeVisible();
+  await expect(page.locator('.message.assistant em', { hasText: 'read-only' })).toBeVisible();
+  await expect(page.locator('.message.assistant code.inline-code', { hasText: 'list_sources' })).toBeVisible();
+  await expect(page.getByText('list_sources', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('Checked 2 Classroom & Gmail items', { exact: true })).toBeVisible();
   await expect(page.getByText('Blocked write to read-only calendar', { exact: true })).toBeVisible();
   await expect(page.getByText('needs confirmation', { exact: true })).toBeVisible();

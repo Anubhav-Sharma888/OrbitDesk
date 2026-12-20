@@ -194,6 +194,5 @@ test('selectiveAppPermissionPickerPresetsEduAccount',async({page,context})=>{
  await expect(dialog.getByLabel('Google Classroom access')).toHaveValue('read');
  await dialog.getByLabel('Google Calendar access').selectOption('read');
  await dialog.getByRole('button',{name:'Begin Google authorization',exact:true}).click();
- const connectCmd=rpc.commands.find(c=>c.type==='account.connect');
- expect(connectCmd?.payload).toMatchObject({email:'anubhav.26ece@bmu.edu.in',workflow:'manual',capabilities:['mail.read','calendar.list','calendar.read','classroom.read']});
+ await expect.poll(()=>rpc.commands.find(c=>c.type==='account.connect')?.payload).toMatchObject({email:'anubhav.26ece@bmu.edu.in',workflow:'manual',capabilities:['mail.read','calendar.list','calendar.read','classroom.read']});
 });
