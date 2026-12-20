@@ -1,6 +1,6 @@
 import type { Capability, Category, ChatMessage, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
 import { icon, momentumRing, orbitMark, type IconName } from './icons.js';
-import { call } from './rpc-client.js';
+import { call, getNativeBridge, safeUuid } from './rpc-client.js';
 
 type AiProviderId =
   | 'gemini'
@@ -104,8 +104,8 @@ const AI_PROVIDER_FALLBACK_CATALOG: UiProviderCatalogEntry[] = [
     shortLabel: 'OpenAI',
     keyProperty: 'OPENAI_API_KEY',
     prefix: 'OPENAI',
-    defaultModel: 'gpt-4.1-mini',
-    models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'o4-mini'],
+    defaultModel: 'gpt-6.2-sol',
+    models: ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.3-astra'],
     supportsFreeTier: false,
     hint: 'OpenAI Platform API key (Bearer header only)',
   },
@@ -115,8 +115,8 @@ const AI_PROVIDER_FALLBACK_CATALOG: UiProviderCatalogEntry[] = [
     shortLabel: 'Claude',
     keyProperty: 'ANTHROPIC_API_KEY',
     prefix: 'ANTHROPIC',
-    defaultModel: 'claude-sonnet-4-20250514',
-    models: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest', 'claude-opus-4-20250514'],
+    defaultModel: 'claude-sonnet-5-5',
+    models: ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-fable-5-2'],
     supportsFreeTier: false,
     hint: 'Anthropic Console key (x-api-key header only)',
   },
@@ -126,8 +126,8 @@ const AI_PROVIDER_FALLBACK_CATALOG: UiProviderCatalogEntry[] = [
     shortLabel: 'Groq',
     keyProperty: 'GROQ_API_KEY',
     prefix: 'GROQ',
-    defaultModel: 'llama-3.3-70b-versatile',
-    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'mixtral-8x7b-32768'],
+    defaultModel: 'openai/gpt-oss-120b',
+    models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
     supportsFreeTier: true,
     hint: 'Groq Cloud API key (fast inference, free tier available)',
   },
@@ -137,8 +137,8 @@ const AI_PROVIDER_FALLBACK_CATALOG: UiProviderCatalogEntry[] = [
     shortLabel: 'OpenRouter',
     keyProperty: 'OPENROUTER_API_KEY',
     prefix: 'OPENROUTER',
-    defaultModel: 'openai/gpt-4.1-mini',
-    models: ['openai/gpt-4.1-mini', 'anthropic/claude-sonnet-4', 'google/gemini-2.5-flash', 'meta-llama/llama-3.3-70b-instruct:free'],
+    defaultModel: 'google/gemini-3.8-flash',
+    models: ['google/gemini-3.8-flash', 'anthropic/claude-sonnet-5-5', 'openai/gpt-6.2-sol', 'openai/gpt-oss-120b:free'],
     supportsFreeTier: true,
     hint: 'OpenRouter key (free & paid models via one API)',
   },
@@ -297,6 +297,19 @@ function buildPropertySpecsFor(
       description: 'Optional unified fallback API key used if the provider-specific key is unset',
     });
   }
+  const poolProp = entry.id === 'custom' ? 'AI_API_KEYS' : `${entry.prefix}_API_KEYS`;
+  specs.push(
+    {
+      name: poolProp,
+      display: poolProp,
+      description: 'Optional comma-separated backup keys for automatic 429/503 quota failover (same billing tier only)',
+    },
+    {
+      name: 'AI_FALLBACK_PROVIDERS',
+      display: 'AI_FALLBACK_PROVIDERS',
+      description: 'Optional comma-separated failover provider IDs (e.g. openrouter,groq) matching your confirmed billing tier',
+    }
+  );
   return specs;
 }
 
@@ -361,6 +374,7 @@ let state: UiState | undefined;
 let view: View = views.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : 'Dashboard';
 let notice = '';
 let problem = '';
+let problemCode = '';
 let busy = false;
 let taskFilter = 'open';
 let selectedTask = '';
@@ -509,7 +523,7 @@ function toggleCard(label: string, description: string, checked = false) {
   const wrap = el('label', 'toggle-card');
   const copy = el('span', 'toggle-card-copy');
   const sub = el('span', 'toggle-card-sub', description);
-  const subId = `desc-${crypto.randomUUID().slice(0, 8)}`;
+  const subId = `desc-${safeUuid().slice(0, 8)}`;
   sub.id = subId;
   add(copy, el('span', 'toggle-card-title', label), sub);
   const input = el('input', 'toggle-input');
@@ -669,6 +683,54 @@ function safeLink(url?: string): HTMLAnchorElement | undefined {
   }
 }
 
+function copyTextSafe(text: string, onSuccess: () => void, fallbackMsg: string) {
+  const nativeBridge = getNativeBridge();
+  if (nativeBridge?.copyText) {
+    try {
+      if (nativeBridge.copyText(text)) {
+        onSuccess();
+        return;
+      }
+    } catch {
+      // fall through to browser APIs
+    }
+  }
+  const legacyCopy = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) {
+        onSuccess();
+        return;
+      }
+    } catch {
+      // fall through
+    }
+    showError(fallbackMsg);
+  };
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(onSuccess, legacyCopy);
+  } else {
+    legacyCopy();
+  }
+}
+
+function openExternalAuthUrl(url: string) {
+  const nativeBridge = getNativeBridge();
+  if (nativeBridge?.openAuth) {
+    nativeBridge.openAuth(url);
+    return;
+  }
+  location.href = url;
+}
+
 async function perform(
   type: string,
   payload: Record<string, unknown> = {},
@@ -679,6 +741,7 @@ async function perform(
   if (busy) return;
   busy = true;
   problem = '';
+  problemCode = '';
   notice = '';
   document.body.classList.add('working');
   try {
@@ -686,12 +749,14 @@ async function perform(
     if (response.state) state = response.state;
     if (!response.ok) {
       problem = response.error.message;
+      problemCode = response.error.code || '';
       return;
     }
     notice = message;
     success?.(response.value);
   } catch (error) {
     problem = error instanceof Error ? error.message : 'The workspace could not be reached. Try again.';
+    problemCode = '';
   } finally {
     busy = false;
     document.body.classList.remove('working');
@@ -795,13 +860,55 @@ function renderAlerts() {
 
 function render() {
   if (!state) {
+    if (problemCode === 'UNAUTHENTICATED') {
+      const nativeBridge = getNativeBridge();
+      const loginUrl = `${location.origin}/oauth/login`;
+      const screen = el('div', 'auth-screen');
+      const card = el('section', 'panel auth-card');
+      const orb = el('div', 'brand-orb auth-orb');
+      orb.append(orbitMark(28));
+      const actions = el('div', 'auth-actions');
+      const signInBtn = button(
+        '',
+        () => openExternalAuthUrl(loginUrl),
+        'button primary full auth-signin-btn',
+        'Sign in with Google'
+      );
+      add(signInBtn, icon('shield', 16), el('span', '', 'Sign in with Google'));
+      actions.append(signInBtn);
+      if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
+        actions.append(
+          button('Change server URL', () => nativeBridge.openServerDialog?.(), 'button secondary full')
+        );
+      }
+      add(
+        card,
+        orb,
+        el('p', 'eyebrow', 'OrbitDesk · Secure Edge Workspace'),
+        el('h1', '', 'Sign in with Google'),
+        el('p', 'muted', 'Authenticate privately via Google OAuth 2.0 + PKCE S256 to open your tasks, calendars, Classroom, and BYOK AI agent.'),
+        actions,
+        el('p', 'xs subtle', 'Classroom stays strictly read-only. Email replies require explicit human confirmation. Zero API keys are stored in your browser.')
+      );
+      screen.append(card);
+      root.replaceChildren(screen);
+      return;
+    }
+
     root.replaceChildren(
       empty(problem ? 'Workspace unavailable' : 'Opening your orbit', problem || 'Loading saved tasks and conversations…', 'sync')
     );
     if (problem) {
       const wrap = el('div', 'empty');
       wrap.style.paddingTop = '0';
-      wrap.append(button('Try again', () => perform('state.get'), 'button primary'));
+      const tryActs = el('div', 'form-actions');
+      tryActs.style.justifyContent = 'center';
+      tryActs.append(button('Try again', () => perform('state.get'), 'button primary'));
+      const nativeBridge = getNativeBridge();
+      if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
+        tryActs.append(button('Change server URL', () => nativeBridge.openServerDialog?.(), 'button secondary'));
+      }
+      wrap.append(tryActs);
       root.append(wrap);
     }
     return;
@@ -1299,8 +1406,9 @@ function taskRow(t: Task, selected = false): HTMLElement {
     actions.append(iconBtn('restore', () => perform('task.restore', { id: t.id, version: t.version }, undefined, 'Task restored.'), `Restore ${t.title}`));
   }
   if (t.status === 'open') {
+    const completeMsg = t.kind === 'classroom' ? 'Marked complete. Coursework is not submitted.' : 'Task marked complete.';
     actions.append(
-      iconBtn('check', () => perform('task.complete', { id: t.id, version: t.version }, undefined, 'Marked complete. Coursework is not submitted.'), `Complete ${t.title}`)
+      iconBtn('check', () => perform('task.complete', { id: t.id, version: t.version }, undefined, completeMsg), `Complete ${t.title}`)
     );
   }
   if (t.status !== 'dismissed') {
@@ -1742,14 +1850,17 @@ function submitAgentRun(text: string, onDone?: () => void) {
   agentRunning = true;
   agentPendingText = trimmed;
   render();
+  // Reset running flag right before perform's single final render to avoid double-render flash.
   perform(
     'agent.run',
     { conversationId: selectedChat, text: trimmed },
     () => {
+      agentRunning = false;
+      agentPendingText = '';
       onDone?.();
     },
     '',
-    true
+    false
   ).finally(() => {
     agentRunning = false;
     agentPendingText = '';
@@ -1840,7 +1951,7 @@ function chat(host: HTMLElement) {
     add(
       bCopy,
       el('strong', 'ai-setup-title', 'Bring Your Own API Key'),
-      el('p', 'xs muted', 'Connect a Gemini or Groq key in Apps Script Properties to activate live AI tool-calling. Your messages still save privately without AI.')
+      el('p', 'xs muted', 'Connect any of the 11 supported providers (Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or Custom HTTPS) in Cloudflare Worker Secrets or Apps Script Properties. Your messages still save privately without AI.')
     );
     const jumpBtn = button('Configure AI Provider →', jumpToAiSettings, 'button secondary');
     add(setupBanner, bTile, bCopy, jumpBtn);
@@ -1911,13 +2022,25 @@ function chat(host: HTMLElement) {
   main.append(messages);
 
   if (selectedChat) {
+    const agentUnavailable = s.app.mode === 'live' && !isAiLiveConfigured(s);
     // Starter prompt chips (available when starting or chatting)
     const starters = el('div', 'starter-chips');
     starters.setAttribute('aria-label', 'Starter prompts');
     AGENT_STARTER_PROMPTS.forEach(prompt => {
-      const chip = button('', () => submitAgentRun(prompt), 'starter-chip', prompt);
+      const chip = button(
+        '',
+        () => {
+          if (agentUnavailable) {
+            jumpToAiSettings();
+            return;
+          }
+          submitAgentRun(prompt);
+        },
+        'starter-chip',
+        prompt
+      );
       add(chip, icon('spark', 13, 'chip-icon'), el('span', '', prompt));
-      chip.disabled = agentRunning;
+      chip.disabled = agentRunning || agentUnavailable;
       starters.append(chip);
     });
     main.append(starters);
@@ -1928,6 +2051,12 @@ function chat(host: HTMLElement) {
     text.input.addEventListener('keydown', e => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.input.value.trim()) {
         e.preventDefault();
+        if (agentUnavailable) {
+          perform('message.append', { conversationId: selectedChat, text: text.input.value.trim() }, () => {
+            text.input.value = '';
+          }, 'Message saved.');
+          return;
+        }
         submitAgentRun(text.input.value, () => {
           text.input.value = '';
         });
@@ -1947,7 +2076,7 @@ function chat(host: HTMLElement) {
           text.input.value = '';
         }, 'Message saved.');
       },
-      'button secondary'
+      agentUnavailable ? 'button primary' : 'button secondary'
     );
     saveOnly.disabled = agentRunning;
 
@@ -1956,14 +2085,18 @@ function chat(host: HTMLElement) {
       '',
       () => {
         if (!text.input.value.trim()) return;
+        if (agentUnavailable) {
+          showError('Configure a BYOK API key in Settings → AI Agent Configuration to run live AI, or tap Save message.');
+          return;
+        }
         submitAgentRun(text.input.value, () => {
           text.input.value = '';
         });
       },
-      'button primary'
+      agentUnavailable ? 'button secondary' : 'button primary'
     );
     sendBtn.setAttribute('aria-label', 'Ask AI Agent');
-    sendBtn.disabled = agentRunning;
+    sendBtn.disabled = agentRunning || agentUnavailable;
     add(sendBtn, icon('send', 14), el('span', '', agentRunning ? 'Thinking…' : 'Ask AI Agent'));
 
     add(composeFoot, saveOnly, sendBtn);
@@ -2167,7 +2300,7 @@ function replies(host: HTMLElement) {
       'p',
       'xs subtle',
       rephrase.disabled
-        ? 'Rephrasing requires your AI consent, enabled AI and an eligible free key configured securely.'
+        ? 'Rephrasing requires AI consent, enabled AI, and a confirmed free or BYOK pay-as-you-go key configured server-side.'
         : 'Rephrasing changes wording only. Review and save before sending.'
     )
   );
@@ -2362,17 +2495,20 @@ function accounts(host: HTMLElement) {
 }
 
 function authorizationResult(value: unknown, hintedEmail?: string) {
-  const url = (value as { authorizationUrl?: string; url?: string } | undefined)?.authorizationUrl || (value as { url?: string } | undefined)?.url;
-  if (!url) return;
+  const rec = value as { authorizationUrl?: string; authUrl?: string; url?: string } | undefined;
+  const rawUrl = rec?.authorizationUrl || rec?.authUrl || rec?.url;
+  if (!rawUrl) return;
   try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com') {
+    const parsed = new URL(rawUrl, location.origin);
+    const sameEdgeAuth = parsed.origin === location.origin && parsed.pathname.startsWith('/oauth/');
+    const googleAuth = parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com';
+    if (googleAuth || sameEdgeAuth) {
       const owner = state?.app.owner.toLowerCase() ?? '';
       const target = (hintedEmail ?? '').trim().toLowerCase();
       const isSecondary = Boolean(target && owner && target !== owner);
       const d = modal('Authorize Google access');
       add(d, el('p', 'muted', 'Review every requested permission on Google’s consent screen, then return here and refresh account status.'));
-      if (isSecondary) {
+      if (isSecondary && googleAuth) {
         const tip = el('div', 'alert warn');
         add(
           tip,
@@ -2387,23 +2523,32 @@ function authorizationResult(value: unknown, hintedEmail?: string) {
       const acts = el('div', 'modal-actions');
       const copyBtn = button(
         'Copy link',
-        () => {
-          navigator.clipboard?.writeText(parsed.href).then(
+        () =>
+          copyTextSafe(
+            parsed.href,
             () => {
               copyBtn.textContent = 'Copied!';
             },
-            () => {
-              showError('Could not access clipboard; right-click Continue to Google to copy.');
-            }
-          );
-        },
+            'Could not access clipboard; copy the authorization link manually.'
+          ),
         'button secondary'
       );
-      const a = el('a', 'button primary', 'Continue to Google ↗');
-      a.href = parsed.href;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      add(acts, button('Close', () => d.close(), 'button secondary'), copyBtn, a);
+      const nativeBridge = getNativeBridge();
+      const continueControl = nativeBridge?.openAuth
+        ? button('Open Google Sign-In ↗', () => {
+            d.close();
+            nativeBridge.openAuth?.(parsed.href);
+          }, 'button primary')
+        : (() => {
+            const a = el('a', 'button primary', 'Continue to Google ↗');
+            a.href = parsed.href;
+            if (googleAuth) {
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+            }
+            return a;
+          })();
+      add(acts, button('Close', () => d.close(), 'button secondary'), copyBtn, continueControl);
       d.append(acts);
     }
   } catch {
@@ -2882,7 +3027,7 @@ function routing(host: HTMLElement) {
         }
       });
     return {
-      id: rule?.id || crypto.randomUUID(),
+      id: rule?.id || safeUuid(),
       version: rule?.version || 0,
       label: name.input.value.trim(),
       sourceConnectionIds: sourceChecks.filter(c => c.input.checked).map(c => c.id),
@@ -3070,13 +3215,7 @@ function settings(host: HTMLElement) {
             copyBtn.replaceChildren(icon('copy', 12), el('span', '', 'Copy'));
           }, 1600);
         };
-        if (navigator.clipboard?.writeText) {
-          navigator.clipboard.writeText(spec.name).then(done, () => {
-            showError(`Copy ${spec.name} manually.`);
-          });
-        } else {
-          showError(`Copy ${spec.name} manually.`);
-        }
+        copyTextSafe(spec.name, done, `Copy ${spec.name} manually.`);
       }, 'prop-copy-btn', `Copy ${spec.name}`);
       add(copyBtn, icon('copy', 12), el('span', '', 'Copy'));
       add(row, info, copyBtn);
@@ -3149,8 +3288,12 @@ function settings(host: HTMLElement) {
       return;
     }
     const chosenModel = modelSel.input.value === '__custom__' ? customModel.input.value.trim() : modelSel.input.value;
-    if (!MODEL_ID_PATTERN.test(chosenModel)) {
+    if (aiToggle.input.checked && !MODEL_ID_PATTERN.test(chosenModel)) {
       showError('Enter a valid model ID (letters, numbers, hyphens, underscores, slashes, dots, or colons).');
+      return;
+    }
+    if (!aiToggle.input.checked && chosenModel && !MODEL_ID_PATTERN.test(chosenModel)) {
+      showError('Enter a valid model ID or leave it blank while AI is disabled.');
       return;
     }
     const [remConn, remCal] = remindersCal.input.value.split('|');
@@ -3162,7 +3305,7 @@ function settings(host: HTMLElement) {
       aiEnabled: aiToggle.input.checked,
       aiConsent: consent.input.checked,
       aiProvider: providerSel.input.value as AiProviderId,
-      aiModel: chosenModel,
+      ...(chosenModel ? { aiModel: chosenModel } : {}),
       aiBillingTier: tierSel.input.value as AiBillingTier,
       aiAutoExtract: autoExtract.input.checked,
       remindersCalendar: remConn && remCal ? { connectionId: remConn, calendarId: remCal } : null,
@@ -3231,7 +3374,7 @@ function settings(host: HTMLElement) {
   const billingNote = el(
     'p',
     'xs subtle ai-billing-note',
-    'Any legit free or paid BYOK API key works — bring Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or any HTTPS OpenAI-compatible endpoint. Fail-closed billing: zero silent paid fallback and zero checkout charges.'
+    'Any legit free or paid BYOK API key works — bring Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or any HTTPS OpenAI-compatible endpoint. Supports multi-key backup pools (*_API_KEYS) and AI_FALLBACK_PROVIDERS within the same confirmed billing tier. Always follow each provider’s Terms of Service and quota limits. Zero silent paid fallback and zero checkout charges.'
   );
 
   // Dynamic copy-friendly Server-Side Property / Secret Setup block
@@ -3395,3 +3538,16 @@ window.addEventListener('hashchange', () => {
 });
 
 perform('state.get');
+
+// Register PWA service worker ONLY on HTTPS / localhost web origins (never inside Apps Script iframe or file:// APK asset).
+try {
+  const isAppsScriptFrame = Boolean((window as unknown as { google?: { script?: { run?: unknown } } }).google?.script?.run) && !(window as unknown as { __orbitdeskEdge?: boolean }).__orbitdeskEdge;
+  const secureOrigin = location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  if (!isAppsScriptFrame && secureOrigin && 'serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+} catch {
+  // ignore in restricted WebView environments
+}

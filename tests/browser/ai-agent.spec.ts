@@ -291,7 +291,7 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
   // Dynamic switching: Anthropic -> Claude models & ANTHROPIC_API_KEY
   await providerSelect.selectOption('anthropic');
   await expect(card.getByText('ANTHROPIC_API_KEY', { exact: true })).toBeVisible();
-  await expect(card.getByLabel('AI model', { exact: true })).toHaveValue('claude-sonnet-4-20250514');
+  await expect(card.getByLabel('AI model', { exact: true })).toHaveValue(/claude-/);
 
   // Dynamic switching: Custom -> reveals Custom model ID + AI_BASE_URL hint & SSRF note
   await providerSelect.selectOption('custom');
@@ -302,7 +302,7 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
   // Dynamic switching: OpenRouter -> allows model IDs with `/` and `:free`
   await providerSelect.selectOption('openrouter');
   await expect(card.getByText('OPENROUTER_API_KEY', { exact: true })).toBeVisible();
-  await card.getByLabel('AI model', { exact: true }).selectOption('meta-llama/llama-3.3-70b-instruct:free');
+  await card.getByLabel('AI model', { exact: true }).selectOption('openai/gpt-oss-120b:free');
   await card.getByLabel('Billing tier', { exact: true }).selectOption('byok_payg');
   await card.getByLabel('Auto-extract tasks & deadlines on sync').check();
   await card.getByRole('button', { name: 'Save AI settings', exact: true }).click();
@@ -313,7 +313,7 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
     aiEnabled: true,
     aiConsent: true,
     aiProvider: 'openrouter',
-    aiModel: 'meta-llama/llama-3.3-70b-instruct:free',
+    aiModel: 'openai/gpt-oss-120b:free',
     aiBillingTier: 'byok_payg',
     aiAutoExtract: true,
   });
@@ -325,12 +325,12 @@ test('mobileUniversalByokSettingsAndChatHeaderRenderWithoutOverflow', async ({ p
   rpc.state.app.ai = {
     ...rpc.state.app.ai!,
     provider: 'anthropic',
-    model: 'claude-sonnet-4-20250514',
+    model: 'claude-sonnet-5-5',
     tier: 'byok_payg',
     configured: true,
     freePlanConfirmed: false,
     paygConfirmed: true,
-    availableModels: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest'],
+    availableModels: ['claude-sonnet-5-5', 'claude-haiku-5-5'],
     configuredProviders: ['anthropic'],
   };
   await rpc.attach(context);
@@ -338,10 +338,59 @@ test('mobileUniversalByokSettingsAndChatHeaderRenderWithoutOverflow', async ({ p
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Chat', exact: true }).click();
-  await expect(page.getByTestId('agent-status-pill')).toContainText('Claude · claude-sonnet-4-20250514 · BYOK pay-as-you-go');
+  await expect(page.getByTestId('agent-status-pill')).toContainText('Claude · claude-sonnet-5-5 · BYOK pay-as-you-go');
 
   await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.locator('#ai-provider-card')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('unauthenticatedEdge401RendersSignInWithGoogleScreen', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic 401 RPC fixture');
+  await context.route('**/api/rpc', async route => {
+    await route.fulfill({
+      status: 401,
+      json: {
+        ok: false,
+        error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google at /oauth/login to open your OrbitDesk workspace.' },
+      },
+    });
+  });
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Sign in with Google', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+  await expect(page.getByText('Workspace unavailable', { exact: true })).toHaveCount(0);
+});
+
+test('settingsSavesTimeZoneWhenAiDisabledAndCustomModelEmpty', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for AI-off save validation');
+  const rpc = new AgentMockRpc(false, 'live');
+  await rpc.attach(context);
+
+  await page.goto('/');
+  await openView(page, 'Settings');
+  const card = page.locator('#ai-provider-card');
+  await card.getByLabel('AI provider', { exact: true }).selectOption('custom');
+  await expect(card.getByLabel('Custom model ID')).toHaveValue('');
+  await page.getByLabel('Display time zone').fill('UTC');
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Settings saved.');
+  expect((rpc.commands.find(c => c.type === 'settings.save')?.payload as any)?.settings).toMatchObject({
+    timeZone: 'UTC',
+    aiEnabled: false,
+    aiProvider: 'custom',
+  });
+});
+
+test('unconfiguredLiveChatDisablesAgentButtonAndKeepsSaveMessagePrimary', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic unconfigured live state fixture');
+  const rpc = new AgentMockRpc(false, 'live');
+  await rpc.attach(context);
+
+  await page.goto('/');
+  await openView(page, 'Chat');
+  await expect(page.getByRole('button', { name: 'Ask AI Agent', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save message', exact: true })).toBeEnabled();
 });

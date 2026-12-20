@@ -1,13 +1,81 @@
 // Workspace RPC transport. In deployment this runs inside Apps Script's HTML
-// service; the demo server exposes the same contract at /api/rpc. Both paths
-// send a typed Command and receive an RpcResponse; the server re-derives the
-// actor from the authenticated session, so nothing here grants capability.
-import type {Command,RpcResponse} from '../shared/contracts.js';
-export async function call(type:string,payload:Record<string,unknown>={}):Promise<RpcResponse> {
- const command:Command={type,requestId:crypto.randomUUID(),payload};
- const google=(window as any).google;
- if(google?.script?.run)return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler((e:any)=>reject(new Error(e?.message||'The server could not be reached.'))).rpc(command));
- const response=await fetch('/api/rpc',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(command)});
- if(!response.ok)throw new Error(`Workspace request failed (${response.status}). Try again.`);
- return response.json();
+// service, Cloudflare Workers Edge (/api/rpc), Android WebView (with native
+// Keystore-backed Bearer token), or the local demo server. All paths send a
+// typed Command and receive an RpcResponse; the server re-derives the actor
+// from the authenticated session, so nothing here grants capability.
+import type { Command, RpcResponse } from '../shared/contracts.js';
+
+export interface OrbitDeskNativeBridge {
+  isNative?(): boolean;
+  getServerUrl?(): string;
+  getSessionToken?(): string;
+  openAuth?(url: string): void;
+  openServerDialog?(): void;
+  clearSession?(): void;
+  copyText?(text: string): boolean;
+}
+
+export function getNativeBridge(): OrbitDeskNativeBridge | undefined {
+  return (window as unknown as { OrbitDeskNative?: OrbitDeskNativeBridge }).OrbitDeskNative;
+}
+
+export function safeUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `od-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 12)}`;
+}
+
+export async function call(type: string, payload: Record<string, unknown> = {}): Promise<RpcResponse> {
+  const command: Command = { type, requestId: safeUuid(), payload };
+  const run = (window as unknown as { google?: { script?: { run?: any } } }).google?.script?.run;
+  if (run) {
+    return new Promise((resolve, reject) =>
+      run
+        .withSuccessHandler(resolve)
+        .withFailureHandler((e: unknown) =>
+          reject(new Error((e as { message?: string } | undefined)?.message || 'The server could not be reached.'))
+        )
+        .rpc(command)
+    );
+  }
+
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const nativeToken = getNativeBridge()?.getSessionToken?.() || '';
+  if (nativeToken) {
+    headers['authorization'] = `Bearer ${nativeToken}`;
+  }
+  if (type === 'draft.send' && payload.instruction === 'send') {
+    headers['x-orbitdesk-confirm'] = 'send';
+  }
+
+  const response = await fetch('/api/rpc', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify(command),
+  });
+  const timing = response.headers.get('server-timing');
+  if (timing) (window as unknown as { __orbitdeskLastTiming?: string }).__orbitdeskLastTiming = timing;
+
+  // Parse JSON body cleanly even on 401/403/400 so the UI can render structured login / error screens.
+  const body = (await response.json().catch(() => null)) as RpcResponse | null;
+  if (body && typeof body === 'object' && 'ok' in body) {
+    return body;
+  }
+  if (response.status === 401) {
+    return { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google to open your OrbitDesk workspace.' } };
+  }
+  if (!response.ok) {
+    throw new Error(`Workspace request failed (${response.status}). Try again.`);
+  }
+  throw new Error('The workspace returned an unexpected response.');
 }
