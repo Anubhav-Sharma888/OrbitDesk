@@ -105,7 +105,7 @@ const commandSchemas:Record<string,z.ZodType>={
  'draft.save':z.object({id:recordId,version:z.number().int().positive(),to:z.array(z.string().max(254)).min(1).max(10),body:z.string().max(16000),userContent:z.string().max(16000)}).strict(),
  'draft.send':z.object({id:recordId,version:z.number().int().positive(),instruction:z.string().max(40)}).strict(),
  'draft.rephrase':z.object({id:recordId,version:z.number().int().positive(),tone:z.enum(['clear','friendly','formal']).optional()}).strict(),
- 'account.connect':z.object({capabilities:z.array(z.enum(['mail.read','mail.send','calendar.list','calendar.read','calendar.write','classroom.read'])).min(1).max(9),email:z.string().max(254).optional(),workflow:z.enum(['manual','agent']).optional()}).strict(),
+ 'account.connect':z.object({capabilities:z.array(z.enum(['mail.read','mail.send','calendar.list','calendar.read','calendar.write','classroom.read','tasks.read','tasks.write','drive.read','docs.read','docs.write','sheets.read','sheets.write','contacts.read','slides.read'])).min(1).max(15),email:z.string().max(254).optional(),workflow:z.enum(['manual','agent']).optional()}).strict(),
  'account.pause':z.object({id:recordId,paused:z.boolean()}).strict(),
  'account.disconnect':z.object({id:recordId}).strict(),
  'route.save':z.object({rule,version:z.number().int().min(0).optional()}).strict(),

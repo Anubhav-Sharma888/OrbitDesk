@@ -471,6 +471,42 @@ function renderConsentPage(params: {
           <input type="checkbox" name="cap_classroom_read" value="1" checked />
           <span><strong>Google Classroom (strictly read-only)</strong><small>Import active courses and coursework. OrbitDesk never submits coursework.</small></span>
         </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_tasks_read" value="1" />
+          <span><strong>Google Tasks (read)</strong><small>List your Google Task lists and tasks.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_tasks_write" value="1" />
+          <span><strong>Google Tasks (read &amp; write)</strong><small>Create and complete tasks in Google Tasks.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_drive_read" value="1" />
+          <span><strong>Google Drive (strictly read-only, opt-in)</strong><small>Search file metadata only. Never modifies or deletes files.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_docs_read" value="1" />
+          <span><strong>Google Docs (read)</strong><small>Read text from Docs you specify.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_docs_write" value="1" />
+          <span><strong>Google Docs (read &amp; create)</strong><small>Create new Google Docs with optional initial text.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_sheets_read" value="1" />
+          <span><strong>Google Sheets (read)</strong><small>Read bounded cell ranges from Sheets you specify.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_sheets_write" value="1" />
+          <span><strong>Google Sheets (read &amp; append)</strong><small>Append rows to Sheets (never OrbitDesk’s internal storage Sheet).</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_contacts_read" value="1" />
+          <span><strong>Google Contacts (strictly read-only)</strong><small>Look up contact names and email addresses.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_slides_read" value="1" />
+          <span><strong>Google Slides (strictly read-only)</strong><small>Extract slide text, tables, and speaker notes.</small></span>
+        </label>
       </fieldset>
       <div class="safety">
         <strong>Human-approval boundary:</strong> MCP clients can create reply drafts, but <strong>never</strong> send email directly. Sending always requires explicit confirmation in OrbitDesk.
@@ -506,8 +542,19 @@ function capabilitiesFromForm(params: Record<string, string>): Capability[] {
   caps.push('calendar.list', 'calendar.read', 'calendar.write');
  } else if (params.cap_calendar_read === '1') {
   caps.push('calendar.list', 'calendar.read');
+ } else if (params.cap_calendar_list === '1') {
+  caps.push('calendar.list');
  }
  if (params.cap_classroom_read === '1') caps.push('classroom.read');
+ if (params.cap_tasks_write === '1') caps.push('tasks.read', 'tasks.write');
+ else if (params.cap_tasks_read === '1') caps.push('tasks.read');
+ if (params.cap_drive_read === '1') caps.push('drive.read');
+ if (params.cap_docs_write === '1') caps.push('docs.read', 'docs.write');
+ else if (params.cap_docs_read === '1') caps.push('docs.read');
+ if (params.cap_sheets_write === '1') caps.push('sheets.read', 'sheets.write');
+ else if (params.cap_sheets_read === '1') caps.push('sheets.read');
+ if (params.cap_contacts_read === '1') caps.push('contacts.read');
+ if (params.cap_slides_read === '1') caps.push('slides.read');
  return caps;
 }
 
@@ -838,8 +885,16 @@ async function handleGoogleCallback(
  }
 
  const mode = effectiveMode(env);
- if (mode === 'self_hosted' && env.OWNER_EMAIL && env.OWNER_EMAIL.trim()) {
-  if (email !== env.OWNER_EMAIL.trim().toLowerCase()) {
+ if (mode === 'self_hosted') {
+  const configuredOwner = env.OWNER_EMAIL?.trim().toLowerCase() ?? '';
+  if (!configuredOwner) {
+   return renderSimplePage(
+    'Owner configuration required',
+    'Set OWNER_EMAIL on this self-hosted OrbitDesk instance before signing in.',
+    403
+   );
+  }
+  if (email !== configuredOwner) {
    return renderSimplePage(
     'Owner access required',
     'This self-hosted OrbitDesk instance is locked to its configured owner account.',

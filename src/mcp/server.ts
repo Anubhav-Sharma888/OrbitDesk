@@ -37,11 +37,23 @@ export type McpMode = 'demo' | 'export';
 export type GmailAccess = 'off' | 'read' | 'read_send';
 export type CalendarAccess = 'off' | 'list' | 'read' | 'read_write';
 export type ClassroomAccess = 'off' | 'read';
+export type TasksAccess = 'off' | 'read' | 'read_write';
+export type DriveAccess = 'off' | 'read';
+export type DocsAccess = 'off' | 'read' | 'read_write';
+export type SheetsAccess = 'off' | 'read' | 'read_write';
+export type ContactsAccess = 'off' | 'read';
+export type SlidesAccess = 'off' | 'read';
 
 export interface AppPermissionSelection {
   gmail: GmailAccess;
   calendar: CalendarAccess;
   classroom: ClassroomAccess;
+  tasks?: TasksAccess;
+  drive?: DriveAccess;
+  docs?: DocsAccess;
+  sheets?: SheetsAccess;
+  contacts?: ContactsAccess;
+  slides?: SlidesAccess;
 }
 
 export interface OrbitDeskMcpContext {
@@ -63,6 +75,15 @@ export function capabilitiesFromApps(sel: AppPermissionSelection): Capability[] 
   if (sel.calendar === 'read') caps.push('calendar.list', 'calendar.read');
   if (sel.calendar === 'read_write') caps.push('calendar.list', 'calendar.read', 'calendar.write');
   if (sel.classroom === 'read') caps.push('classroom.read');
+  if (sel.tasks === 'read') caps.push('tasks.read');
+  if (sel.tasks === 'read_write') caps.push('tasks.read', 'tasks.write');
+  if (sel.drive === 'read') caps.push('drive.read');
+  if (sel.docs === 'read') caps.push('docs.read');
+  if (sel.docs === 'read_write') caps.push('docs.read', 'docs.write');
+  if (sel.sheets === 'read') caps.push('sheets.read');
+  if (sel.sheets === 'read_write') caps.push('sheets.read', 'sheets.write');
+  if (sel.contacts === 'read') caps.push('contacts.read');
+  if (sel.slides === 'read') caps.push('slides.read');
   return caps;
 }
 
@@ -81,7 +102,23 @@ export function appsFromCapabilities(caps: Capability[]): AppPermissionSelection
         ? 'list'
         : 'off';
   const classroom: ClassroomAccess = set.has('classroom.read') ? 'read' : 'off';
-  return { gmail, calendar, classroom };
+  const tasks: TasksAccess = set.has('tasks.write') ? 'read_write' : set.has('tasks.read') ? 'read' : 'off';
+  const drive: DriveAccess = set.has('drive.read') ? 'read' : 'off';
+  const docs: DocsAccess = set.has('docs.write') ? 'read_write' : set.has('docs.read') ? 'read' : 'off';
+  const sheets: SheetsAccess = set.has('sheets.write') ? 'read_write' : set.has('sheets.read') ? 'read' : 'off';
+  const contacts: ContactsAccess = set.has('contacts.read') ? 'read' : 'off';
+  const slides: SlidesAccess = set.has('slides.read') ? 'read' : 'off';
+  return {
+    gmail,
+    calendar,
+    classroom,
+    ...(tasks !== 'off' ? { tasks } : {}),
+    ...(drive !== 'off' ? { drive } : {}),
+    ...(docs !== 'off' ? { docs } : {}),
+    ...(sheets !== 'off' ? { sheets } : {}),
+    ...(contacts !== 'off' ? { contacts } : {}),
+    ...(slides !== 'off' ? { slides } : {}),
+  };
 }
 
 function summarizeAccount(a: UiState['accounts'][number]) {
@@ -309,6 +346,12 @@ export const TOOLS: ToolDef[] = [
         gmail: { type: 'string', enum: ['off', 'read', 'read_send'] },
         calendar: { type: 'string', enum: ['off', 'list', 'read', 'read_write'] },
         classroom: { type: 'string', enum: ['off', 'read'] },
+        tasks: { type: 'string', enum: ['off', 'read', 'read_write'] },
+        drive: { type: 'string', enum: ['off', 'read'] },
+        docs: { type: 'string', enum: ['off', 'read', 'read_write'] },
+        sheets: { type: 'string', enum: ['off', 'read', 'read_write'] },
+        contacts: { type: 'string', enum: ['off', 'read'] },
+        slides: { type: 'string', enum: ['off', 'read'] },
         workflow: { type: 'string', enum: ['manual', 'agent'] },
       },
       required: ['email'],
@@ -332,10 +375,16 @@ export const TOOLS: ToolDef[] = [
         gmail: (args.gmail as GmailAccess | undefined) ?? preset.gmail,
         calendar: (args.calendar as CalendarAccess | undefined) ?? preset.calendar,
         classroom: (args.classroom as ClassroomAccess | undefined) ?? preset.classroom,
+        ...(args.tasks !== undefined ? { tasks: args.tasks as TasksAccess } : {}),
+        ...(args.drive !== undefined ? { drive: args.drive as DriveAccess } : {}),
+        ...(args.docs !== undefined ? { docs: args.docs as DocsAccess } : {}),
+        ...(args.sheets !== undefined ? { sheets: args.sheets as SheetsAccess } : {}),
+        ...(args.contacts !== undefined ? { contacts: args.contacts as ContactsAccess } : {}),
+        ...(args.slides !== undefined ? { slides: args.slides as SlidesAccess } : {}),
       };
       const capabilities = capabilitiesFromApps(apps);
       if (!capabilities.length) {
-        throw new AppError('INVALID_CAPABILITY', 'Enable at least one app (gmail, calendar, or classroom).');
+        throw new AppError('INVALID_CAPABILITY', 'Enable at least one Google Workspace app.');
       }
       const workflow = args.workflow === 'agent' ? 'agent' : 'manual';
       const owner = ctx.getState().app.owner.toLowerCase();
@@ -374,7 +423,7 @@ export const TOOLS: ToolDef[] = [
         googleScopes: scopes,
         capabilityScopeMap: Object.fromEntries(capabilities.map(c => [c, GOOGLE_SCOPES[c]])),
         unsupportedAppsNote:
-          'Microsoft/Outlook and WhatsApp are excluded by design. Drive, Docs, Sheets, and Meet connectors are not implemented yet.',
+          'Microsoft/Outlook and WhatsApp are excluded by design. Meet is not implemented yet. Drive, Contacts, and Slides are strictly read-only.',
         setupNotes: notes,
       };
     },

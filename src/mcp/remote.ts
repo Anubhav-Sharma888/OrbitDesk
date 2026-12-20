@@ -41,8 +41,19 @@ import { DEFAULT_GEMINI_MODEL } from '../ai/gemini.js';
 import type { AiMessage, AiToolDefinition } from '../ai/provider.js';
 import { EdgeD1Store, randomToken, sha256Hex } from '../edge/d1-store.js';
 import {
+ appendSheetRowAsync,
  callGeminiAsync,
+ completeGoogleTaskAsync,
+ createDocAsync,
+ createGoogleTaskAsync,
+ getDocTextAsync,
+ getSheetValuesAsync,
+ getSlidesTextAsync,
  listCalendarsAsync,
+ listTaskListsAsync,
+ listTasksAsync,
+ searchContactsAsync,
+ searchDriveFilesAsync,
  syncClassroomAsync,
  syncGmailAsync,
  upsertCalendarEventAsync
@@ -78,11 +89,23 @@ export interface RemoteMcpOptions {
 type GmailAccess = 'off' | 'read' | 'read_send';
 type CalendarAccess = 'off' | 'list' | 'read' | 'read_write';
 type ClassroomAccess = 'off' | 'read';
+type TasksAccess = 'off' | 'read' | 'read_write';
+type DriveAccess = 'off' | 'read';
+type DocsAccess = 'off' | 'read' | 'read_write';
+type SheetsAccess = 'off' | 'read' | 'read_write';
+type ContactsAccess = 'off' | 'read';
+type SlidesAccess = 'off' | 'read';
 
 interface AppPermissionSelection {
  gmail: GmailAccess;
  calendar: CalendarAccess;
  classroom: ClassroomAccess;
+ tasks?: TasksAccess;
+ drive?: DriveAccess;
+ docs?: DocsAccess;
+ sheets?: SheetsAccess;
+ contacts?: ContactsAccess;
+ slides?: SlidesAccess;
 }
 
 interface ToolContext {
@@ -112,6 +135,15 @@ function capabilitiesFromApps(sel: AppPermissionSelection): Capability[] {
  if (sel.calendar === 'read') caps.push('calendar.list', 'calendar.read');
  if (sel.calendar === 'read_write') caps.push('calendar.list', 'calendar.read', 'calendar.write');
  if (sel.classroom === 'read') caps.push('classroom.read');
+ if (sel.tasks === 'read') caps.push('tasks.read');
+ if (sel.tasks === 'read_write') caps.push('tasks.read', 'tasks.write');
+ if (sel.drive === 'read') caps.push('drive.read');
+ if (sel.docs === 'read') caps.push('docs.read');
+ if (sel.docs === 'read_write') caps.push('docs.read', 'docs.write');
+ if (sel.sheets === 'read') caps.push('sheets.read');
+ if (sel.sheets === 'read_write') caps.push('sheets.read', 'sheets.write');
+ if (sel.contacts === 'read') caps.push('contacts.read');
+ if (sel.slides === 'read') caps.push('slides.read');
  return caps;
 }
 
@@ -127,7 +159,56 @@ function appsFromCapabilities(caps: Capability[]): AppPermissionSelection {
       ? 'list'
       : 'off';
  const classroom: ClassroomAccess = set.has('classroom.read') ? 'read' : 'off';
- return { gmail, calendar, classroom };
+ const tasks: TasksAccess = set.has('tasks.write') ? 'read_write' : set.has('tasks.read') ? 'read' : 'off';
+ const drive: DriveAccess = set.has('drive.read') ? 'read' : 'off';
+ const docs: DocsAccess = set.has('docs.write') ? 'read_write' : set.has('docs.read') ? 'read' : 'off';
+ const sheets: SheetsAccess = set.has('sheets.write') ? 'read_write' : set.has('sheets.read') ? 'read' : 'off';
+ const contacts: ContactsAccess = set.has('contacts.read') ? 'read' : 'off';
+ const slides: SlidesAccess = set.has('slides.read') ? 'read' : 'off';
+ return {
+  gmail,
+  calendar,
+  classroom,
+  ...(tasks !== 'off' ? { tasks } : {}),
+  ...(drive !== 'off' ? { drive } : {}),
+  ...(docs !== 'off' ? { docs } : {}),
+  ...(sheets !== 'off' ? { sheets } : {}),
+  ...(contacts !== 'off' ? { contacts } : {}),
+  ...(slides !== 'off' ? { slides } : {})
+ };
+}
+
+async function resolveAuthorizedGrant(
+ ctx: ToolContext,
+ connectionIdArg: unknown,
+ requiredAnyOf: Capability[]
+): Promise<{ connectionId: string; accessToken: string }> {
+ let connectionId = typeof connectionIdArg === 'string' && connectionIdArg.trim() ? connectionIdArg.trim() : '';
+ if (!connectionId) {
+  const active = ctx.store
+   .list<ConnectionView>('edge_connections')
+   .map(r => r.data)
+   .filter(c => c.status === 'active' && !c.paused);
+  const matching = active.find(c => c.capabilities.some(cap => requiredAnyOf.includes(cap)));
+  if (!matching) {
+   throw new AppError(
+    'CAPABILITY_REQUIRED',
+    `Connect or re-authorize a Google account with ${requiredAnyOf.join(' or ')} permission first.`
+   );
+  }
+  connectionId = matching.id;
+ }
+ const { accessToken, grant } = await getGoogleAccessToken(ctx.env, ctx.tenant.tenantId, connectionId, {
+  fetchImpl: ctx.fetchImpl,
+  now: () => ctx.nowMs
+ });
+ if (!grant.capabilities.some(cap => requiredAnyOf.includes(cap))) {
+  throw new AppError(
+   'CAPABILITY_REQUIRED',
+   `This Google connection is missing required permission: ${requiredAnyOf.join(' or ')}.`
+  );
+ }
+ return { connectionId, accessToken };
 }
 
 function createEdgeIds(): Ids {
@@ -298,7 +379,13 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     accountType: { type: 'string', enum: ['personal', 'work', 'education', 'custom'] },
     gmail: { type: 'string', enum: ['off', 'read', 'read_send'] },
     calendar: { type: 'string', enum: ['off', 'list', 'read', 'read_write'] },
-    classroom: { type: 'string', enum: ['off', 'read'] }
+    classroom: { type: 'string', enum: ['off', 'read'] },
+    tasks: { type: 'string', enum: ['off', 'read', 'read_write'] },
+    drive: { type: 'string', enum: ['off', 'read'] },
+    docs: { type: 'string', enum: ['off', 'read', 'read_write'] },
+    sheets: { type: 'string', enum: ['off', 'read', 'read_write'] },
+    contacts: { type: 'string', enum: ['off', 'read'] },
+    slides: { type: 'string', enum: ['off', 'read'] }
    },
    required: ['email'],
    additionalProperties: false
@@ -311,20 +398,26 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    const role = String(args.accountType ?? 'custom');
    const preset: AppPermissionSelection =
     role === 'personal'
-     ? { gmail: 'read_send', calendar: 'read_write', classroom: 'off' }
+     ? { gmail: 'read_send', calendar: 'read_write', classroom: 'off', tasks: 'read_write', contacts: 'read' }
      : role === 'work'
-       ? { gmail: 'read', calendar: 'read', classroom: 'off' }
+       ? { gmail: 'read', calendar: 'read', classroom: 'off', drive: 'read', docs: 'read', sheets: 'read', slides: 'read', contacts: 'read' }
        : role === 'education'
-         ? { gmail: 'read', calendar: 'off', classroom: 'read' }
+         ? { gmail: 'read', calendar: 'read', classroom: 'read', drive: 'read', docs: 'read', slides: 'read' }
          : { gmail: 'read', calendar: 'off', classroom: 'off' };
    const apps: AppPermissionSelection = {
     gmail: (args.gmail as GmailAccess | undefined) ?? preset.gmail,
     calendar: (args.calendar as CalendarAccess | undefined) ?? preset.calendar,
-    classroom: (args.classroom as ClassroomAccess | undefined) ?? preset.classroom
+    classroom: (args.classroom as ClassroomAccess | undefined) ?? preset.classroom,
+    ...(args.tasks !== undefined ? { tasks: args.tasks as TasksAccess } : preset.tasks ? { tasks: preset.tasks } : {}),
+    ...(args.drive !== undefined ? { drive: args.drive as DriveAccess } : preset.drive ? { drive: preset.drive } : {}),
+    ...(args.docs !== undefined ? { docs: args.docs as DocsAccess } : preset.docs ? { docs: preset.docs } : {}),
+    ...(args.sheets !== undefined ? { sheets: args.sheets as SheetsAccess } : preset.sheets ? { sheets: preset.sheets } : {}),
+    ...(args.contacts !== undefined ? { contacts: args.contacts as ContactsAccess } : preset.contacts ? { contacts: preset.contacts } : {}),
+    ...(args.slides !== undefined ? { slides: args.slides as SlidesAccess } : preset.slides ? { slides: preset.slides } : {})
    };
    const capabilities = capabilitiesFromApps(apps);
    if (!capabilities.length) {
-    throw new AppError('INVALID_CAPABILITY', 'Enable at least one app (gmail, calendar, or classroom).');
+    throw new AppError('INVALID_CAPABILITY', 'Enable at least one Google Workspace app.');
    }
    return {
     email,
@@ -334,6 +427,7 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     googleScopes: scopesFor(capabilities),
     capabilityScopeMap: Object.fromEntries(capabilities.map(c => [c, GOOGLE_SCOPES[c]])),
     classroomReadOnly: true,
+    readOnlyApps: ['classroom', 'drive', 'contacts', 'slides'],
     excludedAppsNote: 'Microsoft/Outlook and WhatsApp are excluded by design.'
    };
   }
@@ -1069,6 +1163,330 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     status: 'success'
    });
    return { settings: next };
+  }
+ },
+ // --- Google Tasks tools (opt-in least-privilege) ---
+ {
+  name: 'orbitdesk_list_google_tasklists',
+  scope: 'orbitdesk:read',
+  description: 'List Google Task lists for a connected account (requires tasks.read or tasks.write).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    maxResults: { type: 'integer', minimum: 1, maximum: 100 }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['tasks.read', 'tasks.write']);
+   const tasklists = await listTaskListsAsync({
+    accessToken,
+    maxResults: typeof args.maxResults === 'number' ? args.maxResults : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, count: tasklists.length, tasklists };
+  }
+ },
+ {
+  name: 'orbitdesk_list_google_tasks',
+  scope: 'orbitdesk:read',
+  description: 'List tasks inside a Google Task list (requires tasks.read or tasks.write).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    tasklistId: { type: 'string' },
+    showCompleted: { type: 'boolean' },
+    maxResults: { type: 'integer', minimum: 1, maximum: 100 }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['tasks.read', 'tasks.write']);
+   const tasks = await listTasksAsync({
+    accessToken,
+    tasklistId: typeof args.tasklistId === 'string' && args.tasklistId ? args.tasklistId : undefined,
+    showCompleted: args.showCompleted === true,
+    maxResults: typeof args.maxResults === 'number' ? args.maxResults : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, count: tasks.length, tasks };
+  }
+ },
+ {
+  name: 'orbitdesk_create_google_task',
+  scope: 'orbitdesk:write',
+  description: 'Create a task inside Google Tasks (requires tasks.write).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    tasklistId: { type: 'string' },
+    title: { type: 'string' },
+    notes: { type: 'string' },
+    due: { type: 'string', description: 'Optional RFC 3339 due timestamp or YYYY-MM-DD date.' }
+   },
+   required: ['title'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['tasks.write']);
+   const task = await createGoogleTaskAsync({
+    accessToken,
+    tasklistId: typeof args.tasklistId === 'string' && args.tasklistId ? args.tasklistId : undefined,
+    title: String(args.title ?? ''),
+    notes: typeof args.notes === 'string' ? args.notes : undefined,
+    due: typeof args.due === 'string' && args.due ? args.due : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.google_tasks.create',
+    message: `Google Task created via Remote MCP: ${task.title.slice(0, 80)}`,
+    status: 'success'
+   });
+   return { connectionId, task };
+  }
+ },
+ {
+  name: 'orbitdesk_complete_google_task',
+  scope: 'orbitdesk:write',
+  description: 'Mark a task completed in Google Tasks (requires tasks.write).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    tasklistId: { type: 'string' },
+    taskId: { type: 'string' }
+   },
+   required: ['taskId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['tasks.write']);
+   const task = await completeGoogleTaskAsync({
+    accessToken,
+    tasklistId: typeof args.tasklistId === 'string' && args.tasklistId ? args.tasklistId : undefined,
+    taskId: String(args.taskId ?? ''),
+    fetchImpl: ctx.fetchImpl
+   });
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.google_tasks.complete',
+    message: `Google Task completed via Remote MCP: ${task.title.slice(0, 80)}`,
+    status: 'success'
+   });
+   return { connectionId, task };
+  }
+ },
+ // --- Google Drive (strictly read-only) ---
+ {
+  name: 'orbitdesk_search_drive',
+  scope: 'orbitdesk:read',
+  description: 'Search Google Drive file metadata (strictly read-only; requires drive.read).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    q: { type: 'string' },
+    mimeType: { type: 'string' },
+    pageSize: { type: 'integer', minimum: 1, maximum: 100 },
+    orderBy: { type: 'string' }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['drive.read']);
+   const files = await searchDriveFilesAsync({
+    accessToken,
+    q: typeof args.q === 'string' ? args.q : undefined,
+    mimeType: typeof args.mimeType === 'string' ? args.mimeType : undefined,
+    pageSize: typeof args.pageSize === 'number' ? args.pageSize : undefined,
+    orderBy: typeof args.orderBy === 'string' ? args.orderBy : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, readOnly: true, count: files.length, files };
+  }
+ },
+ // --- Google Docs ---
+ {
+  name: 'orbitdesk_read_doc',
+  scope: 'orbitdesk:read',
+  description: 'Read flattened text from a Google Doc (requires docs.read or docs.write).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    documentId: { type: 'string' },
+    maxChars: { type: 'integer', minimum: 100, maximum: 100000 }
+   },
+   required: ['documentId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['docs.read', 'docs.write']);
+   const doc = await getDocTextAsync({
+    accessToken,
+    documentId: String(args.documentId ?? ''),
+    maxChars: typeof args.maxChars === 'number' ? args.maxChars : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, untrustedExternalData: true, doc };
+  }
+ },
+ {
+  name: 'orbitdesk_create_doc',
+  scope: 'orbitdesk:write',
+  description: 'Create a new Google Doc with optional initial body text (requires docs.write).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    title: { type: 'string' },
+    bodyText: { type: 'string' }
+   },
+   required: ['title'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['docs.write']);
+   const doc = await createDocAsync({
+    accessToken,
+    title: String(args.title ?? ''),
+    bodyText: typeof args.bodyText === 'string' ? args.bodyText : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.docs.create',
+    message: `Google Doc created via Remote MCP: ${doc.title.slice(0, 80)}`,
+    status: 'success'
+   });
+   return { connectionId, doc };
+  }
+ },
+ // --- Google Sheets ---
+ {
+  name: 'orbitdesk_read_sheet',
+  scope: 'orbitdesk:read',
+  description: 'Read bounded values from a Google Sheet range (requires sheets.read or sheets.write).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    spreadsheetId: { type: 'string' },
+    range: { type: 'string' },
+    maxRows: { type: 'integer', minimum: 1, maximum: 1000 },
+    maxCols: { type: 'integer', minimum: 1, maximum: 100 }
+   },
+   required: ['spreadsheetId', 'range'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['sheets.read', 'sheets.write']);
+   const result = await getSheetValuesAsync({
+    accessToken,
+    spreadsheetId: String(args.spreadsheetId ?? ''),
+    range: String(args.range ?? ''),
+    maxRows: typeof args.maxRows === 'number' ? args.maxRows : undefined,
+    maxCols: typeof args.maxCols === 'number' ? args.maxCols : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, untrustedExternalData: true, ...result };
+  }
+ },
+ {
+  name: 'orbitdesk_append_sheet_row',
+  scope: 'orbitdesk:write',
+  description:
+   'Append a single RAW row to a Google Sheet (requires sheets.write; blocks internal STORAGE_SPREADSHEET_ID).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    spreadsheetId: { type: 'string' },
+    range: { type: 'string' },
+    values: {
+     type: 'array',
+     items: { type: ['string', 'number', 'boolean', 'null'] },
+     minItems: 1,
+     maxItems: 100
+    }
+   },
+   required: ['spreadsheetId', 'range', 'values'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['sheets.write']);
+   const storageSheetId = (ctx.env as unknown as { STORAGE_SPREADSHEET_ID?: string }).STORAGE_SPREADSHEET_ID;
+   const forbiddenSpreadsheetIds = storageSheetId ? [storageSheetId] : [];
+   const rawValues = Array.isArray(args.values) ? args.values : [];
+   const values = rawValues.map(v =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null ? v : String(v)
+   );
+   const result = await appendSheetRowAsync({
+    accessToken,
+    spreadsheetId: String(args.spreadsheetId ?? ''),
+    range: String(args.range ?? ''),
+    values,
+    forbiddenSpreadsheetIds,
+    fetchImpl: ctx.fetchImpl
+   });
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.sheets.append',
+    message: `Appended ${result.updatedRows} row(s) to Google Sheet via Remote MCP`,
+    status: 'success'
+   });
+   return { connectionId, ...result };
+  }
+ },
+ // --- Google Contacts (strictly read-only) ---
+ {
+  name: 'orbitdesk_search_contacts',
+  scope: 'orbitdesk:read',
+  description: 'Search Google Contacts via People API (strictly read-only; requires contacts.read).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    query: { type: 'string' },
+    pageSize: { type: 'integer', minimum: 1, maximum: 50 }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['contacts.read']);
+   const contacts = await searchContactsAsync({
+    accessToken,
+    query: typeof args.query === 'string' ? args.query : undefined,
+    pageSize: typeof args.pageSize === 'number' ? args.pageSize : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, readOnly: true, count: contacts.length, contacts };
+  }
+ },
+ // --- Google Slides (strictly read-only) ---
+ {
+  name: 'orbitdesk_read_slides',
+  scope: 'orbitdesk:read',
+  description: 'Extract slide text, tables, and speaker notes from Google Slides (strictly read-only; requires slides.read).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    presentationId: { type: 'string' },
+    maxChars: { type: 'integer', minimum: 100, maximum: 100000 }
+   },
+   required: ['presentationId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['slides.read']);
+   const slides = await getSlidesTextAsync({
+    accessToken,
+    presentationId: String(args.presentationId ?? ''),
+    maxChars: typeof args.maxChars === 'number' ? args.maxChars : undefined,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, readOnly: true, untrustedExternalData: true, slides };
   }
  }
 ];
