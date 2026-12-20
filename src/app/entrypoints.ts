@@ -9,9 +9,73 @@ import {GoogleCalendar} from '../providers/google-calendar.js';
 import {GmailReplyPort} from '../replies/send.js';
 import {ImportService} from '../sync/imports.js';
 import {TaskService} from '../tasks/task-service.js';
-import type {Clock,Codec,HttpPort,Ids,RecordStore,Capability} from '../shared/contracts.js';
+import {DEFAULT_GEMINI_MODEL,GEMINI_MODELS} from '../ai/gemini.js';
+import type {AiProviderConfig} from '../ai/provider.js';
+import type {AiBillingTier,AiProviderId,AiStatus,Clock,Codec,HttpPort,Ids,RecordStore,Capability,Settings} from '../shared/contracts.js';
 import type {OAuthBroker} from '../accounts/oauth.js';
 import type {SyncPort} from '../sync/scheduler.js';
+
+const DEFAULT_GROQ_MODEL='llama-3.3-70b-versatile';
+const VALID_MODEL=/^[-A-Za-z0-9_/.]{1,100}$/;
+function hasValidKey(key:string|null):boolean {return Boolean(key&&!/[\r\n]/.test(key))}
+function hasValidModel(model:string|undefined):boolean {return Boolean(model&&VALID_MODEL.test(model))}
+function resolveSelectedProvider(secrets:ScriptSecrets,settings:Settings):AiProviderId {
+ if(settings.aiProvider==='gemini'||settings.aiProvider==='groq')return settings.aiProvider;
+ const prop=secrets.get('AI_PROVIDER');
+ if(prop==='gemini'||prop==='groq')return prop;
+ if(hasValidKey(secrets.get('GEMINI_API_KEY')))return 'gemini';
+ if(hasValidKey(secrets.get('GROQ_API_KEY')))return 'groq';
+ return 'gemini';
+}
+function resolveProviderConfig(secrets:ScriptSecrets,settings:Settings):AiProviderConfig {
+ const provider=resolveSelectedProvider(secrets,settings);
+ const geminiKey=secrets.get('GEMINI_API_KEY')??undefined;
+ const groqKey=secrets.get('GROQ_API_KEY')??undefined;
+ const geminiModelProp=secrets.get('GEMINI_MODEL')??undefined;
+ const groqModelProp=secrets.get('GROQ_MODEL')??undefined;
+ const geminiTierProp=secrets.get('GEMINI_BILLING_TIER');
+ const geminiTier:AiBillingTier=settings.aiBillingTier==='byok_payg'||settings.aiBillingTier==='free'
+  ?settings.aiBillingTier
+  :(geminiTierProp==='byok_payg'?'byok_payg':'free');
+ const geminiFree=secrets.get('GEMINI_FREE_PLAN_CONFIRMED')==='true';
+ const geminiPayg=secrets.get('GEMINI_PAYG_CONFIRMED')==='true';
+ const groqFree=secrets.get('GROQ_FREE_PLAN_CONFIRMED')==='true';
+ const isGeminiModel=(m:string|undefined)=>Boolean(m&&(GEMINI_MODELS as readonly string[]).includes(m));
+ if(provider==='gemini'){
+  const model=(settings.aiModel&&VALID_MODEL.test(settings.aiModel))?settings.aiModel:(geminiModelProp&&VALID_MODEL.test(geminiModelProp)?geminiModelProp:DEFAULT_GEMINI_MODEL);
+  return {provider:'gemini',enabled:settings.aiEnabled,consent:settings.aiConsent,apiKey:geminiKey,model,billingTier:geminiTier,freePlanConfirmed:geminiFree,paygConfirmed:geminiPayg};
+ }
+ const model=(settings.aiModel&&VALID_MODEL.test(settings.aiModel)&&!isGeminiModel(settings.aiModel))?settings.aiModel:(groqModelProp&&VALID_MODEL.test(groqModelProp)?groqModelProp:DEFAULT_GROQ_MODEL);
+ return {provider:'groq',enabled:settings.aiEnabled,consent:settings.aiConsent,apiKey:groqKey,model,billingTier:'free',freePlanConfirmed:groqFree,paygConfirmed:false};
+}
+function resolveAiStatus(secrets:ScriptSecrets,settings:Settings):AiStatus {
+ const config=resolveProviderConfig(secrets,settings);
+ const configuredProviders:AiProviderId[]=[];
+ const geminiKey=secrets.get('GEMINI_API_KEY');
+ const geminiModel=secrets.get('GEMINI_MODEL')??DEFAULT_GEMINI_MODEL;
+ const geminiTier:AiBillingTier=secrets.get('GEMINI_BILLING_TIER')==='byok_payg'?'byok_payg':'free';
+ const geminiReady=hasValidKey(geminiKey)&&hasValidModel(geminiModel)&&(geminiTier==='byok_payg'?secrets.get('GEMINI_PAYG_CONFIRMED')==='true':secrets.get('GEMINI_FREE_PLAN_CONFIRMED')==='true');
+ if(geminiReady)configuredProviders.push('gemini');
+ const groqKey=secrets.get('GROQ_API_KEY');
+ const groqModel=secrets.get('GROQ_MODEL')??DEFAULT_GROQ_MODEL;
+ const groqReady=hasValidKey(groqKey)&&hasValidModel(groqModel)&&secrets.get('GROQ_FREE_PLAN_CONFIRMED')==='true';
+ if(groqReady)configuredProviders.push('groq');
+ const tier:AiBillingTier=config.billingTier??'free';
+ const tierConfirmed=tier==='byok_payg'?config.paygConfirmed===true:config.freePlanConfirmed===true;
+ const configured=Boolean(hasValidKey(config.apiKey??null)&&hasValidModel(config.model)&&tierConfirmed);
+ const availableModels=config.provider==='gemini'?[...GEMINI_MODELS]:[groqModel];
+ return {
+  provider:config.provider,
+  model:config.model??(config.provider==='gemini'?DEFAULT_GEMINI_MODEL:DEFAULT_GROQ_MODEL),
+  tier,
+  configured,
+  freePlanConfirmed:config.freePlanConfirmed===true,
+  paygConfirmed:config.paygConfirmed===true,
+  availableModels,
+  configuredProviders,
+  managedPaygAvailable:false
+ };
+}
 
 export function doGet(event?:{pathInfo?:string;parameter?:Record<string,string>;parameters?:Record<string,string[]>}):GoogleAppsScript.HTML.HtmlOutput|GoogleAppsScript.Content.TextOutput {
  const path=event?.pathInfo?.replace(/\/+$/,'');
@@ -101,7 +165,8 @@ function liveService(owner:string,workflow:'manual'|'agent'):AppService {
   // workflow; missing, paused or insufficient background grants fail closed
   // (OAuthBroker.access has no fallback to manual credentials).
   calendars:new GoogleCalendar(new GoogleTransport(broker,http,workflow)),
-  aiConfig:(settings)=>({enabled:settings.aiEnabled,consent:settings.aiConsent,apiKey:secrets.get('GROQ_API_KEY')??undefined,model:secrets.get('GROQ_MODEL')??undefined,freePlanConfirmed:secrets.get('GROQ_FREE_PLAN_CONFIRMED')==='true'}),
+  aiProviderConfig:(settings)=>resolveProviderConfig(secrets,settings),
+  aiStatus:(settings)=>resolveAiStatus(secrets,settings),
   setupChecks:()=>{
    const properties=PropertiesService.getScriptProperties().getProperties();
    const required:string[]=[];

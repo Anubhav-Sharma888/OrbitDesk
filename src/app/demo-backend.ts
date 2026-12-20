@@ -38,10 +38,15 @@
 // (scripts/build.mjs bundles only src/app/entrypoints.ts and src/ui/main.ts;
 // this module is bundled only by the local demo server).
 import {createHash,randomUUID} from 'node:crypto';
-import {AppError,type CalendarView,type Capability,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type RecordRow,type RpcResponse,type SecretStore,type Settings,type SourceItem,type Task,type UiState} from '../shared/contracts.js';
+import {AppError,type AgentMeta,type AgentPendingAction,type AgentToolTrace,type AiBillingTier,type AiProviderId,type AiStatus,type CalendarView,type Capability,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type RecordRow,type RpcResponse,type SecretStore,type Settings,type SourceItem,type Task,type UiState} from '../shared/contracts.js';
 import {OAuthBroker,scopesFor} from '../accounts/oauth.js';
 import {MemoryRecordStore} from '../storage/record-store.js';
 import {sourceKey} from '../tasks/correlate.js';
+import {TaskService} from '../tasks/task-service.js';
+import {DraftService} from '../conversations/drafts.js';
+import {CalendarReconciler} from '../routing/reconcile.js';
+import {DEFAULT_GEMINI_MODEL,GEMINI_MODELS} from '../ai/gemini.js';
+import type {AgentRunResult} from '../ai/agent.js';
 import {createAppService,type AppServiceDeps} from './service.js';
 import type {GroqConfiguration} from '../ai/groq.js';
 import type {CalendarEvent,CalendarPort,ManagedCalendarEvent} from '../providers/google-calendar.js';
@@ -195,6 +200,10 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
  // settings
  const rawSettings=state.settings===undefined?{}:record(state.settings,'settings');
  const rawRem=rawSettings.remindersCalendar&&typeof rawSettings.remindersCalendar==='object'&&!Array.isArray(rawSettings.remindersCalendar)?rawSettings.remindersCalendar as Record<string,unknown>:null;
+ const aiProvider:AiProviderId|undefined=rawSettings.aiProvider==='gemini'||rawSettings.aiProvider==='groq'?rawSettings.aiProvider:undefined;
+ const aiBillingTier:AiBillingTier|undefined=rawSettings.aiBillingTier==='free'||rawSettings.aiBillingTier==='byok_payg'?rawSettings.aiBillingTier:undefined;
+ const aiModel=typeof rawSettings.aiModel==='string'&&/^[-A-Za-z0-9_/.]{1,100}$/.test(rawSettings.aiModel)?rawSettings.aiModel:undefined;
+ const aiAutoExtract=typeof rawSettings.aiAutoExtract==='boolean'?rawSettings.aiAutoExtract:undefined;
  const settings:Settings={
   timeZone:text(rawSettings.timeZone,'Asia/Kolkata'),
   automationEnabled:rawSettings.automationEnabled===true,
@@ -202,7 +211,11 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
   aiConsent:rawSettings.aiConsent===true,
   accountDefaults:rawSettings.accountDefaults&&typeof rawSettings.accountDefaults==='object'&&!Array.isArray(rawSettings.accountDefaults)?rawSettings.accountDefaults as Settings['accountDefaults']:{},
   retentionDays:typeof rawSettings.retentionDays==='number'&&Number.isSafeInteger(rawSettings.retentionDays)?rawSettings.retentionDays:90,
-  ...(rawRem&&typeof rawRem.connectionId==='string'&&rawRem.connectionId&&typeof rawRem.calendarId==='string'&&rawRem.calendarId?{remindersCalendar:{connectionId:rawRem.connectionId,calendarId:rawRem.calendarId}}:{})
+  ...(rawRem&&typeof rawRem.connectionId==='string'&&rawRem.connectionId&&typeof rawRem.calendarId==='string'&&rawRem.calendarId?{remindersCalendar:{connectionId:rawRem.connectionId,calendarId:rawRem.calendarId}}:{}),
+  ...(aiProvider?{aiProvider}:{}),
+  ...(aiModel?{aiModel}:{}),
+  ...(aiBillingTier?{aiBillingTier}:{}),
+  ...(aiAutoExtract!==undefined?{aiAutoExtract}:{})
  };
  rows.push({kind:'settings',id:'owner',version:1,updatedAt:at,data:settings as unknown as Record<string,unknown>});
  // conversations
@@ -217,7 +230,10 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
   const message=record(raw,'messages['+index+']');
   const id=rowId(message.id,'messages['+index+']',()=>ids.next());
   const version=rowVersion(message.version,'messages['+index+']');
-  rows.push({kind:'messages',id,version,updatedAt:text(message.updatedAt,at),data:{...message,id,version,conversationId:text(message.conversationId,''),role:message.role==='assistant'?'assistant':'user',text:text(message.text,''),sequence:typeof message.sequence==='number'?message.sequence:index+1,createdAt:text(message.createdAt,at),updatedAt:text(message.updatedAt,at)}});
+  const toolTraces=Array.isArray(message.toolTraces)?message.toolTraces:undefined;
+  const pendingActions=Array.isArray(message.pendingActions)?message.pendingActions:undefined;
+  const agentMeta=message.agentMeta&&typeof message.agentMeta==='object'&&!Array.isArray(message.agentMeta)?message.agentMeta as AgentMeta:undefined;
+  rows.push({kind:'messages',id,version,updatedAt:text(message.updatedAt,at),data:{...message,id,version,conversationId:text(message.conversationId,''),role:message.role==='assistant'?'assistant':'user',text:text(message.text,''),sequence:typeof message.sequence==='number'?message.sequence:index+1,createdAt:text(message.createdAt,at),updatedAt:text(message.updatedAt,at),...(toolTraces?{toolTraces}:{}),...(pendingActions?{pendingActions}:{}),...(agentMeta?{agentMeta}:{})}});
  });
  // sources (keyed by sourceKey, like ImportService)
  section(state,'sources').forEach((raw,index)=>{
@@ -275,7 +291,7 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
 function defaultDemoState(clock:Clock):UiState {
  const at=clock.iso();
  return {
-  app:{mode:'demo',owner:DEMO_OWNER,storageReady:true,aiConfigured:false,setupRequired:[]},
+  app:{mode:'demo',owner:DEMO_OWNER,storageReady:true,aiConfigured:false,setupRequired:[],ai:{provider:'gemini',model:DEFAULT_GEMINI_MODEL,tier:'free',configured:false,freePlanConfirmed:false,paygConfirmed:false,availableModels:[...GEMINI_MODELS],configuredProviders:[],managedPaygAvailable:false}},
   settings:{timeZone:'Asia/Kolkata',automationEnabled:false,aiEnabled:false,aiConsent:false,accountDefaults:{},retentionDays:90},
   accounts:sampleConnections.map(({id,email,label,status,capabilities,paused})=>({id,email,label,status,capabilities:[...capabilities],paused})),
   calendars:[
@@ -407,6 +423,14 @@ export function createDemoBackend(options:{state?:unknown}={}):DemoBackend {
   syncPort,
   calendars,
   aiConfig:():GroqConfiguration=>({enabled:false}), // demo AI stays off; draft.rephrase fails closed with AI_DISABLED
+  aiStatus:(settings:Settings):AiStatus=>{
+   const provider:AiProviderId=settings.aiProvider==='groq'?'groq':'gemini';
+   const tier:AiBillingTier=settings.aiBillingTier==='byok_payg'?'byok_payg':'free';
+   const availableModels=provider==='gemini'?[...GEMINI_MODELS]:['llama-3.3-70b-versatile'];
+   const model=settings.aiModel??(provider==='gemini'?DEFAULT_GEMINI_MODEL:'llama-3.3-70b-versatile');
+   return {provider,model,tier,configured:false,freePlanConfirmed:false,paygConfirmed:false,availableModels,configuredProviders:[],managedPaygAvailable:false};
+  },
+  agentRunner:({text:prompt,settings}):AgentRunResult=>runDemoAgent(prompt,settings,store,broker,calendars,clock,ids),
   setupChecks:()=>[],
   mode:'demo'
  };
@@ -454,3 +478,136 @@ export function createDemoBackend(options:{state?:unknown}={}):DemoBackend {
 // Rebuild a demo backend from a posted UiState (flag-gated test hook in the
 // demo server). Invalid sections fail closed with INVALID_IMPORT.
 export function createDemoBackendFromState(state:unknown):DemoBackend {return createDemoBackend({state})}
+
+// Deterministic local AI Agent simulator for the demo workspace.
+// Zero network calls, clearly tagged mode:'demo', uses the real in-memory
+// domain services (TaskService, DraftService, CalendarReconciler) and honors
+// every safety boundary: read-only calendar refusal & confirm_send_draft cards.
+function runDemoAgent(
+ prompt:string,
+ settings:Settings,
+ store:MemoryRecordStore,
+ broker:DemoBroker,
+ calendars:CalendarPort,
+ clock:Clock,
+ ids:Ids
+):AgentRunResult {
+ const lower=prompt.toLowerCase();
+ const tasksSvc=new TaskService(store,clock,ids);
+ const draftsSvc=new DraftService(store,clock,ids);
+ const traces:AgentToolTrace[]=[];
+ const pendingActions:AgentPendingAction[]=[];
+ const providerLabel=settings.aiProvider??'gemini';
+ const modelLabel=settings.aiModel??(providerLabel==='gemini'?DEFAULT_GEMINI_MODEL:'llama-3.3-70b-versatile');
+ const meta:AgentMeta={provider:providerLabel,model:modelLabel,mode:'demo'};
+ const makeTrace=(tool:string,args:Record<string,unknown>,summary:string,status:AgentToolTrace['status']):AgentToolTrace=>({
+  id:'demo-trace-'+ids.next().slice(0,8),tool,args,summary,status
+ });
+ const done=(text:string,roundsUsed=1):AgentRunResult=>({text,toolTraces:traces,pendingActions,meta,roundsUsed,maxRoundsReached:false});
+
+ const accounts=broker.listConnections(DEMO_OWNER);
+ const allCalendars=accounts.flatMap(a=>a.capabilities.includes('calendar.list')?calendars.listCalendars(a.id):[]);
+ const sources=store.list<SourceItem>('sources').map(r=>r.data);
+ const tasks=tasksSvc.list();
+
+ // 1) Read-only calendar refusal intent
+ if(/(read[- ]?only|readonly|shared read)/.test(lower)&&/(calendar|add|schedule|write|put)/.test(lower)){
+  traces.push(makeTrace('list_calendars',{},'Listed '+allCalendars.length+' calendars ('+allCalendars.filter(c=>c.writable).length+' writable)','ok'));
+  const ro=allCalendars.find(c=>!c.writable)??{connectionId:'demo-personal',id:'readonly',summary:'Shared read-only (sample)',accessRole:'reader',writable:false};
+  traces.push(makeTrace('add_to_calendar',{connectionId:ro.connectionId,calendarId:ro.id},'Refused write to read-only calendar "'+ro.summary+'"','error'));
+  return done('I cannot add events to **'+ro.summary+'** because it is read-only (`accessRole: '+ro.accessRole+'`, `writable: false`). Choose your writable calendar (for example **Demo calendar (sample)**) instead. (Demo simulation — no live Google calls were made.)',2);
+ }
+
+ // 2) Draft reply intent (NEVER sends; always emits confirm_send_draft card)
+ if(/\b(draft|reply|respond|email back)\b/.test(lower)){
+  const gmailSources=sources.filter(s=>s.type==='gmail');
+  traces.push(makeTrace('list_sources',{type:'gmail',limit:5},'Found '+gmailSources.length+' Gmail source(s)','ok'));
+  const target=gmailSources[0];
+  if(!target){
+   return done('No imported Gmail messages are available to draft a reply to in this demo workspace. (Demo simulation)');
+  }
+  const replyText='Hi — thanks for checking in. Here is a quick status update: I am reviewing the launch plan items in OrbitDesk and will follow up shortly.';
+  const draft=store.atomic(()=>draftsSvc.create(target,replyText));
+  const bodyPreview=draft.body.length>280?draft.body.slice(0,279)+'…':draft.body;
+  pendingActions.push({kind:'confirm_send_draft',draftId:draft.id,to:draft.to,subject:draft.subject,bodyPreview,version:draft.version});
+  traces.push(makeTrace('create_reply_draft',{connectionId:target.connectionId,sourceId:target.id},'Draft reply created for '+draft.to.join(', ')+' — awaiting human review & send confirmation','needs_confirmation'));
+  return done('I prepared a reply draft for **'+draft.subject+'** to `'+draft.to.join(', ')+'`. Nothing has been sent — use **Review & send** on the approval card below when you are ready. (Demo simulation)',2);
+ }
+
+ // 3) Add upcoming deadline to writable calendar intent
+ if(/(add|schedule|put|sync)/.test(lower)&&/(calendar|deadline)/.test(lower)){
+  traces.push(makeTrace('list_calendars',{},'Listed '+allCalendars.length+' calendars ('+allCalendars.filter(c=>c.writable).length+' writable)','ok'));
+  traces.push(makeTrace('list_tasks',{status:'open'},'Listed '+tasks.filter(t=>t.status==='open').length+' open task(s)','ok'));
+  const writable=allCalendars.find(c=>c.writable);
+  const candidate=tasks.find(t=>t.status==='open'&&!t.importedUnreviewed&&(t.plannedDue??t.officialDue).kind!=='unknown');
+  if(!writable){
+   traces.push(makeTrace('add_to_calendar',{},'No writable calendar available','error'));
+   return done('No writable calendar is available in this workspace. (Demo simulation)',2);
+  }
+  if(!candidate){
+   return done('I checked your open tasks, but none are both reviewed and carrying a due date. Review an imported task or add a due date first before scheduling onto **'+writable.summary+'**. (Demo simulation)',2);
+  }
+  const override={mode:'automatic' as const,destinations:[{connectionId:writable.connectionId,calendarId:writable.id}]};
+  const updated=store.atomic(()=>tasksSvc.edit(candidate.id,candidate.version,{override}));
+  const reconciler=new CalendarReconciler(store,calendars,clock,ids);
+  const result=reconciler.reconcile(updated,override);
+  if(result.status==='blocked'||result.status==='conflict'||result.status==='unknown'){
+   traces.push(makeTrace('add_to_calendar',{taskId:candidate.id,connectionId:writable.connectionId,calendarId:writable.id},'Calendar reconcile '+result.status+': '+(result.error??'Could not schedule'),'error'));
+   return done('Could not schedule **'+candidate.title+'**: '+(result.error??result.status)+'. (Demo simulation)',2);
+  }
+  traces.push(makeTrace('add_to_calendar',{taskId:candidate.id,connectionId:writable.connectionId,calendarId:writable.id},'Scheduled "'+candidate.title+'" on "'+writable.summary+'"','ok'));
+  return done('Scheduled **'+candidate.title+'** onto your writable calendar **'+writable.summary+'** via the durable calendar reconciler. Read-only calendars were left untouched. (Demo simulation — no live Google Calendar event was created.)',2);
+ }
+
+ // 4) Create task intent
+ const createMatch=prompt.match(/(?:create|add|new)\s+(?:a\s+)?task(?:\s+to|\s*:\s*|\s+)(.+)/i);
+ if(createMatch&&createMatch[1]?.trim()){
+  const title=createMatch[1].trim().slice(0,180);
+  const task=store.atomic(()=>tasksSvc.create({title,notes:'Created via demo AI agent simulation.'}));
+  traces.push(makeTrace('create_task',{title:task.title},'Created task "'+task.title+'"','ok'));
+  return done('Created task **'+task.title+'** in your workspace. You can assign a due date or category anytime in Tasks. (Demo simulation)');
+ }
+
+ // 5) What needs review intent
+ if(/\b(review|pending|needs my|attention|todo|open tasks)\b/.test(lower)){
+  const open=tasks.filter(t=>t.status==='open');
+  const needsReview=open.filter(t=>t.importedUnreviewed||t.confidence==='review');
+  const drafts=store.list<{status:string;subject:string}>('drafts').map(r=>r.data).filter(d=>d.status==='draft');
+  traces.push(makeTrace('list_accounts',{},'Listed '+accounts.length+' connected account(s)','ok'));
+  traces.push(makeTrace('list_tasks',{status:'open'},'Found '+open.length+' open task(s) ('+needsReview.length+' need review)','ok'));
+  const lines=[
+   'Here is what needs your review (demo simulation):',
+   '',
+   '- **Tasks needing review:** '+needsReview.length+(needsReview.length?' ('+needsReview.slice(0,3).map(t=>t.title).join('; ')+')':''),
+   '- **Open tasks total:** '+open.length,
+   '- **Unsubmitted reply drafts:** '+drafts.length,
+   '',
+   'Google Classroom stays strictly read-only, and no email is ever sent without your confirmation.'
+  ];
+  return done(lines.join('\n'),2);
+ }
+
+ // 6) Default: Summarize Classroom, Gmail & workspace
+ const gmailCount=sources.filter(s=>s.type==='gmail').length;
+ const classroomCount=sources.filter(s=>s.type==='classroom').length;
+ const openCount=tasks.filter(t=>t.status==='open').length;
+ const reviewCount=tasks.filter(t=>t.status==='open'&&(t.importedUnreviewed||t.confidence==='review')).length;
+ const writableCount=allCalendars.filter(c=>c.writable).length;
+ traces.push(makeTrace('list_accounts',{},'Listed '+accounts.length+' connected account(s)','ok'));
+ traces.push(makeTrace('list_sources',{type:'all',limit:20},'Found '+sources.length+' source(s) ('+gmailCount+' Gmail, '+classroomCount+' Classroom)','ok'));
+ traces.push(makeTrace('list_tasks',{status:'open'},'Listed '+openCount+' open task(s) ('+reviewCount+' needing review)','ok'));
+ traces.push(makeTrace('list_calendars',{},'Listed '+allCalendars.length+' calendar(s) ('+writableCount+' writable)','ok'));
+
+ const topSources=sources.slice(0,3).map(s=>'- ['+s.type+'] '+s.title).join('\n');
+ const summary=[
+  'Here is a summary of your OrbitDesk workspace (**demo simulation** — no live API key used):',
+  '',
+  '- **Sources:** '+gmailCount+' Gmail message(s), '+classroomCount+' Classroom item(s) *(read-only)*',
+  '- **Tasks:** '+openCount+' open ('+reviewCount+' needing your review)',
+  '- **Calendars:** '+allCalendars.length+' total ('+writableCount+' writable)',
+  ...(topSources?['','**Recent items:**',topSources]:[]),
+  '',
+  'Try asking me to *add upcoming deadlines to Calendar*, *draft a reply to the latest email*, or *try writing to the read-only calendar*.'
+ ].join('\n');
+ return done(summary,2);
+}

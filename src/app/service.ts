@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {AppError,type Activity,type CalendarView,type ChatMessage,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type RecordStore,type ReplyDraft,type RpcResponse,type Settings,type SourceItem,type Task,type UiState,type Destination,type RouteDecision,type Category} from '../shared/contracts.js';
+import {AppError,type Activity,type AiBillingTier,type AiProviderId,type AiStatus,type CalendarView,type ChatMessage,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type RecordStore,type ReplyDraft,type RpcResponse,type Settings,type SourceItem,type Task,type UiState,type Destination,type RouteDecision,type Category} from '../shared/contracts.js';
 import {TaskService} from '../tasks/task-service.js';
 import {ConversationService} from '../conversations/conversations.js';
 import {DraftService} from '../conversations/drafts.js';
@@ -8,7 +8,10 @@ import {RoutingService,decideRoute,normalizeDecision} from '../routing/rules.js'
 import {CalendarReconciler} from '../routing/reconcile.js';
 import {SyncScheduler,type SyncPort,type SyncRound} from '../sync/scheduler.js';
 import {ExportService} from '../storage/exports.js';
-import {GroqClient,type GroqConfiguration} from '../ai/groq.js';
+import type {GroqConfiguration} from '../ai/groq.js';
+import {createAiProvider,validateAiConfig,type AiProvider,type AiProviderConfig} from '../ai/provider.js';
+import {DEFAULT_GEMINI_MODEL,GEMINI_MODELS} from '../ai/gemini.js';
+import {OrbitDeskAgent,extractActionableItems,scrubSecrets,type AgentRunResult} from '../ai/agent.js';
 import {AiProposalService} from '../ai/proposals.js';
 import {sourceKey} from '../tasks/correlate.js';
 import type {OAuthBroker} from '../accounts/oauth.js';
@@ -33,7 +36,10 @@ export interface AppServiceDeps {
  sendPort?:ReplySendPort; // Gmail send port; omitted => draft.send fails closed with no pending write
  syncPort?:SyncPort; // bounded import pages; omitted => sync commands fail closed
  calendars?:Pick<CalendarPort,'listCalendars'>; // calendar list port for preview verification and cache refresh; the reconcile stage additionally requires a full writable port (writableCalendarPort guard)
- aiConfig?:(settings:Settings)=>GroqConfiguration|null; // derives Groq config (key/model stay in restricted Script Properties, never Sheets)
+ aiConfig?:(settings:Settings)=>GroqConfiguration|AiProviderConfig|null; // derives Groq or multi-provider AI config (keys stay in restricted Script Properties, never Sheets)
+ aiProviderConfig?:(settings:Settings)=>AiProviderConfig|null; // explicit multi-provider BYOK AI config selector
+ aiStatus?:(settings:Settings)=>AiStatus; // non-secret AI provider readiness projection (booleans & model names only)
+ agentRunner?:(input:{conversationId:string;text:string;requestId:string;settings:Settings;history:ChatMessage[]})=>AgentRunResult; // optional local agent runner (e.g. demo simulation)
  setupChecks?:()=>string[]; // readiness seam (credentials, storage probe); a nonempty result sets app.setupRequired and app.storageReady=false
  mode?:'live'|'demo';
 }
@@ -69,6 +75,7 @@ const rule=z.object({
  conditions:z.object({sender:z.string().max(500).optional(),courseId:z.string().max(300).optional(),keyword:z.string().max(500).optional()}).strict(),
  decision
 }).strict();
+const aiModelPattern=/^[-A-Za-z0-9_/.]{1,100}$/;
 const settings=z.object({
  timeZone:z.string().min(1).max(100),
  automationEnabled:z.boolean(),
@@ -76,7 +83,11 @@ const settings=z.object({
  aiConsent:z.boolean(),
  accountDefaults:z.record(z.string().max(150),decision),
  retentionDays:z.number().int().min(1).max(3650),
- remindersCalendar:destinationSchema.nullable().optional()
+ remindersCalendar:destinationSchema.nullable().optional(),
+ aiProvider:z.enum(['gemini','groq']).optional(),
+ aiModel:z.string().regex(aiModelPattern).optional(),
+ aiBillingTier:z.enum(['free','byok_payg']).optional(),
+ aiAutoExtract:z.boolean().optional()
 }).strict();
 const envelope=z.object({type:z.string().max(60),requestId,payload:z.record(z.string(),z.unknown())}).strict();
 const commandSchemas:Record<string,z.ZodType>={
@@ -89,6 +100,7 @@ const commandSchemas:Record<string,z.ZodType>={
  'task.restore':z.object({id:recordId,version:z.number().int().positive()}).strict(),
  'conversation.create':z.object({title:z.string().max(200)}).strict(),
  'message.append':z.object({conversationId:recordId,text:z.string().max(12000)}).strict(),
+ 'agent.run':z.object({conversationId:recordId,text:z.string().min(1).max(12000)}).strict(),
  'draft.create':z.object({sourceId:recordId,connectionId:recordId,userContent:z.string().max(16000)}).strict(),
  'draft.save':z.object({id:recordId,version:z.number().int().positive(),to:z.array(z.string().max(254)).min(1).max(10),body:z.string().max(16000),userContent:z.string().max(16000)}).strict(),
  'draft.send':z.object({id:recordId,version:z.number().int().positive(),instruction:z.string().max(40)}).strict(),
@@ -108,14 +120,14 @@ const commandSchemas:Record<string,z.ZodType>={
 const labels:Record<string,string>={
  'rpc':'Request','state.get':'Workspace opened','sync.now':'Manual sync','scheduledSync':'Scheduled import',
  'task.create':'Task created','task.update':'Task updated','task.complete':'Task completed','task.dismiss':'Task dismissed','task.restore':'Task restored','task.addToCalendar':'Added to calendar','category.train':'Category rule saved',
- 'conversation.create':'Conversation created','message.append':'Message saved',
+ 'conversation.create':'Conversation created','message.append':'Message saved','agent.run':'AI agent ran',
  'draft.create':'Reply draft created','draft.save':'Reply draft saved','draft.send':'Reply send','draft.rephrase':'AI rephrase proposed',
  'account.connect':'Google authorization started','account.pause':'Account pause changed','account.disconnect':'Account disconnected',
  'route.save':'Routing rule saved','route.preview':'Route previewed','settings.save':'Settings saved',
  'export.create':'Workspace exported','import.preview':'Import preview created','import.apply':'Reviewed import applied'
 };
 // Policy/validation/conflict rejections are 'blocked'; everything else is an operational 'error'.
-const blockedCodes=new Set(['UNAUTHORIZED','INVALID_INPUT','INVALID_RECORD','INVALID_SOURCE','INVALID_DUE','INVALID_ROUTE','INVALID_IMPORT','INVALID_CAPABILITY','INVALID_EMAIL','INVALID_WORKFLOW','INVALID_CALLBACK','INVALID_HEADER','INVALID_CURSOR','NOT_FOUND','VERSION_CONFLICT','REMOTE_CONFLICT','DRAFT_LOCKED','SEND_INSTRUCTION_REQUIRED','USER_CONTENT_REQUIRED','REVIEW_REQUIRED','IDEMPOTENCY_CONFLICT','REQUEST_CONFLICT','STALE_PREVIEW','OFFICIAL_DUE_READ_ONLY','WRONG_IDENTITY','ACCOUNT_MISMATCH','WRONG_CALLBACK','STALE_CALLBACK','EXPIRED_CALLBACK','MANUAL_CONNECTION_REQUIRED','NO_CONNECTION','MISSING_PERMISSION','LINK_LIMIT','EXPORT_LIMIT','IMPORT_LIMIT','SYNC_CONTRACT','INVALID_BUDGET','UNKNOWN_COMMAND']);
+const blockedCodes=new Set(['UNAUTHORIZED','INVALID_INPUT','INVALID_RECORD','INVALID_SOURCE','INVALID_DUE','INVALID_ROUTE','INVALID_IMPORT','INVALID_CAPABILITY','INVALID_EMAIL','INVALID_WORKFLOW','INVALID_CALLBACK','INVALID_HEADER','INVALID_CURSOR','NOT_FOUND','VERSION_CONFLICT','REMOTE_CONFLICT','DRAFT_LOCKED','SEND_INSTRUCTION_REQUIRED','USER_CONTENT_REQUIRED','REVIEW_REQUIRED','IDEMPOTENCY_CONFLICT','REQUEST_CONFLICT','STALE_PREVIEW','OFFICIAL_DUE_READ_ONLY','WRONG_IDENTITY','ACCOUNT_MISMATCH','WRONG_CALLBACK','STALE_CALLBACK','EXPIRED_CALLBACK','MANUAL_CONNECTION_REQUIRED','NO_CONNECTION','MISSING_PERMISSION','LINK_LIMIT','EXPORT_LIMIT','IMPORT_LIMIT','SYNC_CONTRACT','INVALID_BUDGET','UNKNOWN_COMMAND','AI_DISABLED','AI_UNCONFIGURED','AI_RATE_LIMITED','CALENDAR_UNWRITABLE']);
 // Bounded post-sync reconcile pass: at most this many eligible tasks per sync round.
 const MAX_RECONCILE_TASKS=10;
 
@@ -149,14 +161,17 @@ export class AppService {
    if(type==='draft.send')return this.sendDraft(requestId,payload.data as {id:string;version:number;instruction:string});
    if(type==='sync.now')return this.manualSync();
    if(type==='task.addToCalendar')return this.addToCalendar(payload.data as {id:string;destination:Destination});
+   if(type==='agent.run')return this.runAgent(requestId,payload.data as {conversationId:string;text:string});
    const outcome=this.deps.store.atomic(()=>{const result=this.dispatch(type,requestId,payload.data as Record<string,unknown>);if(result.activity)this.writeActivity(result.activity);return result});
    return {ok:true,state:this.getUiState(),value:outcome.value};
   }catch(e){
    const error=e instanceof AppError?e:new AppError('INTERNAL_ERROR','The operation could not be completed');
-   this.failureActivity(type,error);
+   const cleanMessage=scrubSecrets(error.message,this.secretValues());
+   const cleanError=new AppError(error.code,cleanMessage,error.retryAfterSeconds);
+   this.failureActivity(type,cleanError);
    let state:UiState|undefined;
    try{state=this.getUiState()}catch{/* storage unavailable; typed error is still returned */}
-   return {ok:false,error:{code:error.code,message:error.message},...(state?{state}:{})};
+   return {ok:false,error:{code:cleanError.code,message:cleanError.message},...(state?{state}:{})};
   }
  }
 
@@ -190,8 +205,8 @@ export class AppService {
    .map(r=>({...r.data,id:r.id,at:typeof r.data.at==='string'?r.data.at:r.updatedAt}))
    .sort((a,b)=>a.at===b.at?0:(a.at<b.at?-1:1)); // newest last, stable for identical timestamps
   const sources=store.list<SourceItem>('sources').map(r=>r.data);
-  const config=this.deps.aiConfig?this.deps.aiConfig(settings):null;
-  const aiConfigured=Boolean(config&&config.apiKey&&config.model&&config.freePlanConfirmed===true);
+  const ai=this.resolveAiStatus(settings);
+  const aiConfigured=ai.configured;
   let setupRequired:string[]=[];
   try{setupRequired=this.deps.setupChecks?this.deps.setupChecks():[]}
   catch(e){setupRequired=[e instanceof AppError?e.message:'Setup could not be verified']}
@@ -199,7 +214,7 @@ export class AppService {
   // storage probe that fails, ...) marks the workspace setup-required and not ready.
   const storageReady=setupRequired.length===0;
   const categoryRules=this.tasks.listCategoryRules();
-  return {app:{mode:this.deps.mode??'live',owner:this.deps.owner,storageReady,aiConfigured,setupRequired},settings,accounts,calendars,tasks,conversations,messages,drafts,routes,activity,sources,categoryRules};
+  return {app:{mode:this.deps.mode??'live',owner:this.deps.owner,storageReady,aiConfigured,setupRequired,ai},settings,accounts,calendars,tasks,conversations,messages,drafts,routes,activity,sources,categoryRules};
  }
 
  // Read-only health projection: each account's lastSync comes from the
@@ -343,11 +358,96 @@ export class AppService {
   return {ok:true,state:this.getUiState(),value:draft};
  }
 
+ private runAgent(requestId:string,p:{conversationId:string;text:string}):RpcResponse {
+  // Runs outside an outer store.atomic so add_to_calendar can commit durable
+  // calendar_operation rows before invoking the calendar API.
+  const settings=this.readSettings();
+  const prompt=p.text.trim();
+  if(!prompt)throw new AppError('INVALID_INPUT','Enter a message for the AI agent');
+  const conversation=this.deps.store.get('conversations',p.conversationId);
+  if(!conversation)throw new AppError('NOT_FOUND','Conversation not found');
+
+  // Fail closed BEFORE appending a user message when running in live mode with AI disabled/unconfigured.
+  const liveProvider=this.deps.agentRunner?null:this.createProvider(settings);
+  const history=this.deps.store.list<ChatMessage>('messages').map(r=>r.data)
+   .filter(m=>m.conversationId===p.conversationId)
+   .sort((a,b)=>a.createdAt===b.createdAt?(Number((a as {sequence?:number}).sequence??0)-Number((b as {sequence?:number}).sequence??0)):(a.createdAt<b.createdAt?-1:1));
+
+  this.deps.store.atomic(()=>{
+   this.conversations.append(p.conversationId,requestId+':user','user',prompt);
+  });
+
+  const secrets=this.secretValues(settings);
+  const result:AgentRunResult=this.deps.agentRunner
+   ?this.deps.agentRunner({conversationId:p.conversationId,text:prompt,requestId,settings,history})
+   :new OrbitDeskAgent({
+     store:this.deps.store,
+     clock:this.deps.clock,
+     ids:this.deps.ids,
+     provider:liveProvider!,
+     owner:this.deps.owner,
+     accounts:this.deps.broker?this.deps.broker.listConnections(this.deps.owner).map(a=>this.withSyncHealth(a)):[],
+     calendars:this.deps.calendars,
+     settings,
+     secretValues:secrets
+    }).run({conversationId:p.conversationId,text:prompt,history});
+
+  const safeText=scrubSecrets(result.text.trim()||'Done.',secrets).slice(0,12000);
+  const assistantMessage=this.deps.store.atomic(()=>{
+   const base=this.conversations.append(p.conversationId,requestId+':assistant','assistant',safeText);
+   const row=this.deps.store.get<ChatMessage>('messages',base.id);
+   const enriched:ChatMessage={
+    ...(row?.data??base),
+    ...(result.toolTraces.length?{toolTraces:result.toolTraces}:{}),
+    ...(result.pendingActions.length?{pendingActions:result.pendingActions}:{}),
+    agentMeta:result.meta
+   };
+   const saved=this.deps.store.put('messages',base.id,enriched,row?.version??base.version);
+   this.writeActivity({
+    kind:'agent.run',
+    message:'AI agent ran ('+result.toolTraces.length+' tool call'+(result.toolTraces.length===1?'':'s')+(result.pendingActions.length?', '+result.pendingActions.length+' pending confirmation':'')+')',
+    status:result.toolTraces.some(t=>t.status==='error')?'blocked':'success'
+   });
+   return saved.data;
+  });
+  return {
+   ok:true,
+   state:this.getUiState(),
+   value:{
+    message:assistantMessage,
+    toolTraces:result.toolTraces,
+    pendingActions:result.pendingActions,
+    meta:result.meta,
+    roundsUsed:result.roundsUsed,
+    maxRoundsReached:result.maxRoundsReached
+   }
+  };
+ }
+
  private manualSync():RpcResponse {
   const outcome=this.deps.store.atomic(()=>{const result=this.runSyncRound(true);if(result.activity)this.writeActivity(result.activity);return result});
   this.refreshCalendars(); // best-effort calendar cache refresh after the round; failures never fail the sync
   this.reconcileAfterSync(outcome.stopped);
+  this.autoExtractAfterSync(outcome.stopped);
   return {ok:true,state:this.getUiState(),value:outcome.value};
+ }
+
+ private autoExtractAfterSync(stopped:string):void {
+  if(stopped!=='complete'&&stopped!=='time')return;
+  const settings=this.readSettings();
+  if(settings.aiAutoExtract!==true||settings.aiEnabled!==true||settings.aiConsent!==true)return;
+  try{
+   const provider=this.createProvider(settings);
+   const sources=this.deps.store.list<SourceItem>('sources').map(r=>r.data).slice(-8);
+   if(!sources.length)return;
+   const extracted=extractActionableItems(provider,sources,{maxItems:8});
+   if(extracted.errors.length)return;
+   this.writeActivity({
+    kind:'ai.extract',
+    message:'AI extracted '+extracted.candidateTasks.length+' candidate task'+(extracted.candidateTasks.length===1?'':'s')+' (review required; no email sent)',
+    status:'success'
+   });
+  }catch{/* auto-extract is strictly best-effort and never breaks sync */}
  }
 
  private runSyncRound(manual:boolean):{value:{status:string;pages:number;items:number;calls:number};activity?:ActivityDraft;stopped:string} {
@@ -535,11 +635,27 @@ export class AppService {
   try{new Intl.DateTimeFormat('en',{timeZone:input.timeZone}).format(0)}
   catch{throw new AppError('INVALID_INPUT','Enter a valid IANA time zone, such as Asia/Kolkata')}
   if(input.aiEnabled&&!input.aiConsent)throw new AppError('INVALID_INPUT','Give explicit data-processing consent before enabling AI');
+  if(input.aiProvider!==undefined&&input.aiProvider!=='gemini'&&input.aiProvider!=='groq')throw new AppError('INVALID_INPUT','Choose a supported AI provider (gemini or groq)');
+  if(input.aiBillingTier!==undefined&&input.aiBillingTier!=='free'&&input.aiBillingTier!=='byok_payg')throw new AppError('INVALID_INPUT','Choose a supported billing tier (free or byok_payg)');
+  if(input.aiModel!==undefined&&!aiModelPattern.test(input.aiModel))throw new AppError('INVALID_INPUT','Enter a valid model identifier');
   const accountDefaults:Record<string,ReturnType<typeof normalizeDecision>>={};
   for(const [connection,decision] of Object.entries(input.accountDefaults))accountDefaults[connection]=normalizeDecision(decision);
   const remindersCalendar=input.remindersCalendar?{connectionId:input.remindersCalendar.connectionId,calendarId:input.remindersCalendar.calendarId}:null;
   const row=this.deps.store.get<Settings>('settings','owner');
-  const saved=this.deps.store.put('settings','owner',{...input,accountDefaults,remindersCalendar},row?.version??null);
+  const next:Settings={
+   timeZone:input.timeZone,
+   automationEnabled:input.automationEnabled,
+   aiEnabled:input.aiEnabled,
+   aiConsent:input.aiConsent,
+   accountDefaults,
+   retentionDays:input.retentionDays,
+   remindersCalendar,
+   ...(input.aiProvider!==undefined?{aiProvider:input.aiProvider}:{}),
+   ...(input.aiModel!==undefined?{aiModel:input.aiModel}:{}),
+   ...(input.aiBillingTier!==undefined?{aiBillingTier:input.aiBillingTier}:{}),
+   ...(input.aiAutoExtract!==undefined?{aiAutoExtract:input.aiAutoExtract}:{})
+  };
+  const saved=this.deps.store.put('settings','owner',next,row?.version??null);
   return saved.data;
  }
 
@@ -547,6 +663,10 @@ export class AppService {
   const data=this.deps.store.get<Partial<Settings>>('settings','owner')?.data??{};
   const rc=data.remindersCalendar;
   const remindersCalendar=rc&&typeof rc.connectionId==='string'&&rc.connectionId&&typeof rc.calendarId==='string'&&rc.calendarId?{connectionId:rc.connectionId,calendarId:rc.calendarId}:null;
+  const aiProvider:AiProviderId|undefined=data.aiProvider==='gemini'||data.aiProvider==='groq'?data.aiProvider:undefined;
+  const aiBillingTier:AiBillingTier|undefined=data.aiBillingTier==='free'||data.aiBillingTier==='byok_payg'?data.aiBillingTier:undefined;
+  const aiModel=typeof data.aiModel==='string'&&aiModelPattern.test(data.aiModel)?data.aiModel:undefined;
+  const aiAutoExtract=typeof data.aiAutoExtract==='boolean'?data.aiAutoExtract:undefined;
   return {
    timeZone:typeof data.timeZone==='string'&&data.timeZone?data.timeZone:'Asia/Kolkata',
    automationEnabled:data.automationEnabled===true,
@@ -554,7 +674,11 @@ export class AppService {
    aiConsent:data.aiConsent===true,
    accountDefaults:data.accountDefaults&&typeof data.accountDefaults==='object'?data.accountDefaults:{},
    retentionDays:typeof data.retentionDays==='number'&&Number.isFinite(data.retentionDays)?data.retentionDays:90,
-   ...(remindersCalendar?{remindersCalendar}:{})
+   ...(remindersCalendar?{remindersCalendar}:{}),
+   ...(aiProvider?{aiProvider}:{}),
+   ...(aiModel?{aiModel}:{}),
+   ...(aiBillingTier?{aiBillingTier}:{}),
+   ...(aiAutoExtract!==undefined?{aiAutoExtract}:{})
   };
  }
 
@@ -574,11 +698,70 @@ export class AppService {
   return {ok:false,error:{code,message},...(state?{state}:{})};
  }
 
+ private resolveAiProviderConfig(settings:Settings):AiProviderConfig|null {
+  const raw=this.deps.aiProviderConfig?this.deps.aiProviderConfig(settings):(this.deps.aiConfig?this.deps.aiConfig(settings):null);
+  if(!raw)return null;
+  if('provider' in raw&&(raw.provider==='gemini'||raw.provider==='groq')){
+   const multi=raw as AiProviderConfig;
+   return {...multi,provider:multi.provider,billingTier:multi.billingTier??settings.aiBillingTier??'free'};
+  }
+  return {
+   provider:'groq',
+   enabled:raw.enabled,
+   consent:raw.consent,
+   apiKey:raw.apiKey,
+   model:raw.model,
+   billingTier:'free',
+   freePlanConfirmed:raw.freePlanConfirmed
+  };
+ }
+
+ private secretValues(settings?:Settings):string[] {
+  try{
+   const cfg=this.resolveAiProviderConfig(settings??this.readSettings());
+   return cfg?.apiKey?[cfg.apiKey]:[];
+  }catch{return []}
+ }
+
+ private resolveAiStatus(settings:Settings):AiStatus {
+  if(this.deps.aiStatus){
+   return {...this.deps.aiStatus(settings),managedPaygAvailable:false};
+  }
+  const config=this.resolveAiProviderConfig(settings);
+  const provider:AiProviderId=config?.provider??settings.aiProvider??'groq';
+  const tier:AiBillingTier=config?.billingTier??settings.aiBillingTier??'free';
+  const availableModels=provider==='gemini'?[...GEMINI_MODELS]:(config?.model?[config.model]:['llama-3.3-70b-versatile']);
+  const model=config?.model??settings.aiModel??(provider==='gemini'?DEFAULT_GEMINI_MODEL:'llama-3.3-70b-versatile');
+  const freePlanConfirmed=config?.freePlanConfirmed===true;
+  const paygConfirmed=config?.paygConfirmed===true;
+  const hasKey=Boolean(config?.apiKey&&!/[\r\n]/.test(config.apiKey));
+  const hasModel=Boolean(config?.model&&aiModelPattern.test(config.model));
+  const tierConfirmed=tier==='byok_payg'?paygConfirmed:freePlanConfirmed;
+  const configured=Boolean(hasKey&&hasModel&&tierConfirmed);
+  return {
+   provider,
+   model,
+   tier,
+   configured,
+   freePlanConfirmed,
+   paygConfirmed,
+   availableModels,
+   configuredProviders:configured?[provider]:[],
+   managedPaygAvailable:false
+  };
+ }
+
+ private createProvider(settings?:Settings):AiProvider {
+  if(!this.deps.aiProviderConfig&&!this.deps.aiConfig)throw new AppError('AI_DISABLED','AI assistance is not configured in this environment');
+  const config=this.resolveAiProviderConfig(settings??this.readSettings());
+  if(!config)throw new AppError('AI_DISABLED','Enable AI, give explicit processing consent and configure a BYOK API key first');
+  // Validate eagerly so agent.run fails closed BEFORE appending a user message.
+  validateAiConfig(config,config.provider==='gemini'?DEFAULT_GEMINI_MODEL:undefined);
+  return createAiProvider(this.deps.http,config);
+ }
+
  private ai():AiProposalService {
-  if(!this.deps.aiConfig)throw new AppError('AI_DISABLED','AI assistance is not configured in this environment');
-  const configuration=this.deps.aiConfig(this.readSettings());
-  if(!configuration)throw new AppError('AI_DISABLED','Enable AI, give explicit processing consent and configure an eligible free key first');
-  return new AiProposalService(new GroqClient(this.deps.http,configuration));
+  return new AiProposalService(this.createProvider());
  }
 
  private requireBroker():OAuthBroker {
