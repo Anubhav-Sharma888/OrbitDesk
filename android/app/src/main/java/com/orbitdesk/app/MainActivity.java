@@ -125,19 +125,6 @@ public class MainActivity extends Activity {
             return insets;
         });
 
-        // Light-mode status & navigation bar icons by default (matches Stitch #F7F9FF canvas).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                );
-            }
-        }
-
         // Slim non-overlapping utility strip shown ONLY in offline demo mode (above WebView).
         demoBar = new LinearLayout(this);
         demoBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -263,6 +250,21 @@ public class MainActivity extends Activity {
         ));
 
         setContentView(root);
+        // Apply light-mode status & navigation bar icons AFTER setContentView attaches DecorView (Android 16 safe).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.post(() -> {
+                if (getWindow().peekDecorView() == null) return;
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    controller.setSystemBarsAppearance(
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    );
+                }
+            });
+        }
         registerBackNavigation();
 
         Intent launchIntent = getIntent();
