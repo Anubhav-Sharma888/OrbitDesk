@@ -222,8 +222,10 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
   const antKey = 'sk-ant-WORKER_SECRET_KEY_777888';
   const { env, cookie } = await makeEdgeEnvWithTenant({
    ANTHROPIC_API_KEY: antKey,
+   ANTHROPIC_PAYG_CONFIRMED: 'true',
    AI_PROVIDER: 'openrouter',
    AI_API_KEY: 'sk-or-UNIFIED_SECRET_KEY_999',
+   OPENROUTER_FREE_PLAN_CONFIRMED: 'true',
    AI_BASE_URL: 'http://169.254.169.254/latest/meta-data' // MUST be rejected!
   });
 
@@ -286,7 +288,7 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
 
  it('routes remote MCP orbitdesk_update_settings and orbitdesk_run_agent across all 11 providers', async () => {
   const orKey = 'sk-or-MCP_SECRET_KEY_111222';
-  const { env, tenant } = await makeEdgeEnvWithTenant({ OPENROUTER_API_KEY: orKey });
+  const { env, tenant } = await makeEdgeEnvWithTenant({ OPENROUTER_API_KEY: orKey, OPENROUTER_FREE_PLAN_CONFIRMED: 'true' });
 
   const upd = await handleRemoteMcp(
    new Request('https://orbitdesk.example.workers.dev/mcp', {

@@ -724,7 +724,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
 
  it('runs orbitdesk_run_agent with Gemini header-only key and bounded tool loop', async () => {
   const secretKey = 'AIza_EDGE_TEST_KEY_SECRET_12345';
-  const env = makeEnv({ GEMINI_API_KEY: secretKey, GEMINI_MODEL: 'gemini-3.8-flash' });
+  const env = makeEnv({ GEMINI_API_KEY: secretKey, GEMINI_MODEL: 'gemini-3.8-flash', GEMINI_FREE_PLAN_CONFIRMED: 'true' });
   const flow = await completeOAuthFlow(env, { sub: 'sub-ai', email: 'owner@example.com' });
 
   await callMcp(env, flow.accessToken, {

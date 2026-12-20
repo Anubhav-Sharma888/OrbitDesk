@@ -38,7 +38,28 @@ crons = ["*/10 * * * *"]
 #   GOOGLE_CLIENT_ID       — Google Cloud OAuth 2.0 Web Client ID
 #   GOOGLE_CLIENT_SECRET   — Google Cloud OAuth 2.0 Web Client Secret
 #
-# Optional secrets:
-#   OWNER_EMAIL            — Required in self_hosted mode to lock access to your Google account
-#   GEMINI_API_KEY         — Google AI Studio BYOK key (sent via x-goog-api-key header only)
-#   GROQ_API_KEY           — Optional Groq BYOK key
+# Optional secrets (zero real keys in git; set via `wrangler secret put`):
+#   OWNER_EMAIL                 — Required in self_hosted mode to lock access to your Google account
+#   STORAGE_SPREADSHEET_ID      — Optional internal Sheets ID blocked from Sheets append writes
+#
+# BYOK AI Provider secrets (choose one or more; free tier & payg require explicit *_CONFIRMED="true"):
+#   AI_PROVIDER                 — Default provider id (gemini, openai, anthropic, groq, openrouter, ...)
+#   AI_FALLBACK_PROVIDERS       — Optional CSV fallback chain (same allowed billing tier only)
+#   AI_API_KEY / AI_API_KEYS    — Unified key or comma-separated pool for AI_PROVIDER / custom
+#   AI_BASE_URL                 — Required HTTPS FQDN when AI_PROVIDER = "custom"
+#   AI_MODEL                    — Optional default model override
+#   AI_BILLING_TIER             — "free" or "byok_payg"
+#   AI_FREE_PLAN_CONFIRMED      — "true" to confirm eligible free plan
+#   AI_PAYG_CONFIRMED           — "true" to confirm personal BYOK pay-as-you-go billing
+#
+# Dedicated provider keys (multi-key pools supported via *_API_KEYS CSV or *_API_KEY_2 / _3):
+#   GEMINI_API_KEY, GEMINI_API_KEYS, GEMINI_MODEL, GEMINI_FREE_PLAN_CONFIRMED, GEMINI_PAYG_CONFIRMED
+#   OPENAI_API_KEY, OPENAI_API_KEYS, OPENAI_MODEL, OPENAI_PAYG_CONFIRMED
+#   ANTHROPIC_API_KEY, ANTHROPIC_API_KEYS, ANTHROPIC_MODEL, ANTHROPIC_PAYG_CONFIRMED
+#   GROQ_API_KEY, GROQ_API_KEYS, GROQ_MODEL, GROQ_FREE_PLAN_CONFIRMED, GROQ_PAYG_CONFIRMED
+#   OPENROUTER_API_KEY, OPENROUTER_API_KEYS, OPENROUTER_MODEL, OPENROUTER_FREE_PLAN_CONFIRMED, OPENROUTER_PAYG_CONFIRMED
+#   DEEPSEEK_API_KEY, DEEPSEEK_API_KEYS, DEEPSEEK_MODEL, DEEPSEEK_PAYG_CONFIRMED
+#   MISTRAL_API_KEY, MISTRAL_API_KEYS, MISTRAL_MODEL, MISTRAL_FREE_PLAN_CONFIRMED, MISTRAL_PAYG_CONFIRMED
+#   XAI_API_KEY, XAI_API_KEYS, XAI_MODEL, XAI_PAYG_CONFIRMED
+#   TOGETHER_API_KEY, TOGETHER_API_KEYS, TOGETHER_MODEL, TOGETHER_PAYG_CONFIRMED
+#   FIREWORKS_API_KEY, FIREWORKS_API_KEYS, FIREWORKS_MODEL, FIREWORKS_PAYG_CONFIRMED

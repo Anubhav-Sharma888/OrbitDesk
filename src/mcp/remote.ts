@@ -42,6 +42,8 @@ import {
  PROVIDER_CATALOG,
  PROVIDER_IDS,
  isAiProviderId,
+ isRetryableQuotaError,
+ parseApiKeyPool,
  validateCustomBaseUrl,
  type AiMessage,
  type AiToolDefinition
@@ -1025,34 +1027,66 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    const envMap = ctx.env as unknown as Record<string, unknown>;
    const getEnv = (k: string): string | undefined => (typeof envMap[k] === 'string' && (envMap[k] as string).trim() ? (envMap[k] as string).trim() : undefined);
    const envProvider = getEnv('AI_PROVIDER');
-   const provider: AiProviderId = isAiProviderId(settings.aiProvider)
+   const primaryProvider: AiProviderId = isAiProviderId(settings.aiProvider)
     ? settings.aiProvider
     : isAiProviderId(envProvider)
       ? envProvider
       : 'gemini';
-   const meta = PROVIDER_CATALOG[provider];
-   const prefix = provider === 'custom' ? 'AI' : provider.toUpperCase();
-   const dedicatedKey = provider === 'custom' ? undefined : getEnv(meta.keyProperty);
-   const unifiedAllowed = provider === 'custom' || envProvider === provider;
-   const apiKey = dedicatedKey ?? (unifiedAllowed ? getEnv('AI_API_KEY') : undefined);
-   let baseUrl: string | undefined;
-   if (provider === 'custom') {
-    const rawUrl = getEnv('AI_BASE_URL');
-    if (rawUrl) {
-     try { baseUrl = validateCustomBaseUrl(rawUrl); } catch { baseUrl = undefined; }
+   const requestedTier = settings.aiBillingTier === 'byok_payg' || settings.aiBillingTier === 'free'
+    ? settings.aiBillingTier
+    : (getEnv('AI_BILLING_TIER') === 'byok_payg' ? 'byok_payg' : (PROVIDER_CATALOG[primaryProvider].supportsFreeTier ? 'free' : 'byok_payg'));
+
+   const resolveCandidate = (id: AiProviderId, isPrimary: boolean) => {
+    const meta = PROVIDER_CATALOG[id];
+    const prefix = id === 'custom' ? 'AI' : id.toUpperCase();
+    const unifiedAllowed = id === 'custom' || envProvider === id;
+    const single = id === 'custom' ? undefined : getEnv(meta.keyProperty);
+    const csv = id === 'custom' ? undefined : getEnv(`${prefix}_API_KEYS`);
+    const numbered = [getEnv(`${prefix}_API_KEY_2`), getEnv(`${prefix}_API_KEY_3`)];
+    const uSingle = unifiedAllowed ? getEnv('AI_API_KEY') : undefined;
+    const uCsv = unifiedAllowed ? getEnv('AI_API_KEYS') : undefined;
+    const uNum = unifiedAllowed ? [getEnv('AI_API_KEY_2'), getEnv('AI_API_KEY_3')] : [];
+    const apiKeys = parseApiKeyPool(single ?? uSingle, csv ?? uCsv, [...numbered, ...uNum]);
+    let baseUrl: string | undefined;
+    if (id === 'custom') {
+     const rawUrl = getEnv('AI_BASE_URL');
+     if (rawUrl) { try { baseUrl = validateCustomBaseUrl(rawUrl); } catch { baseUrl = undefined; } }
     }
-   }
-   if (!apiKey || (provider === 'custom' && !baseUrl)) {
+    const freeConfirmed = getEnv(`${prefix}_FREE_PLAN_CONFIRMED`) === 'true' || (unifiedAllowed && getEnv('AI_FREE_PLAN_CONFIRMED') === 'true');
+    const paygConfirmed = getEnv(`${prefix}_PAYG_CONFIRMED`) === 'true' || (unifiedAllowed && getEnv('AI_PAYG_CONFIRMED') === 'true');
+    const tierConfirmed = requestedTier === 'byok_payg' ? paygConfirmed : freeConfirmed;
+    const model = (isPrimary && settings.aiModel ? settings.aiModel : undefined) ?? getEnv(`${prefix}_MODEL`) ?? (unifiedAllowed ? getEnv('AI_MODEL') : undefined) ?? meta.defaultModel;
+    return { id, apiKeys, baseUrl, model, freeConfirmed, paygConfirmed, tierConfirmed, meta };
+   };
+
+   const primary = resolveCandidate(primaryProvider, true);
+   if (primary.apiKeys.length === 0 || (primary.id === 'custom' && !primary.baseUrl)) {
     throw new AppError(
      'AI_UNCONFIGURED',
-     `Configure ${meta.keyProperty}${provider === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} as an edge secret to run the AI agent`
+     `Configure ${primary.meta.keyProperty}${primary.id === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} as an edge secret to run the AI agent`
     );
    }
-   const model =
-    settings.aiModel ??
-    getEnv(`${prefix}_MODEL`) ??
-    (unifiedAllowed ? getEnv('AI_MODEL') : undefined) ??
-    meta.defaultModel;
+   if (!primary.tierConfirmed) {
+    throw new AppError(
+     'AI_DISABLED',
+     requestedTier === 'byok_payg'
+      ? `Set ${primary.id === 'custom' ? 'AI' : primary.id.toUpperCase()}_PAYG_CONFIRMED=true to confirm personal BYOK pay-as-you-go billing`
+      : `Set ${primary.id === 'custom' ? 'AI' : primary.id.toUpperCase()}_FREE_PLAN_CONFIRMED=true to confirm an eligible free plan`
+    );
+   }
+
+   const fallbackIds = (getEnv('AI_FALLBACK_PROVIDERS') ?? '')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter((s): s is AiProviderId => isAiProviderId(s) && s !== primary.id);
+   const candidates = [
+    primary,
+    ...fallbackIds
+     .map(id => resolveCandidate(id, false))
+     // NEVER silently fall back from free to payg; require matching tier confirmation.
+     .filter(c => c.apiKeys.length > 0 && (c.id !== 'custom' || Boolean(c.baseUrl)) && c.tierConfirmed)
+   ];
+
    const allowedSubTools = new Set([
     'orbitdesk_workspace_summary',
     'orbitdesk_list_tasks',
@@ -1072,19 +1106,37 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     { role: 'user', content: prompt }
    ];
    const toolTraces: { tool: string; status: 'ok' | 'error' }[] = [];
+   let usedProvider: AiProviderId = primary.id;
+   let usedModel = primary.model;
 
    for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
-    const turn = await callUniversalAiAsync({
-     provider,
-     apiKey,
-     model,
-     ...(baseUrl ? { baseUrl } : {}),
-     messages,
-     tools: toolDefs,
-     maxOutputTokens: 1500,
-     temperature: 0.2,
-     fetchImpl: ctx.fetchImpl
-    });
+    let turn;
+    let lastErr: unknown;
+    for (let i = 0; i < candidates.length; i++) {
+     const cand = candidates[i];
+     try {
+      turn = await callUniversalAiAsync({
+       provider: cand.id,
+       apiKey: cand.apiKeys[0],
+       apiKeys: cand.apiKeys.slice(1),
+       model: cand.model,
+       ...(cand.baseUrl ? { baseUrl: cand.baseUrl } : {}),
+       messages,
+       tools: toolDefs,
+       maxOutputTokens: 1500,
+       temperature: 0.2,
+       fetchImpl: ctx.fetchImpl,
+       now: () => ctx.nowMs
+      });
+      usedProvider = cand.id;
+      usedModel = cand.model;
+      break;
+     } catch (err) {
+      lastErr = err;
+      if (!isRetryableQuotaError(err) || i === candidates.length - 1) throw err;
+     }
+    }
+    if (!turn) throw lastErr ?? new AppError('AI_UNAVAILABLE', 'AI is unavailable');
     messages.push({ role: 'assistant', content: turn.text, ...(turn.toolCalls.length ? { toolCalls: turn.toolCalls } : {}) });
     if (!turn.toolCalls.length) {
      return { text: turn.text, model: turn.model, provider: turn.provider, roundsUsed: round + 1, toolTraces };
@@ -1123,8 +1175,8 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    }
    return {
     text: 'Stopped after reaching the 6-round tool limit.',
-    model,
-    provider,
+    model: usedModel,
+    provider: usedProvider,
     roundsUsed: MAX_AGENT_ROUNDS,
     toolTraces
    };

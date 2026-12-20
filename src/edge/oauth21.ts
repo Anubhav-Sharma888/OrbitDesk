@@ -166,8 +166,48 @@ function oauthError(error: string, description: string, status = 400): Response 
  return jsonResponse({ error, error_description: description }, status);
 }
 
+export const ANDROID_CLIENT_ID = 'orbitdesk-android';
+export const ANDROID_REDIRECT_URI = 'orbitdesk://auth';
+
+const ALL_LOGIN_CAPABILITIES: readonly Capability[] = [
+ 'mail.read',
+ 'mail.send',
+ 'calendar.list',
+ 'calendar.read',
+ 'calendar.write',
+ 'classroom.read',
+ 'tasks.read',
+ 'tasks.write',
+ 'drive.read',
+ 'docs.read',
+ 'docs.write',
+ 'sheets.read',
+ 'sheets.write',
+ 'contacts.read',
+ 'slides.read'
+];
+
+export function isSameOriginPost(request: Request, env: EdgeEnv): boolean {
+ const secFetchSite = (request.headers.get('sec-fetch-site') ?? '').trim().toLowerCase();
+ if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+  return false;
+ }
+ const origin = (request.headers.get('origin') ?? '').trim();
+ if (!origin) {
+  return true;
+ }
+ try {
+  const reqOrigin = new URL(origin).origin;
+  const expectedOrigin = new URL(normalizedBaseUrl(env)).origin;
+  return reqOrigin === expectedOrigin;
+ } catch {
+  return false;
+ }
+}
+
 export function isValidRedirectUri(raw: string): boolean {
  if (typeof raw !== 'string' || !raw || raw.length > 2048 || /[\s\r\n\0]/.test(raw)) return false;
+ if (raw === ANDROID_REDIRECT_URI) return true;
  if (raw.includes('#')) return false;
  let url: URL;
  try {
@@ -631,6 +671,21 @@ async function handleRegister(request: Request, env: EdgeEnv, nowMs: number): Pr
 
 async function getClient(env: EdgeEnv, clientId: string): Promise<{ row: OAuthClientRow; redirectUris: string[] } | null> {
  if (!clientId || clientId.length > 128) return null;
+ if (clientId === ANDROID_CLIENT_ID) {
+  return {
+   row: {
+    client_id: ANDROID_CLIENT_ID,
+    client_name: 'OrbitDesk Android',
+    redirect_uris_json: JSON.stringify([ANDROID_REDIRECT_URI]),
+    grant_types_json: JSON.stringify(['authorization_code', 'refresh_token']),
+    response_types_json: JSON.stringify(['code']),
+    token_endpoint_auth_method: 'none',
+    scope: SUPPORTED_SCOPES.join(' '),
+    created_at: new Date(0).toISOString()
+   },
+   redirectUris: [ANDROID_REDIRECT_URI]
+  };
+ }
  const row = await env.DB.prepare(
   'SELECT client_id, client_name, redirect_uris_json, grant_types_json, response_types_json, token_endpoint_auth_method, scope, created_at FROM oauth_clients WHERE client_id = ?'
  )
@@ -692,6 +747,9 @@ async function handleAuthorizeGet(url: URL, env: EdgeEnv): Promise<Response> {
 }
 
 async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ if (!isSameOriginPost(request, env)) {
+  return renderSimplePage('Cross-site request blocked', 'Please submit authorization from OrbitDesk directly.', 403);
+ }
  const params = await parseBodyParams(request);
  const clientId = params.client_id ?? '';
  const redirectUri = params.redirect_uri ?? '';
@@ -779,8 +837,134 @@ async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number
  return Response.redirect(googleUrl, 302);
 }
 
-async function handleWebLogin(env: EdgeEnv, nowMs: number): Promise<Response> {
- const capabilities: Capability[] = ['mail.read', 'calendar.list', 'calendar.read', 'calendar.write', 'classroom.read'];
+export async function createLinkAuthUrl(
+ env: EdgeEnv,
+ tenantId: string,
+ requestedCaps: Capability[],
+ hint?: string,
+ nowMs = Date.now()
+): Promise<{ authUrl: string; pendingId: string }> {
+ const allowedSet = new Set<Capability>(ALL_LOGIN_CAPABILITIES);
+ const capabilities = [...new Set(requestedCaps.filter(c => allowedSet.has(c)))];
+ if (capabilities.length === 0) {
+  throw new AppError('INVALID_CAPABILITY', 'Select at least one Google Workspace permission.');
+ }
+ const googleState = randomToken(32);
+ const stateHash = await sha256Hex(googleState);
+ const googleVerifier = randomToken(48);
+ const googleChallenge = await computeS256Challenge(googleVerifier);
+ const expiresAt = nowMs + PENDING_GOOGLE_TTL_MS;
+ const createdAt = new Date(nowMs).toISOString();
+ const cleanHint = hint && hint.trim().length <= 200 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint.trim()) ? hint.trim() : null;
+
+ await env.DB.prepare(
+  'INSERT INTO oauth_pending_google (state_hash, mode, client_id, redirect_uri, scope, code_challenge, code_challenge_method, client_state, resource, pkce_verifier, tenant_id, connection_hint, capabilities_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+ )
+  .bind(
+   stateHash,
+   'link',
+   null,
+   null,
+   SUPPORTED_SCOPES.join(' '),
+   null,
+   null,
+   null,
+   null,
+   googleVerifier,
+   tenantId,
+   cleanHint,
+   JSON.stringify(capabilities),
+   expiresAt,
+   createdAt
+  )
+  .run();
+
+ const baseUrl = normalizedBaseUrl(env);
+ const googleScopes = [...new Set(['openid', 'email', 'profile', ...scopesFor(capabilities)])];
+ const authUrl = buildGoogleAuthUrl({
+  clientId: env.GOOGLE_CLIENT_ID,
+  redirectUri: `${baseUrl}/oauth/google/callback`,
+  state: googleState,
+  codeChallenge: googleChallenge,
+  scopes: googleScopes,
+  loginHint: cleanHint ?? undefined
+ });
+ return { authUrl, pendingId: stateHash.slice(0, 16) };
+}
+
+function renderWebLoginPage(error?: string): Response {
+ const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sign in — OrbitDesk</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: radial-gradient(circle at top, #1f1b4b 0%, #090b16 58%); color: #f4f6ff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .card { width: 100%; max-width: 520px; background: rgba(17, 21, 39, 0.92); border: 1px solid rgba(139, 152, 255, 0.25); border-radius: 20px; padding: 28px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); }
+  h1 { margin: 0 0 8px; font-size: 22px; }
+  p { margin: 0 0 16px; color: #b9c1df; line-height: 1.5; font-size: 14px; }
+  fieldset { border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 12px; padding: 14px; margin: 0 0 18px; }
+  legend { font-size: 12px; font-weight: 600; color: #cbd5f5; padding: 0 6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+  .app-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: #e2e8f0; background: rgba(255,255,255,.03); border-radius: 10px; padding: 8px 10px; }
+  .app-row small { display: block; color: #94a3b8; font-size: 11px; margin-top: 2px; }
+  .safety { background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 12px; padding: 10px 12px; font-size: 12px; color: #a7f3d0; margin-bottom: 16px; }
+  .err { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(248, 113, 113, 0.4); border-radius: 10px; padding: 10px 12px; color: #fecaca; font-size: 13px; margin-bottom: 14px; }
+  button { width: 100%; border-radius: 12px; border: 0; padding: 12px 16px; font-size: 14px; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #006194, #006a61); color: #fff; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>Sign in to OrbitDesk</h1>
+    <p>Choose which Google Workspace apps to connect on this sign-in. You can connect additional accounts later inside <strong>Accounts</strong>.</p>
+    ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
+    <form method="post" action="/oauth/login">
+      <fieldset>
+        <legend>Google Workspace apps (all 9 available)</legend>
+        <div class="grid">
+          <label class="app-row"><input type="checkbox" name="cap_gmail_read" value="1" checked /><span><strong>Gmail (read)</strong><small>Sync messages &amp; deadlines</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_gmail_send" value="1" checked /><span><strong>Gmail (send*)</strong><small>Human-approved replies only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_calendar_write" value="1" checked /><span><strong>Calendar (R/W)</strong><small>Writable calendars only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_classroom_read" value="1" checked /><span><strong>Classroom (RO)</strong><small>Strictly read-only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_tasks_write" value="1" checked /><span><strong>Tasks (R/W)</strong><small>Google Tasks sync</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_drive_read" value="1" checked /><span><strong>Drive (RO)</strong><small>Metadata search only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_docs_write" value="1" checked /><span><strong>Docs (R/W)</strong><small>Read &amp; create Docs</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_sheets_write" value="1" checked /><span><strong>Sheets (R/W)</strong><small>Internal storage protected</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_contacts_read" value="1" checked /><span><strong>Contacts (RO)</strong><small>Read-only People lookup</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_slides_read" value="1" checked /><span><strong>Slides (RO)</strong><small>Read-only deck text</small></span></label>
+        </div>
+      </fieldset>
+      <div class="safety">Classroom, Drive, Contacts, and Slides are strictly read-only. Email sending always requires explicit human approval inside OrbitDesk.</div>
+      <button type="submit">Continue with Google</button>
+    </form>
+  </main>
+</body>
+</html>`;
+ return htmlResponse(html);
+}
+
+async function handleWebLoginGet(url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
+ if (url.searchParams.get('direct') === '1') {
+  return startWebLoginRedirect(env, [...ALL_LOGIN_CAPABILITIES], nowMs);
+ }
+ return renderWebLoginPage();
+}
+
+async function handleWebLoginPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ if (!isSameOriginPost(request, env)) {
+  return renderSimplePage('Cross-site request blocked', 'Please start sign-in from OrbitDesk directly.', 403);
+ }
+ const params = await parseBodyParams(request);
+ const caps = capabilitiesFromForm(params);
+ if (caps.length === 0) {
+  return renderWebLoginPage('Select at least one Google Workspace app to continue.');
+ }
+ return startWebLoginRedirect(env, caps, nowMs);
+}
+
+async function startWebLoginRedirect(env: EdgeEnv, capabilities: Capability[], nowMs: number): Promise<Response> {
  const googleState = randomToken(32);
  const stateHash = await sha256Hex(googleState);
  const googleVerifier = randomToken(48);
@@ -821,6 +1005,26 @@ async function handleWebLogin(env: EdgeEnv, nowMs: number): Promise<Response> {
   loginHint: effectiveMode(env) === 'self_hosted' ? env.OWNER_EMAIL : undefined
  });
  return Response.redirect(googleUrl, 302);
+}
+
+async function handleLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
+ let tenant = await authenticateSessionCookie(request, env, nowMs);
+ if (!tenant) {
+  const auth = request.headers.get('authorization') ?? '';
+  if (auth.toLowerCase().startsWith('bearer ')) {
+   tenant = await authenticateBearerToken(auth.slice(7).trim(), env, nowMs);
+  }
+ }
+ if (!tenant) {
+  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before linking another Google account.', 401);
+ }
+ const rawCaps = (url.searchParams.get('caps') ?? '').trim();
+ const requestedCaps = rawCaps
+  ? (rawCaps.split(',').map(c => c.trim()).filter(Boolean) as Capability[])
+  : [...ALL_LOGIN_CAPABILITIES];
+ const hint = url.searchParams.get('hint') ?? undefined;
+ const { authUrl } = await createLinkAuthUrl(env, tenant.tenantId, requestedCaps, hint, nowMs);
+ return Response.redirect(authUrl, 302);
 }
 
 async function handleGoogleCallback(
@@ -875,8 +1079,10 @@ async function handleGoogleCallback(
    fetchImpl: options.fetchImpl
   });
   identity = await fetchGoogleIdentity(tokens.accessToken, options.fetchImpl);
- } catch {
-  return renderSimplePage('Google sign-in failed', 'Could not verify your Google account. Please try again.', 502);
+ } catch (err) {
+  const codeLabel = err instanceof AppError ? err.code : 'GOOGLE_EXCHANGE_ERROR';
+  console.warn(`oauth google callback failed code=${codeLabel} mode=${pending.mode}`);
+  return renderSimplePage('Google sign-in failed', `Could not verify your Google account (${codeLabel}). Please try again.`, 502);
  }
 
  const email = identity.email.trim().toLowerCase();
@@ -885,55 +1091,72 @@ async function handleGoogleCallback(
  }
 
  const mode = effectiveMode(env);
- if (mode === 'self_hosted') {
-  const configuredOwner = env.OWNER_EMAIL?.trim().toLowerCase() ?? '';
-  if (!configuredOwner) {
-   return renderSimplePage(
-    'Owner configuration required',
-    'Set OWNER_EMAIL on this self-hosted OrbitDesk instance before signing in.',
-    403
-   );
-  }
-  if (email !== configuredOwner) {
-   return renderSimplePage(
-    'Owner access required',
-    'This self-hosted OrbitDesk instance is locked to its configured owner account.',
-    403
-   );
-  }
- }
-
- const existingTenant = await env.DB.prepare(
-  'SELECT tenant_id, email, name, created_at, updated_at, last_seen_at FROM tenants WHERE email = ?'
- )
-  .bind(email)
-  .first<TenantRow>();
-
  const iso = new Date(nowMs).toISOString();
  let tenantId: string;
- if (existingTenant) {
-  tenantId = existingTenant.tenant_id;
+
+ if (pending.mode === 'link' && pending.tenant_id) {
+  // Secondary/work/edu Google account linking attaches cleanly to the existing authenticated tenant.
+  const ownerTenant = await env.DB.prepare(
+   'SELECT tenant_id, email, name, created_at, updated_at, last_seen_at FROM tenants WHERE tenant_id = ?'
+  )
+   .bind(pending.tenant_id)
+   .first<TenantRow>();
+  if (!ownerTenant) {
+   return renderSimplePage('Tenant not found', 'Your OrbitDesk session expired before linking finished. Please sign in and retry.', 400);
+  }
+  tenantId = ownerTenant.tenant_id;
   await env.DB.prepare('UPDATE tenants SET updated_at = ?, last_seen_at = ? WHERE tenant_id = ?')
    .bind(iso, iso, tenantId)
    .run();
  } else {
-  if (mode === 'beta_multi_tenant') {
-   const countRow = await env.DB.prepare('SELECT COUNT(*) AS count FROM tenants').first<{ count: number }>();
-   const currentCount = Number(countRow?.count ?? 0);
-   if (currentCount >= maxBetaTenants(env)) {
+  if (mode === 'self_hosted') {
+   const configuredOwner = env.OWNER_EMAIL?.trim().toLowerCase() ?? '';
+   if (!configuredOwner) {
     return renderSimplePage(
-     'Beta capacity reached',
-     `This hosted OrbitDesk beta is currently capped at ${maxBetaTenants(env)} tenants. You can self-host OrbitDesk free on Cloudflare Workers.`,
+     'Owner configuration required',
+     'Set OWNER_EMAIL on this self-hosted OrbitDesk instance before signing in.',
+     403
+    );
+   }
+   if (email !== configuredOwner) {
+    return renderSimplePage(
+     'Owner access required',
+     'This self-hosted OrbitDesk instance is locked to its configured owner account.',
      403
     );
    }
   }
-  tenantId = 't_' + (await sha256Hex('google:' + identity.sub)).slice(0, 24);
-  await env.DB.prepare(
-   'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+
+  const existingTenant = await env.DB.prepare(
+   'SELECT tenant_id, email, name, created_at, updated_at, last_seen_at FROM tenants WHERE email = ?'
   )
-   .bind(tenantId, email, identity.name ?? null, iso, iso, iso)
-   .run();
+   .bind(email)
+   .first<TenantRow>();
+
+  if (existingTenant) {
+   tenantId = existingTenant.tenant_id;
+   await env.DB.prepare('UPDATE tenants SET updated_at = ?, last_seen_at = ? WHERE tenant_id = ?')
+    .bind(iso, iso, tenantId)
+    .run();
+  } else {
+   if (mode === 'beta_multi_tenant') {
+    const countRow = await env.DB.prepare('SELECT COUNT(*) AS count FROM tenants').first<{ count: number }>();
+    const currentCount = Number(countRow?.count ?? 0);
+    if (currentCount >= maxBetaTenants(env)) {
+     return renderSimplePage(
+      'Beta capacity reached',
+      `This hosted OrbitDesk beta is currently capped at ${maxBetaTenants(env)} tenants. You can self-host OrbitDesk free on Cloudflare Workers.`,
+      403
+     );
+    }
+   }
+   tenantId = 't_' + (await sha256Hex('google:' + identity.sub)).slice(0, 24);
+   await env.DB.prepare(
+    'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+   )
+    .bind(tenantId, email, identity.name ?? null, iso, iso, iso)
+    .run();
+  }
  }
 
  const capabilities: Capability[] = (() => {
@@ -1014,6 +1237,13 @@ async function handleGoogleCallback(
    }),
    302
   );
+ }
+
+ if (pending.mode === 'link') {
+  return new Response(null, {
+   status: 302,
+   headers: { Location: '/?view=accounts&linked=1' }
+  });
  }
 
  // Web UI login mode: mint HttpOnly session cookie (only SHA-256 hash in D1).
@@ -1210,6 +1440,9 @@ async function handleRevoke(request: Request, env: EdgeEnv, nowMs: number): Prom
 }
 
 async function handleLogout(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ if (!isSameOriginPost(request, env)) {
+  return jsonResponse({ error: 'csrf_blocked', error_description: 'Cross-site logout rejected' }, 403);
+ }
  const cookies = parseCookieHeader(request.headers.get('cookie'));
  const token = cookies[SESSION_COOKIE_NAME];
  if (token) {
@@ -1264,7 +1497,9 @@ export async function handleOAuthRequest(
  if (path === '/oauth/register' && method === 'POST') return handleRegister(request, env, nowMs);
  if (path === '/oauth/authorize' && method === 'GET') return handleAuthorizeGet(url, env);
  if (path === '/oauth/authorize' && method === 'POST') return handleAuthorizePost(request, env, nowMs);
- if (path === '/oauth/login' && method === 'GET') return handleWebLogin(env, nowMs);
+ if (path === '/oauth/login' && method === 'GET') return handleWebLoginGet(url, env, nowMs);
+ if (path === '/oauth/login' && method === 'POST') return handleWebLoginPost(request, env, nowMs);
+ if (path === '/oauth/link' && method === 'GET') return handleLinkGet(request, url, env, nowMs);
  if (path === '/oauth/logout' && method === 'POST') return handleLogout(request, env, nowMs);
  if (path === '/oauth/google/callback' && method === 'GET') {
   return handleGoogleCallback(url, env, options, nowMs);
@@ -1296,12 +1531,27 @@ export async function getGoogleAccessToken(
  if (!grant.refreshToken) {
   throw new AppError('REAUTH_REQUIRED', 'Google access token expired; reconnect your account');
  }
- const refreshed = await refreshGoogleToken({
-  clientId: env.GOOGLE_CLIENT_ID,
-  clientSecret: env.GOOGLE_CLIENT_SECRET,
-  refreshToken: grant.refreshToken,
-  fetchImpl: options.fetchImpl
- });
+ let refreshed;
+ try {
+  refreshed = await refreshGoogleToken({
+   clientId: env.GOOGLE_CLIENT_ID,
+   clientSecret: env.GOOGLE_CLIENT_SECRET,
+   refreshToken: grant.refreshToken,
+   fetchImpl: options.fetchImpl
+  });
+ } catch (err) {
+  if (err instanceof AppError && err.code === 'REAUTH_REQUIRED') {
+   try {
+    const store = await EdgeD1Store.load(env.DB, tenantId, { now: () => nowMs, iso: () => new Date(nowMs).toISOString() });
+    const row = store.get<ConnectionView>('edge_connections', connectionId);
+    if (row) {
+     store.put('edge_connections', connectionId, { ...row.data, status: 'reconnect', error: err.message }, row.version);
+     await store.flush();
+    }
+   } catch {/* best-effort status persistence */}
+  }
+  throw err;
+ }
  const updated: GoogleGrantRecord = {
   ...grant,
   accessToken: refreshed.accessToken,

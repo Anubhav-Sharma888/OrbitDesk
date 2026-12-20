@@ -9,7 +9,7 @@ import {GoogleCalendar} from '../providers/google-calendar.js';
 import {GmailReplyPort} from '../replies/send.js';
 import {ImportService} from '../sync/imports.js';
 import {TaskService} from '../tasks/task-service.js';
-import {AI_MODEL_PATTERN,PROVIDER_CATALOG,PROVIDER_IDS,isAiProviderId,validateCustomBaseUrl,type AiProviderConfig} from '../ai/provider.js';
+import {AI_MODEL_PATTERN,PROVIDER_CATALOG,PROVIDER_IDS,isAiProviderId,parseApiKeyPool,validateCustomBaseUrl,type AiProviderConfig} from '../ai/provider.js';
 import type {AiBillingTier,AiProviderId,AiProviderStatusItem,AiStatus,Clock,Codec,HttpPort,Ids,RecordStore,Capability,Settings} from '../shared/contracts.js';
 import type {OAuthBroker} from '../accounts/oauth.js';
 import type {SyncPort} from '../sync/scheduler.js';
@@ -39,15 +39,21 @@ function resolveSelectedProvider(secrets:ScriptSecrets,settings:Settings):AiProv
 function resolveProviderKeyAndFlags(secrets:ScriptSecrets,id:AiProviderId,selectedProp:string|null){
  const meta=PROVIDER_CATALOG[id];
  const prefix=providerPrefix(id);
- const dedicatedKey=id==='custom'?undefined:(secrets.get(meta.keyProperty)??undefined);
  const allowUnified=id==='custom'||selectedProp===id;
- const apiKey=dedicatedKey??(allowUnified?(secrets.get('AI_API_KEY')??undefined):undefined);
+ const dedicatedKey=id==='custom'?undefined:(secrets.get(meta.keyProperty)??undefined);
+ const dedicatedCsv=id==='custom'?undefined:(secrets.get(prefix+'_API_KEYS')??undefined);
+ const numbered=[secrets.get(prefix+'_API_KEY_2')??undefined,secrets.get(prefix+'_API_KEY_3')??undefined];
+ const unifiedSingle=allowUnified?(secrets.get('AI_API_KEY')??undefined):undefined;
+ const unifiedCsv=allowUnified?(secrets.get('AI_API_KEYS')??undefined):undefined;
+ const unifiedNumbered=allowUnified?[secrets.get('AI_API_KEY_2')??undefined,secrets.get('AI_API_KEY_3')??undefined]:[];
+ const keyPool=parseApiKeyPool(dedicatedKey??unifiedSingle,dedicatedCsv??unifiedCsv,[...numbered,...unifiedNumbered]);
+ const apiKey=keyPool[0];
  const baseUrl=id==='custom'?safeCustomBaseUrl(secrets.get('AI_BASE_URL')):undefined;
  const modelProp=secrets.get(prefix+'_MODEL')??(allowUnified?(secrets.get('AI_MODEL')??undefined):undefined);
  const tierProp=secrets.get(prefix+'_BILLING_TIER')??(allowUnified?(secrets.get('AI_BILLING_TIER')??undefined):undefined);
  const freePlanConfirmed=secrets.get(prefix+'_FREE_PLAN_CONFIRMED')==='true'||(allowUnified&&secrets.get('AI_FREE_PLAN_CONFIRMED')==='true');
  const paygConfirmed=secrets.get(prefix+'_PAYG_CONFIRMED')==='true'||(allowUnified&&secrets.get('AI_PAYG_CONFIRMED')==='true');
- return {apiKey,baseUrl,modelProp,tierProp,freePlanConfirmed,paygConfirmed};
+ return {apiKey,keyPool,baseUrl,modelProp,tierProp,freePlanConfirmed,paygConfirmed};
 }
 function resolveProviderConfig(secrets:ScriptSecrets,settings:Settings):AiProviderConfig {
  const provider=resolveSelectedProvider(secrets,settings);

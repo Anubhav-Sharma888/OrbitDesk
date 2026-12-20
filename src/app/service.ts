@@ -442,11 +442,27 @@ export class AppService {
    const sources=this.deps.store.list<SourceItem>('sources').map(r=>r.data).slice(-8);
    if(!sources.length)return;
    const extracted=extractActionableItems(provider,sources,{maxItems:8});
-   if(extracted.errors.length)return;
-   this.writeActivity({
-    kind:'ai.extract',
-    message:'AI extracted '+extracted.candidateTasks.length+' candidate task'+(extracted.candidateTasks.length===1?'':'s')+' (review required; no email sent)',
-    status:'success'
+   if(extracted.errors.length||!extracted.candidateTasks.length)return;
+   const existingTitles=new Set(this.tasks.list().map(t=>t.title.trim().toLowerCase()));
+   let createdCount=0;
+   this.deps.store.atomic(()=>{
+    for(const candidate of extracted.candidateTasks.slice(0,5)){
+     const title=candidate.title.trim();
+     const norm=title.toLowerCase();
+     if(!title||existingTitles.has(norm))continue;
+     existingTitles.add(norm);
+     const created=this.tasks.create({title:title.slice(0,300),notes:candidate.notes.slice(0,4000)});
+     const row=this.deps.store.get<Task>('tasks',created.id);
+     if(row){
+      this.deps.store.put('tasks',created.id,{...row.data,status:'open',confidence:'review',flagReason:'AI extracted candidate — review before scheduling',importedUnreviewed:true},row.version);
+     }
+     createdCount++;
+    }
+    this.writeActivity({
+     kind:'ai.extract',
+     message:'AI extracted '+createdCount+' new candidate task'+(createdCount===1?'':'s')+' into review queue (no email sent)',
+     status:'success'
+    });
    });
   }catch{/* auto-extract is strictly best-effort and never breaks sync */}
  }

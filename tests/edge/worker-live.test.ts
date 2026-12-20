@@ -1,0 +1,351 @@
+import { describe, expect, it } from 'vitest';
+import { InMemoryD1Database } from '../../src/edge/in-memory-d1.js';
+import { EdgeD1Store, EdgeSecretVault, randomToken, sha256Hex } from '../../src/edge/d1-store.js';
+import {
+ ANDROID_CLIENT_ID,
+ ANDROID_REDIRECT_URI,
+ SESSION_COOKIE_NAME,
+ computeS256Challenge,
+ createSessionToken,
+ handleOAuthRequest,
+ isValidRedirectUri
+} from '../../src/edge/oauth21.js';
+import { handleEdgeRequest } from '../../src/edge/worker.js';
+import type { EdgeEnv, GoogleGrantRecord } from '../../src/edge/types.js';
+import type { ConnectionView } from '../../src/shared/contracts.js';
+
+const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const MASTER_KEY = 'worker-live-suite-master-key-32-bytes';
+const OWNER = 'owner@example.com';
+
+async function setupEnv(overrides: Partial<EdgeEnv> = {}) {
+ const env: EdgeEnv = {
+  DB: new InMemoryD1Database(),
+  ORBITDESK_MODE: 'self_hosted',
+  ORBITDESK_BASE_URL: BASE_URL,
+  ORBITDESK_MASTER_KEY: MASTER_KEY,
+  OWNER_EMAIL: OWNER,
+  GOOGLE_CLIENT_ID: 'gcid',
+  GOOGLE_CLIENT_SECRET: 'gsec',
+  ...overrides
+ };
+ const iso = new Date().toISOString();
+ await env.DB.prepare(
+  'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+ ).bind('t_owner', OWNER, 'Owner', iso, iso, iso).run();
+ const session = await createSessionToken(env, 't_owner');
+ return { env, cookie: `${SESSION_COOKIE_NAME}=${session.token}`, tenantId: 't_owner' };
+}
+
+async function seedConnection(env: EdgeEnv, tenantId: string, connId: string, email: string, capabilities: ConnectionView['capabilities']) {
+ const iso = new Date().toISOString();
+ const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+ const grant: GoogleGrantRecord = {
+  connectionId: connId,
+  email,
+  sub: connId,
+  accessToken: 'at-' + connId,
+  refreshToken: 'rt-' + connId,
+  expiresAt: Date.now() + 3600_000,
+  scopes: [],
+  capabilities,
+  updatedAt: iso
+ };
+ await vault.setJson(`grant:${connId}`, grant);
+ const store = await EdgeD1Store.load(env.DB, tenantId);
+ store.put<ConnectionView>('edge_connections', connId, {
+  id: connId, email, label: email, status: 'active', capabilities, paused: false, backgroundReady: true
+ }, null);
+ await store.flush();
+}
+
+describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool, Android PKCE)', () => {
+ it('sync.now imports real tasks using sourceKey() so draft.create finds Gmail messages', async () => {
+  const { env, cookie, tenantId } = await setupEnv();
+  await seedConnection(env, tenantId, 'g_personal', OWNER, ['mail.read', 'mail.send', 'calendar.list']);
+
+  const mockFetch: typeof fetch = async input => {
+   const url = String(input);
+   if (url.includes('/gmail/v1/users/me/profile')) {
+    return new Response(JSON.stringify({ historyId: 'h1' }), { status: 200 });
+   }
+   if (url.includes('/gmail/v1/users/me/messages?')) {
+    return new Response(JSON.stringify({ messages: [{ id: 'msg1' }] }), { status: 200 });
+   }
+   if (url.includes('/gmail/v1/users/me/messages/msg1')) {
+    const bodyData = Buffer.from('Please submit assignment 3 by 2026-12-28.', 'utf8').toString('base64url');
+    return new Response(
+     JSON.stringify({
+      id: 'msg1',
+      threadId: 'th1',
+      internalDate: String(Date.parse('2026-12-20T00:00:00Z')),
+      payload: {
+       mimeType: 'text/plain',
+       headers: [
+        { name: 'Subject', value: 'Assignment 3 deadline' },
+        { name: 'From', value: 'Prof <prof@uni.edu>' },
+        { name: 'Message-ID', value: '<m1@uni.edu>' }
+       ],
+       body: { data: bodyData }
+      }
+     }),
+     { status: 200 }
+    );
+   }
+   if (url.includes('/calendarList')) {
+    return new Response(
+     JSON.stringify({ items: [{ id: 'primary@group.calendar.google.com', summary: 'Primary', accessRole: 'owner' }] }),
+     { status: 200 }
+    );
+   }
+   return new Response('unexpected ' + url, { status: 500 });
+  };
+
+  const syncRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ type: 'sync.now', requestId: 'sync-1', payload: {} })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch }
+  );
+  const syncJson = (await syncRes.json()) as any;
+  expect(syncJson.ok).toBe(true);
+  expect(syncJson.state.sources).toHaveLength(1);
+  expect(syncJson.state.tasks.length).toBeGreaterThanOrEqual(1);
+  expect(syncJson.state.calendars).toHaveLength(1);
+
+  // Confirm canonical calendar key (hashed, no '@' in key)
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  expect(store.list('calendars')[0].id).toMatch(/^cal:g_personal:[a-f0-9]+$/);
+  expect(store.get('sources', 'gmail:g_personal:msg1')).not.toBeNull();
+
+  // draft.create finds the Worker-synced Gmail source via sourceKey()!
+  const draftRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({
+     type: 'draft.create',
+     requestId: 'draft-1',
+     payload: { connectionId: 'g_personal', sourceId: 'msg1', userContent: 'Got it, submitting soon!' }
+    })
+   }),
+   env
+  );
+  const draftJson = (await draftRes.json()) as any;
+  expect(draftJson.ok).toBe(true);
+  expect(draftJson.value.status).toBe('draft');
+ });
+
+ it('supports account.connect -> secondary Google account link under the same tenant', async () => {
+  const { env, cookie, tenantId } = await setupEnv();
+  const connRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({
+     type: 'account.connect',
+     requestId: 'conn-1',
+     payload: { capabilities: ['classroom.read', 'mail.read'], email: 'student@college.edu' }
+    })
+   }),
+   env
+  );
+  const connJson = (await connRes.json()) as any;
+  expect(connJson.ok).toBe(true);
+  const authUrl = new URL(connJson.value.authUrl);
+  const state = authUrl.searchParams.get('state')!;
+  expect(authUrl.hostname).toBe('accounts.google.com');
+
+  // Complete callback with a DIFFERENT Google email (secondary account!) in self_hosted mode
+  const cb = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/google/callback?state=${encodeURIComponent(state)}&code=gc-edu`),
+   env,
+   {
+    fetchImpl: (async (input: RequestInfo | URL) => {
+     const url = String(input);
+     if (url.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'edu-at', refresh_token: 'edu-rt', expires_in: 3600 }), { status: 200 });
+     }
+     return new Response(JSON.stringify({ sub: 'edu-sub-99', email: 'student@college.edu', email_verified: true, name: 'Uni Student' }), { status: 200 });
+    }) as typeof fetch
+   }
+  );
+  expect(cb?.status).toBe(302);
+  expect(cb!.headers.get('location')).toBe('/?view=accounts&linked=1');
+
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  expect(store.list('edge_connections')).toHaveLength(1);
+  const tenants = await env.DB.prepare('SELECT COUNT(*) AS count FROM tenants').first<{ count: number }>();
+  expect(Number(tenants?.count)).toBe(1);
+ });
+
+ it('supports pre-registered orbitdesk-android client with exact orbitdesk://auth PKCE redirect only', async () => {
+  expect(isValidRedirectUri(ANDROID_REDIRECT_URI)).toBe(true);
+  expect(isValidRedirectUri('orbitdesk://evil')).toBe(false);
+  expect(isValidRedirectUri('orbitdesk://auth/extra')).toBe(false);
+  expect(isValidRedirectUri('orbitdesk://auth#frag')).toBe(false);
+
+  const { env } = await setupEnv();
+  const verifier = randomToken(36);
+  const challenge = await computeS256Challenge(verifier);
+  const consent = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/authorize?response_type=code&client_id=${ANDROID_CLIENT_ID}&redirect_uri=${encodeURIComponent(ANDROID_REDIRECT_URI)}&code_challenge=${challenge}&code_challenge_method=S256&state=and1`),
+   env
+  );
+  expect(consent?.status).toBe(200);
+  expect(await consent!.text()).toContain('OrbitDesk Android');
+
+  const post = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE_URL },
+    body: new URLSearchParams({
+     client_id: ANDROID_CLIENT_ID,
+     redirect_uri: ANDROID_REDIRECT_URI,
+     code_challenge: challenge,
+     code_challenge_method: 'S256',
+     state: 'and1',
+     decision: 'approve',
+     cap_gmail_read: '1'
+    }).toString()
+   }),
+   env
+  );
+  const googleState = new URL(post!.headers.get('location')!).searchParams.get('state')!;
+  const cb = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/google/callback?state=${encodeURIComponent(googleState)}&code=gc`),
+   env,
+   {
+    fetchImpl: (async (input: RequestInfo | URL) => {
+     const url = String(input);
+     if (url.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'at', expires_in: 3600 }), { status: 200 });
+     }
+     return new Response(JSON.stringify({ sub: 's-owner', email: OWNER, email_verified: true }), { status: 200 });
+    }) as typeof fetch
+   }
+  );
+  const appRedirect = new URL(cb!.headers.get('location')!);
+  expect(appRedirect.protocol).toBe('orbitdesk:');
+  expect(appRedirect.searchParams.get('state')).toBe('and1');
+  const code = appRedirect.searchParams.get('code')!;
+
+  const token = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'authorization_code',
+     code,
+     client_id: ANDROID_CLIENT_ID,
+     redirect_uri: ANDROID_REDIRECT_URI,
+     code_verifier: verifier
+    }).toString()
+   }),
+   env
+  );
+  expect(token?.status).toBe(200);
+ });
+
+ it('blocks cross-site CSRF POST requests on cookie-authenticated /api/rpc and /api/drafts/send', async () => {
+  const { env, cookie } = await setupEnv();
+  const rpcCsrf = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://evil.example' },
+    body: JSON.stringify({ type: 'state.get', requestId: 'r1', payload: {} })
+   }),
+   env
+  );
+  expect(rpcCsrf.status).toBe(403);
+
+  const sendCsrf = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/drafts/send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://evil.example', 'X-OrbitDesk-Confirm': 'send' },
+    body: JSON.stringify({ id: 'd1', version: 1, confirm: true, instruction: 'send' })
+   }),
+   env
+  );
+  expect(sendCsrf.status).toBe(403);
+ });
+
+ it('enforces explicit billing confirmation, async draft.rephrase, multi-key 429 failover, and disconnect revoke', async () => {
+  // Missing GEMINI_FREE_PLAN_CONFIRMED fails closed even when GEMINI_API_KEY exists!
+  const unconfirmed = await setupEnv({ GEMINI_API_KEY: 'AIza_KEY_ONE_111111' });
+  await unconfirmed.env.DB.prepare('INSERT INTO records (tenant_id, kind, id, version, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?)')
+   .bind(unconfirmed.tenantId, 'settings', 'owner', 1, new Date().toISOString(), JSON.stringify({ timeZone: 'Asia/Kolkata', automationEnabled: false, aiEnabled: true, aiConsent: true, accountDefaults: {}, retentionDays: 90, aiProvider: 'gemini', aiBillingTier: 'free' }))
+   .run();
+  const stRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: unconfirmed.cookie },
+    body: JSON.stringify({ type: 'state.get', requestId: 's1', payload: {} })
+   }),
+   unconfirmed.env
+  );
+  expect(((await stRes.json()) as any).state.app.ai.configured).toBe(false);
+
+  // Confirmed multi-key pool fails over on 429 -> second key succeeds for draft.rephrase!
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEYS: 'AIza_KEY_ONE_111111,AIza_KEY_TWO_222222',
+   GEMINI_FREE_PLAN_CONFIRMED: 'true'
+  });
+  await seedConnection(env, tenantId, 'g_1', OWNER, ['mail.read']);
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', { timeZone: 'Asia/Kolkata', automationEnabled: false, aiEnabled: true, aiConsent: true, accountDefaults: {}, retentionDays: 90, aiProvider: 'gemini', aiBillingTier: 'free' }, null);
+  store.put('drafts', 'd1', { id: 'd1', version: 1, connectionId: 'g_1', sourceId: 'm1', threadId: 'th1', messageId: '<m@e>', references: '<m@e>', subject: 'Hello', to: ['a@b.com'], body: 'Source text', userContent: 'I will reply tomorrow', status: 'draft', rephrased: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, null);
+  await store.flush();
+
+  const seenKeys: string[] = [];
+  let revokedToken = '';
+  const mockFetch: typeof fetch = async (input, init) => {
+   const url = String(input);
+   if (url.includes('oauth2.googleapis.com/revoke')) {
+    revokedToken = String(init?.body ?? '');
+    return new Response('', { status: 200 });
+   }
+   const key = new Headers(init?.headers).get('x-goog-api-key') ?? '';
+   seenKeys.push(key);
+   if (key === 'AIza_KEY_ONE_111111') {
+    return new Response('{}', { status: 429, headers: { 'retry-after': '30' } });
+   }
+   return new Response(
+    JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify({ summary: 'Polished', tasks: [], replyText: 'Thank you — I will reply tomorrow.' }) }] }, finishReason: 'STOP' }] }),
+    { status: 200 }
+   );
+  };
+
+  const rephraseRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ type: 'draft.rephrase', requestId: 'rp1', payload: { id: 'd1', version: 1, tone: 'formal' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch }
+  );
+  const rephraseJson = (await rephraseRes.json()) as any;
+  expect(rephraseJson.ok).toBe(true);
+  expect(rephraseJson.value.replyText).toContain('reply tomorrow');
+  expect(seenKeys).toEqual(['AIza_KEY_ONE_111111', 'AIza_KEY_TWO_222222']);
+  expect(JSON.stringify(rephraseJson)).not.toContain('AIza_KEY_ONE_111111');
+  expect(JSON.stringify(rephraseJson)).not.toContain('AIza_KEY_TWO_222222');
+
+  // account.disconnect calls Google revoke endpoint cleanly
+  const discRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ type: 'account.disconnect', requestId: 'disc1', payload: { id: 'g_1' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch }
+  );
+  expect(((await discRes.json()) as any).ok).toBe(true);
+  expect(revokedToken).toContain('token=rt-g_1');
+ });
+});
