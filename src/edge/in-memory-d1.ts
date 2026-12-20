@@ -73,7 +73,7 @@ function matchesLike(value: unknown, pattern: string): boolean {
  if (value === null || value === undefined) return false;
  const str = String(value);
  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.');
- return new RegExp(`^${escaped}$`).test(str);
+ return new RegExp(`^${escaped}$`, 'i').test(str);
 }
 
 function splitLogicalAnd(clause: string): string[] {

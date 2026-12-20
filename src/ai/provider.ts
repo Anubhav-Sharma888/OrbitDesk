@@ -70,8 +70,8 @@ export const PROVIDER_CATALOG: Record<AiProviderId, ProviderMeta> = {
   id: 'openai',
   label: 'OpenAI',
   protocol: 'openai_compat',
-  defaultModel: 'gpt-4.1-mini',
-  models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'o4-mini'],
+  defaultModel: 'gpt-6.2-sol',
+  models: ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.3-astra'],
   baseUrl: 'https://api.openai.com/v1',
   host: 'api.openai.com',
   keyProperty: 'OPENAI_API_KEY',
@@ -82,11 +82,12 @@ export const PROVIDER_CATALOG: Record<AiProviderId, ProviderMeta> = {
   id: 'anthropic',
   label: 'Anthropic (Claude)',
   protocol: 'anthropic',
-  defaultModel: 'claude-sonnet-4-20250514',
+  defaultModel: 'claude-sonnet-5-5',
   models: [
-   'claude-sonnet-4-20250514',
-   'claude-3-5-haiku-latest',
-   'claude-opus-4-20250514'
+   'claude-sonnet-5-5',
+   'claude-haiku-5-5',
+   'claude-opus-5-5',
+   'claude-fable-5-2'
   ],
   baseUrl: 'https://api.anthropic.com/v1',
   host: 'api.anthropic.com',
@@ -98,11 +99,11 @@ export const PROVIDER_CATALOG: Record<AiProviderId, ProviderMeta> = {
   id: 'groq',
   label: 'Groq',
   protocol: 'openai_compat',
-  defaultModel: 'llama-3.3-70b-versatile',
+  defaultModel: 'openai/gpt-oss-120b',
   models: [
-   'llama-3.3-70b-versatile',
-   'llama-3.1-8b-instant',
-   'mixtral-8x7b-32768'
+   'openai/gpt-oss-120b',
+   'openai/gpt-oss-20b',
+   'qwen/qwen3.8-27b'
   ],
   baseUrl: 'https://api.groq.com/openai/v1',
   host: 'api.groq.com',
@@ -114,12 +115,12 @@ export const PROVIDER_CATALOG: Record<AiProviderId, ProviderMeta> = {
   id: 'openrouter',
   label: 'OpenRouter',
   protocol: 'openai_compat',
-  defaultModel: 'openai/gpt-4.1-mini',
+  defaultModel: 'google/gemini-3.8-flash',
   models: [
-   'openai/gpt-4.1-mini',
-   'anthropic/claude-sonnet-4',
-   'google/gemini-2.5-flash',
-   'meta-llama/llama-3.3-70b-instruct:free'
+   'google/gemini-3.8-flash',
+   'anthropic/claude-sonnet-5-5',
+   'openai/gpt-6.2-sol',
+   'openai/gpt-oss-120b:free'
   ],
   baseUrl: 'https://openrouter.ai/api/v1',
   host: 'openrouter.ai',
@@ -402,6 +403,150 @@ export function clampMaxOutputTokens(value: unknown, fallback = 2048): number {
  return typeof value === 'number' && Number.isFinite(value) && value > 0
   ? Math.max(1, Math.min(Math.floor(value), 8192))
   : fallback;
+}
+
+export function sanitizeAiStatusError(
+ status: number,
+ headers?: Record<string, string>,
+ model?: string
+): AppError {
+ if (status === 429) {
+  return new AppError(
+   'AI_RATE_LIMITED',
+   'AI usage limit reached; structured sync remains usable',
+   parseRetryAfter(headers)
+  );
+ }
+ if (status === 401 || status === 403) {
+  return new AppError(
+   'AI_AUTH_FAILED',
+   'AI provider rejected the configured API key (HTTP ' + status + '); verify the key and billing tier'
+  );
+ }
+ if (status === 404) {
+  const safeModel = model && AI_MODEL_PATTERN.test(model) ? ` "${model}"` : '';
+  return new AppError(
+   'AI_MODEL_NOT_FOUND',
+   `AI model${safeModel} was not found by the provider (HTTP 404); update AI_MODEL in Settings`
+  );
+ }
+ if (status === 400) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected the request payload (HTTP 400); verify the selected model supports tools/JSON'
+  );
+ }
+ if (status === 502 || status === 503) {
+  return new AppError(
+   'AI_UNAVAILABLE',
+   'AI provider is temporarily unavailable (HTTP ' + status + '); structured sync remains usable',
+   parseRetryAfter(headers)
+  );
+ }
+ return new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+}
+
+export function parseApiKeyPool(
+ single?: string,
+ multiCsv?: string,
+ numbered?: (string | undefined)[]
+): string[] {
+ const out: string[] = [];
+ const seen = new Set<string>();
+ const push = (raw: string | undefined): void => {
+  if (typeof raw !== 'string') return;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed) || seen.has(trimmed)) return;
+  seen.add(trimmed);
+  out.push(trimmed);
+ };
+ push(single);
+ if (typeof multiCsv === 'string' && multiCsv.trim()) {
+  for (const part of multiCsv.split(',')) push(part);
+ }
+ if (Array.isArray(numbered)) {
+  for (const item of numbered) push(item);
+ }
+ return out;
+}
+
+export function isRetryableQuotaError(error: unknown): boolean {
+ if (!(error instanceof AppError)) return false;
+ if (error.code === 'AI_RATE_LIMITED') return true;
+ if (error.code === 'AI_UNAVAILABLE') {
+  return /\bHTTP (?:429|502|503)\b/i.test(error.message);
+ }
+ return false;
+}
+
+export async function runWithKeyPoolFailover<T>(
+ keys: string[],
+ run: (apiKey: string, keyIndex: number) => Promise<T>,
+ options: {
+  cooldowns?: Map<string, number>;
+  now?: () => number;
+  onFailover?: (info: { keyIndex: number; retryAfterSeconds: number; code: string }) => void;
+ } = {}
+): Promise<{ result: T; keyIndex: number; attempts: number }> {
+ const validKeys = parseApiKeyPool(undefined, undefined, keys);
+ if (validKeys.length === 0) {
+  throw new AppError('AI_UNCONFIGURED', 'Supply at least one valid API key');
+ }
+ const now = options.now ?? Date.now;
+ const cooldowns = options.cooldowns;
+ let lastError: unknown;
+ let attempts = 0;
+
+ const keyLabel = (index: number): string => `pool-key-${index}`;
+ const candidates: number[] = [];
+ const nowMs = now();
+ for (let i = 0; i < validKeys.length; i++) {
+  const until = cooldowns?.get(keyLabel(i)) ?? 0;
+  if (until <= nowMs) candidates.push(i);
+ }
+ if (candidates.length === 0) {
+  let minRemaining = 60;
+  for (let i = 0; i < validKeys.length; i++) {
+   const rem = Math.ceil(((cooldowns?.get(keyLabel(i)) ?? nowMs) - nowMs) / 1000);
+   if (rem > 0 && rem < minRemaining) minRemaining = rem;
+  }
+  throw new AppError(
+   'AI_RATE_LIMITED',
+   'All configured API keys are temporarily cooling down after rate limits; structured sync remains usable',
+   Math.max(1, Math.min(minRemaining, 3600))
+  );
+ }
+
+ for (let idxPos = 0; idxPos < candidates.length; idxPos++) {
+  const keyIndex = candidates[idxPos];
+  const apiKey = validKeys[keyIndex];
+  attempts++;
+  try {
+   const result = await run(apiKey, keyIndex);
+   cooldowns?.delete(keyLabel(keyIndex));
+   return { result, keyIndex, attempts };
+  } catch (error) {
+   lastError = error;
+   if (!isRetryableQuotaError(error)) {
+    throw error;
+   }
+   const retryAfter =
+    error instanceof AppError && typeof error.retryAfterSeconds === 'number' && error.retryAfterSeconds > 0
+     ? Math.min(error.retryAfterSeconds, 3600)
+     : 60;
+   cooldowns?.set(keyLabel(keyIndex), now() + retryAfter * 1000);
+   if (idxPos + 1 < candidates.length) {
+    options.onFailover?.({
+     keyIndex,
+     retryAfterSeconds: retryAfter,
+     code: error instanceof AppError ? error.code : 'AI_RATE_LIMITED'
+    });
+   }
+  }
+ }
+
+ if (lastError instanceof AppError) throw lastError;
+ throw new AppError('AI_RATE_LIMITED', 'AI usage limit reached across all configured API keys; structured sync remains usable', 60);
 }
 
 export function isAiProviderId(value: unknown): value is AiProviderId {

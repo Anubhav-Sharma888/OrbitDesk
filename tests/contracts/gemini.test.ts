@@ -598,7 +598,7 @@ describe('rate limits and API key sanitization', () => {
    { enabled: true, consent: true, apiKey: geminiFixtureKey, freePlanConfirmed: true }
   );
   const e2 = captureError(() => badStatusGemini.complete('{}'));
-  expect(e2.code).toBe('AI_UNAVAILABLE');
+  expect(e2.code).toBe('AI_BAD_REQUEST');
   expect(e2.message).not.toContain(geminiFixtureKey);
 
   const throwingGroq = new GroqClient(

@@ -4,8 +4,11 @@ import {
  AI_MODEL_PATTERN,
  PROVIDER_CATALOG,
  clampMaxOutputTokens,
+ parseApiKeyPool,
  parseRetryAfter,
  parseToolArgs,
+ runWithKeyPoolFailover,
+ sanitizeAiStatusError,
  validateCustomBaseUrl,
  type AiMessage,
  type AiProviderId,
@@ -428,10 +431,36 @@ async function googleGetJson(
  return asObject(await readJsonSafe(response));
 }
 
+export async function revokeGoogleTokenAsync(
+ token: string,
+ fetchImpl?: typeof fetch
+): Promise<{ revoked: boolean }> {
+ const trimmed = String(token ?? '').trim();
+ if (!trimmed || /[\r\n]/.test(trimmed)) return { revoked: false };
+ try {
+  const response = await edgeFetch(
+   'https://oauth2.googleapis.com/revoke',
+   {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token: trimmed }).toString()
+   },
+   fetchImpl,
+   'oauth2.googleapis.com'
+  );
+  // Google returns 200 on success and 400 if token is already expired/revoked.
+  if (response.status === 200 || response.status === 400) return { revoked: true };
+  return { revoked: false };
+ } catch {
+  return { revoked: false };
+ }
+}
+
 export async function syncGmailAsync(options: {
  connectionId: string;
  accessToken: string;
  maxMessages?: number;
+ maxPages?: number;
  concurrency?: number;
  query?: string;
  clock?: Clock;
@@ -440,30 +469,49 @@ export async function syncGmailAsync(options: {
  sourceConnectionId(options.connectionId);
  const clock = options.clock ?? defaultClock;
  const maxMessages = Math.max(1, Math.min(Math.floor(options.maxMessages ?? 20), 100));
+ const maxPages = Math.max(1, Math.min(Math.floor(options.maxPages ?? 5), 10));
  const concurrency = options.concurrency ?? 6;
  const query = options.query ?? 'newer_than:30d';
 
- const [profileData, listData] = await Promise.all([
-  googleGetJson(
-   'https://gmail.googleapis.com/gmail/v1/users/me/profile',
-   options.accessToken,
-   'gmail.googleapis.com',
-   options.fetchImpl
-  ),
-  googleGetJson(
-   `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxMessages}&q=${encodeURIComponent(query)}`,
-   options.accessToken,
-   'gmail.googleapis.com',
-   options.fetchImpl
-  )
- ]);
-
+ const profileData = await googleGetJson(
+  'https://gmail.googleapis.com/gmail/v1/users/me/profile',
+  options.accessToken,
+  'gmail.googleapis.com',
+  options.fetchImpl
+ );
  const historyId =
   typeof profileData.historyId === 'string' && profileData.historyId.length <= 200
    ? profileData.historyId
    : undefined;
- const rawMessages = Array.isArray(listData.messages) ? listData.messages.slice(0, maxMessages) : [];
- const messageIds = rawMessages.map(m => providerId(String(asObject(m).id ?? '')));
+
+ const seenIds = new Set<string>();
+ const messageIds: string[] = [];
+ let pageToken: string | undefined;
+ for (let page = 0; page < maxPages && messageIds.length < maxMessages; page++) {
+  const remaining = maxMessages - messageIds.length;
+  const pageSize = Math.max(1, Math.min(remaining, 100));
+  const listUrl =
+   `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${pageSize}&q=${encodeURIComponent(query)}` +
+   (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+  const listData = await googleGetJson(
+   listUrl,
+   options.accessToken,
+   'gmail.googleapis.com',
+   options.fetchImpl
+  );
+  const rawMessages = Array.isArray(listData.messages) ? listData.messages : [];
+  for (const m of rawMessages) {
+   if (messageIds.length >= maxMessages) break;
+   const id = providerId(String(asObject(m).id ?? ''));
+   if (!seenIds.has(id)) {
+    seenIds.add(id);
+    messageIds.push(id);
+   }
+  }
+  const next = typeof listData.nextPageToken === 'string' && listData.nextPageToken ? listData.nextPageToken : undefined;
+  if (!next || next === pageToken) break;
+  pageToken = next;
+ }
 
  const items = await runBounded(messageIds, concurrency, async id => {
   const data = await googleGetJson(
@@ -511,37 +559,80 @@ export async function syncClassroomAsync(options: {
  accessToken: string;
  maxCourses?: number;
  maxCourseworkPerCourse?: number;
+ maxPages?: number;
  concurrency?: number;
  clock?: Clock;
  fetchImpl?: typeof fetch;
-}): Promise<{ items: SourceItem[] }> {
+}): Promise<{ items: (SourceItem & { submissionError?: boolean })[] }> {
  sourceConnectionId(options.connectionId);
  const clock = options.clock ?? defaultClock;
  const maxCourses = Math.max(1, Math.min(Math.floor(options.maxCourses ?? 20), 50));
  const maxWork = Math.max(1, Math.min(Math.floor(options.maxCourseworkPerCourse ?? 20), 100));
+ const maxPages = Math.max(1, Math.min(Math.floor(options.maxPages ?? 5), 10));
  const concurrency = options.concurrency ?? 6;
 
- const coursesData = await googleGetJson(
-  `https://classroom.googleapis.com/v1/courses?studentId=me&courseStates=ACTIVE&pageSize=${maxCourses}`,
-  options.accessToken,
-  'classroom.googleapis.com',
-  options.fetchImpl
- );
- const rawCourses = Array.isArray(coursesData.courses) ? coursesData.courses.slice(0, maxCourses) : [];
- const courseIds = rawCourses
-  .map(c => asObject(c))
-  .filter(c => c.courseState === undefined || c.courseState === 'ACTIVE')
-  .map(c => providerId(String(c.id ?? '')));
-
- const perCourseItems = await runBounded(courseIds, concurrency, async courseId => {
-  const workData = await googleGetJson(
-   `https://classroom.googleapis.com/v1/courses/${courseId}/courseWork?courseWorkStates=PUBLISHED&pageSize=${maxWork}`,
+ const seenCourses = new Set<string>();
+ const courseIds: string[] = [];
+ let coursePageToken: string | undefined;
+ for (let page = 0; page < maxPages && courseIds.length < maxCourses; page++) {
+  const remaining = maxCourses - courseIds.length;
+  const pageSize = Math.max(1, Math.min(remaining, 100));
+  const coursesUrl =
+   `https://classroom.googleapis.com/v1/courses?studentId=me&courseStates=ACTIVE&pageSize=${pageSize}` +
+   (coursePageToken ? `&pageToken=${encodeURIComponent(coursePageToken)}` : '');
+  const coursesData = await googleGetJson(
+   coursesUrl,
    options.accessToken,
    'classroom.googleapis.com',
    options.fetchImpl
   );
-  const rawWork = Array.isArray(workData.courseWork) ? workData.courseWork.slice(0, maxWork) : [];
-  const published = rawWork.map(w => asObject(w)).filter(w => w.state === 'PUBLISHED');
+  const rawCourses = Array.isArray(coursesData.courses) ? coursesData.courses : [];
+  for (const raw of rawCourses) {
+   if (courseIds.length >= maxCourses) break;
+   const c = asObject(raw);
+   if (c.courseState !== undefined && c.courseState !== 'ACTIVE') continue;
+   const cid = providerId(String(c.id ?? ''));
+   if (!seenCourses.has(cid)) {
+    seenCourses.add(cid);
+    courseIds.push(cid);
+   }
+  }
+  const next = typeof coursesData.nextPageToken === 'string' && coursesData.nextPageToken ? coursesData.nextPageToken : undefined;
+  if (!next || next === coursePageToken) break;
+  coursePageToken = next;
+ }
+
+ const perCourseItems = await runBounded(courseIds, concurrency, async courseId => {
+  const published: Record<string, unknown>[] = [];
+  const seenWork = new Set<string>();
+  let workPageToken: string | undefined;
+  for (let page = 0; page < maxPages && published.length < maxWork; page++) {
+   const remaining = maxWork - published.length;
+   const pageSize = Math.max(1, Math.min(remaining, 100));
+   const workUrl =
+    `https://classroom.googleapis.com/v1/courses/${courseId}/courseWork?courseWorkStates=PUBLISHED&pageSize=${pageSize}` +
+    (workPageToken ? `&pageToken=${encodeURIComponent(workPageToken)}` : '');
+   const workData = await googleGetJson(
+    workUrl,
+    options.accessToken,
+    'classroom.googleapis.com',
+    options.fetchImpl
+   );
+   const rawWork = Array.isArray(workData.courseWork) ? workData.courseWork : [];
+   for (const raw of rawWork) {
+    if (published.length >= maxWork) break;
+    const w = asObject(raw);
+    if (w.state !== 'PUBLISHED') continue;
+    const wid = providerId(String(w.id ?? ''));
+    if (!seenWork.has(wid)) {
+     seenWork.add(wid);
+     published.push(w);
+    }
+   }
+   const next = typeof workData.nextPageToken === 'string' && workData.nextPageToken ? workData.nextPageToken : undefined;
+   if (!next || next === workPageToken) break;
+   workPageToken = next;
+  }
 
   return runBounded(published, concurrency, async w => {
    const id = providerId(String(w.id ?? ''));
@@ -554,6 +645,7 @@ export async function syncClassroomAsync(options: {
    const stamp = (v: unknown) =>
     typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : clock.iso();
    let submissionState: string | undefined;
+   let submissionError = false;
    try {
     const subData = await googleGetJson(
      `https://classroom.googleapis.com/v1/courses/${courseId}/courseWork/${id}/studentSubmissions?userId=me&pageSize=10`,
@@ -574,6 +666,7 @@ export async function syncClassroomAsync(options: {
    } catch (error) {
     if (error instanceof AppError && error.code === 'REAUTH_REQUIRED') throw error;
     submissionState = undefined;
+    submissionError = true;
    }
    return {
     connectionId: options.connectionId,
@@ -587,7 +680,8 @@ export async function syncClassroomAsync(options: {
     receivedAt: stamp(w.creationTime),
     updatedAt: stamp(w.updateTime),
     ...(typeof w.alternateLink === 'string' ? { url: w.alternateLink.slice(0, 2000) } : {}),
-    ...(submissionState ? { submissionState } : {})
+    ...(submissionState ? { submissionState } : {}),
+    ...(submissionError ? { submissionError: true } : {})
    };
   });
  });
@@ -719,8 +813,25 @@ export async function upsertCalendarEventAsync(options: {
 
  const basePath = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(options.calendarId)}/events`;
  const isUpdate = Boolean(options.etag);
+ if (isUpdate) {
+  // Verify existing event ownership before sending any PATCH mutation.
+  const existing = await googleGetJson(
+   `${basePath}/${encodeURIComponent(options.event.id)}`,
+   options.accessToken,
+   'www.googleapis.com',
+   options.fetchImpl
+  );
+  const parsedExisting = parseCalendarEvent(existing);
+  if (parsedExisting.id !== options.event.id) {
+   throw new AppError('MALFORMED_PROVIDER', 'Google returned a different calendar event');
+  }
+  assertCalendarOwnership(parsedExisting, body.extendedProperties.private);
+  if (parsedExisting.etag !== options.etag) {
+   throw new AppError('REMOTE_CONFLICT', 'The managed calendar event changed elsewhere');
+  }
+ }
  const url = isUpdate
-  ? `${basePath}/${options.event.id}?sendUpdates=none`
+  ? `${basePath}/${encodeURIComponent(options.event.id)}?sendUpdates=none`
   : `${basePath}?sendUpdates=none`;
  const headers: Record<string, string> = {
   Authorization: `Bearer ${options.accessToken}`,
@@ -937,15 +1048,8 @@ export async function callGeminiAsync(options: {
  } catch {
   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
  }
- if (response.status === 429) {
-  throw new AppError(
-   'AI_RATE_LIMITED',
-   'AI usage limit reached; structured sync remains usable',
-   parseRetryAfter(headersToRecord(response.headers))
-  );
- }
  if (response.status !== 200) {
-  throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+  throw sanitizeAiStatusError(response.status, headersToRecord(response.headers), model);
  }
 
  const data = (await readJsonSafe(response)) as {
@@ -993,6 +1097,32 @@ export async function callGeminiAsync(options: {
 }
 
 export async function callUniversalAiAsync(options: {
+ provider: AiProviderId;
+ apiKey: string;
+ apiKeys?: string[];
+ model?: string;
+ baseUrl?: string;
+ messages: AiMessage[];
+ tools?: AiToolDefinition[];
+ maxOutputTokens?: number;
+ temperature?: number;
+ fetchImpl?: typeof fetch;
+ keyCooldowns?: Map<string, number>;
+ now?: () => number;
+}): Promise<AiTurnResponse> {
+ const keyPool = parseApiKeyPool(options.apiKey, undefined, options.apiKeys);
+ if (keyPool.length === 0) {
+  throw new AppError('AI_UNCONFIGURED', 'Supply a private API key and a supported model');
+ }
+ const { result } = await runWithKeyPoolFailover(
+  keyPool,
+  activeKey => callUniversalAiSingleKeyAsync({ ...options, apiKey: activeKey }),
+  { cooldowns: options.keyCooldowns, now: options.now }
+ );
+ return result;
+}
+
+async function callUniversalAiSingleKeyAsync(options: {
  provider: AiProviderId;
  apiKey: string;
  model?: string;
@@ -1100,15 +1230,8 @@ export async function callUniversalAiAsync(options: {
   } catch {
    throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
   }
-  if (response.status === 429) {
-   throw new AppError(
-    'AI_RATE_LIMITED',
-    'AI usage limit reached; structured sync remains usable',
-    parseRetryAfter(headersToRecord(response.headers))
-   );
-  }
   if (response.status !== 200) {
-   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+   throw sanitizeAiStatusError(response.status, headersToRecord(response.headers), model);
   }
   const data = (await readJsonSafe(response)) as {
    content?: { type?: unknown; text?: unknown; id?: unknown; name?: unknown; input?: unknown }[];
@@ -1224,15 +1347,54 @@ export async function callUniversalAiAsync(options: {
  } catch {
   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
  }
- if (response.status === 429) {
-  throw new AppError(
-   'AI_RATE_LIMITED',
-   'AI usage limit reached; structured sync remains usable',
-   parseRetryAfter(headersToRecord(response.headers))
-  );
+ if (response.status === 400) {
+  const errBody = await readJsonSafe(response);
+  const errText = JSON.stringify(errBody ?? '').toLowerCase();
+  const retryPayload: Record<string, unknown> = { ...payload };
+  let modified = false;
+  if (errText.includes('max_tokens') || errText.includes('max_completion_tokens')) {
+   delete retryPayload.max_tokens;
+   retryPayload.max_completion_tokens = clampMaxOutputTokens(options.maxOutputTokens, 2048);
+   modified = true;
+  }
+  if (errText.includes('temperature') && 'temperature' in retryPayload) {
+   delete retryPayload.temperature;
+   modified = true;
+  }
+  if (!modified) {
+   throw sanitizeAiStatusError(400, headersToRecord(response.headers), model);
+  }
+  try {
+   response =
+    options.provider === 'custom'
+     ? await fetchImpl(endpointUrl, {
+        method: 'POST',
+        headers: {
+         Authorization: `Bearer ${options.apiKey}`,
+         'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(retryPayload),
+        redirect: 'manual'
+       })
+     : await edgeFetch(
+        endpointUrl,
+        {
+         method: 'POST',
+         headers: {
+          Authorization: `Bearer ${options.apiKey}`,
+          'Content-Type': 'application/json'
+         },
+         body: JSON.stringify(retryPayload)
+        },
+        fetchImpl,
+        meta.host
+       );
+  } catch {
+   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+  }
  }
  if (response.status !== 200) {
-  throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+  throw sanitizeAiStatusError(response.status, headersToRecord(response.headers), model);
  }
  const data = (await readJsonSafe(response)) as {
   choices?: {
@@ -1505,7 +1667,23 @@ export async function searchDriveFilesAsync(options: {
  if (options.q && options.q.trim()) {
   const rawQ = options.q.trim().slice(0, 1000);
   if (/[\r\n\0]/.test(rawQ)) throw new AppError('INVALID_INPUT', 'Invalid Drive search query');
-  clauses.push(`(${rawQ})`);
+  // Check balanced parentheses before embedding.
+  let depth = 0;
+  for (const ch of rawQ) {
+   if (ch === '(') depth++;
+   else if (ch === ')') {
+    depth--;
+    if (depth < 0) throw new AppError('INVALID_INPUT', 'Invalid Drive search query parentheses');
+   }
+  }
+  if (depth !== 0) throw new AppError('INVALID_INPUT', 'Invalid Drive search query parentheses');
+  const hasDriveOperator = /\b(?:contains|in|and|or|not)\b|[=<>]/i.test(rawQ);
+  if (hasDriveOperator) {
+   clauses.push(`(${rawQ})`);
+  } else {
+   const escaped = rawQ.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+   clauses.push(`name contains '${escaped}'`);
+  }
  }
  const params = new URLSearchParams({
   q: clauses.join(' and '),

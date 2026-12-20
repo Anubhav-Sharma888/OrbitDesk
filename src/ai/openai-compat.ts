@@ -4,8 +4,8 @@ import {
  PROPOSAL_SYSTEM_PROMPT,
  PROVIDER_CATALOG,
  clampMaxOutputTokens,
- parseRetryAfter,
  parseToolArgs,
+ sanitizeAiStatusError,
  validateAiConfig,
  validateCustomBaseUrl,
  type AiBillingTier,
@@ -140,7 +140,7 @@ export class OpenAiCompatClient implements AiProvider {
   return `${meta.baseUrl}/chat/completions`;
  }
 
- private send(endpoint: string, apiKey: string, payload: Record<string, unknown>, allowRetry400 = false): HttpResponse {
+ private send(endpoint: string, apiKey: string, model: string, payload: Record<string, unknown>, allowRetry400 = false): HttpResponse {
   let response: HttpResponse;
   try {
    response = this.http.fetch({
@@ -156,18 +156,11 @@ export class OpenAiCompatClient implements AiProvider {
   } catch {
    throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
   }
-  if (response.status === 429) {
-   throw new AppError(
-    'AI_RATE_LIMITED',
-    'AI usage limit reached; structured sync remains usable',
-    parseRetryAfter(response.headers)
-   );
-  }
   if (allowRetry400 && response.status === 400) {
    return response;
   }
   if (response.status !== 200) {
-   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+   throw sanitizeAiStatusError(response.status, response.headers, model);
   }
   return response;
  }
@@ -191,6 +184,7 @@ export class OpenAiCompatClient implements AiProvider {
   let response = this.send(
    endpoint,
    apiKey,
+   model,
    {
     ...basePayload,
     response_format: {
@@ -207,10 +201,26 @@ export class OpenAiCompatClient implements AiProvider {
 
   // Safe fallback for OpenAI-compatible providers that do not implement json_schema.
   if (response.status === 400) {
-   response = this.send(endpoint, apiKey, {
-    ...basePayload,
-    response_format: { type: 'json_object' }
-   });
+   response = this.send(
+    endpoint,
+    apiKey,
+    model,
+    {
+     ...basePayload,
+     response_format: { type: 'json_object' }
+    },
+    true
+   );
+  }
+  if (response.status === 400) {
+   const retryPayload: Record<string, unknown> = {
+    model,
+    messages: basePayload.messages,
+    max_completion_tokens: 1500,
+    response_format: { type: 'json_object' },
+    stream: false
+   };
+   response = this.send(endpoint, apiKey, model, retryPayload);
   }
 
   const data = response.json as OpenAiResponseBody | null;
@@ -253,7 +263,26 @@ export class OpenAiCompatClient implements AiProvider {
    }));
    payload.tool_choice = 'auto';
   }
-  const response = this.send(endpoint, apiKey, payload);
+  let response = this.send(endpoint, apiKey, model, payload, true);
+  if (response.status === 400) {
+   const errText = JSON.stringify(response.json ?? '').toLowerCase();
+   const retryPayload: Record<string, unknown> = { ...payload };
+   let modified = false;
+   if (errText.includes('max_tokens') || errText.includes('max_completion_tokens')) {
+    delete retryPayload.max_tokens;
+    retryPayload.max_completion_tokens = clampMaxOutputTokens(options?.maxOutputTokens, 2048);
+    modified = true;
+   }
+   if (errText.includes('temperature') && 'temperature' in retryPayload) {
+    delete retryPayload.temperature;
+    modified = true;
+   }
+   if (modified) {
+    response = this.send(endpoint, apiKey, model, retryPayload);
+   } else {
+    throw sanitizeAiStatusError(400, response.headers, model);
+   }
+  }
   const data = response.json as OpenAiResponseBody | null;
   const choice = data?.choices?.[0];
   const message = choice?.message;

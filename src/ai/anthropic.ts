@@ -2,8 +2,8 @@ import {AppError,type HttpPort,type HttpResponse} from '../shared/contracts.js';
 import {
  PROPOSAL_SYSTEM_PROMPT,
  clampMaxOutputTokens,
- parseRetryAfter,
  parseToolArgs,
+ sanitizeAiStatusError,
  validateAiConfig,
  type AiBillingTier,
  type AiMessage,
@@ -14,7 +14,7 @@ import {
  type AiTurnResponse
 } from './provider.js';
 
-export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-4-20250514';
+export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5-5';
 export const ANTHROPIC_VERSION = '2023-06-01';
 
 export interface AnthropicConfiguration {
@@ -145,7 +145,7 @@ export class AnthropicClient implements AiProvider {
   return this.configuration.billingTier === 'byok_payg' ? 'byok_payg' : 'free';
  }
 
- private send(apiKey: string, payload: Record<string, unknown>): HttpResponse {
+ private send(apiKey: string, model: string, payload: Record<string, unknown>): HttpResponse {
   let response: HttpResponse;
   try {
    response = this.http.fetch({
@@ -162,15 +162,8 @@ export class AnthropicClient implements AiProvider {
   } catch {
    throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
   }
-  if (response.status === 429) {
-   throw new AppError(
-    'AI_RATE_LIMITED',
-    'AI usage limit reached; structured sync remains usable',
-    parseRetryAfter(response.headers)
-   );
-  }
   if (response.status !== 200) {
-   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+   throw sanitizeAiStatusError(response.status, response.headers, model);
   }
   return response;
  }
@@ -178,7 +171,7 @@ export class AnthropicClient implements AiProvider {
  complete(input: string): unknown {
   const { apiKey, model } = validateAiConfig(this.configuration, ANTHROPIC_DEFAULT_MODEL);
   if (input.length > 30000) throw new AppError('INVALID_INPUT', 'The AI source is too large');
-  const response = this.send(apiKey, {
+  const response = this.send(apiKey, model, {
    model,
    max_tokens: 1500,
    system: PROPOSAL_SYSTEM_PROMPT,
@@ -219,7 +212,7 @@ export class AnthropicClient implements AiProvider {
     input_schema: tool.parameters
    }));
   }
-  const response = this.send(apiKey, payload);
+  const response = this.send(apiKey, model, payload);
   const data = response.json as AnthropicResponseBody | null;
   const { text, toolCalls } = parseAnthropicBlocks(data?.content);
   const finishReason = mapFinishReason(data?.stop_reason, toolCalls.length > 0);

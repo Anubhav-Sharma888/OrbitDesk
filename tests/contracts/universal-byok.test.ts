@@ -171,7 +171,7 @@ describe('AnthropicClient', () => {
    text: 'Checking tasks.',
    toolCalls: [{ id: 'tu-1', name: 'list_tasks', args: { status: 'open' } }],
    finishReason: 'tool_calls',
-   model: 'claude-sonnet-4-20250514',
+   model: 'claude-sonnet-5-5',
    provider: 'anthropic'
   });
 
@@ -373,5 +373,105 @@ describe('callUniversalAiAsync', () => {
    })
   ).rejects.toMatchObject({ code: 'BLOCKED_URL' });
   expect(seen).toHaveLength(3);
+ });
+});
+
+describe('active model defaults, key-pool failover, and sanitized status errors', () => {
+ it('uses active late-2026 default model IDs for openai, anthropic, groq, openrouter, and gemini', () => {
+  expect(PROVIDER_CATALOG.gemini.defaultModel).toBe('gemini-3.8-flash');
+  expect(PROVIDER_CATALOG.openai.defaultModel).toBe('gpt-6.2-sol');
+  expect(PROVIDER_CATALOG.anthropic.defaultModel).toBe('claude-sonnet-5-5');
+  expect(PROVIDER_CATALOG.groq.defaultModel).toBe('openai/gpt-oss-120b');
+  expect(PROVIDER_CATALOG.openrouter.defaultModel).toBe('google/gemini-3.8-flash');
+ });
+
+ it('fails over across apiKeys on 429/503 and NEVER fails over on 400/401', async () => {
+  const seenKeys: string[] = [];
+  const cooldowns = new Map<string, number>();
+  const mockFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+   const key = (init?.headers as Record<string, string>)['x-goog-api-key'];
+   seenKeys.push(key);
+   if (key === 'k-rate-limited') {
+    return new Response(JSON.stringify({ error: 'quota' }), {
+     status: 429,
+     headers: { 'Retry-After': '120' }
+    });
+   }
+   if (key === 'k-bad-auth') {
+    return new Response(JSON.stringify({ error: 'invalid key' }), { status: 401 });
+   }
+   return new Response(
+    JSON.stringify({
+     candidates: [{ content: { parts: [{ text: 'ok from backup' }] }, finishReason: 'STOP' }]
+    }),
+    { status: 200 }
+   );
+  }) as typeof fetch;
+
+  const ok = await callUniversalAiAsync({
+   provider: 'gemini',
+   apiKey: 'k-rate-limited',
+   apiKeys: ['k-rate-limited', 'k-backup'],
+   messages: [{ role: 'user', content: 'hi' }],
+   keyCooldowns: cooldowns,
+   fetchImpl: mockFetch
+  });
+  expect(ok.text).toBe('ok from backup');
+  expect(seenKeys).toEqual(['k-rate-limited', 'k-backup']);
+
+  // Second call skips cooling-down key immediately.
+  seenKeys.length = 0;
+  const cached = await callUniversalAiAsync({
+   provider: 'gemini',
+   apiKey: 'k-rate-limited',
+   apiKeys: ['k-rate-limited', 'k-backup'],
+   messages: [{ role: 'user', content: 'hi again' }],
+   keyCooldowns: cooldowns,
+   fetchImpl: mockFetch
+  });
+  expect(cached.text).toBe('ok from backup');
+  expect(seenKeys).toEqual(['k-backup']);
+
+  // 401 does NOT fail over to next key.
+  seenKeys.length = 0;
+  await expect(
+   callUniversalAiAsync({
+    provider: 'gemini',
+    apiKey: 'k-bad-auth',
+    apiKeys: ['k-bad-auth', 'k-backup'],
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchImpl: mockFetch
+   })
+  ).rejects.toMatchObject({ code: 'AI_AUTH_FAILED' });
+  expect(seenKeys).toEqual(['k-bad-auth']);
+ });
+
+ it('retries OpenAI-compat max_completion_tokens when 400 rejects max_tokens', () => {
+  const bodies: Record<string, unknown>[] = [];
+  const { http } = recorder(req => {
+   const parsed = JSON.parse(req.body ?? '{}') as Record<string, unknown>;
+   bodies.push(parsed);
+   if ('max_tokens' in parsed) {
+    return { status: 400, json: { error: { message: 'Unsupported parameter: max_tokens; use max_completion_tokens' } } };
+   }
+   return {
+    status: 200,
+    json: { choices: [{ message: { content: 'Handled.' }, finish_reason: 'stop' }] }
+   };
+  });
+  const client = new OpenAiCompatClient(http, {
+   provider: 'openai',
+   enabled: true,
+   consent: true,
+   apiKey: openAiKey,
+   model: 'gpt-6.2-sol',
+   billingTier: 'byok_payg',
+   paygConfirmed: true
+  });
+  const res = client.runTurn([{ role: 'user', content: 'test' }], []);
+  expect(res.text).toBe('Handled.');
+  expect(bodies).toHaveLength(2);
+  expect('max_tokens' in bodies[1]).toBe(false);
+  expect(bodies[1].max_completion_tokens).toBe(2048);
  });
 });

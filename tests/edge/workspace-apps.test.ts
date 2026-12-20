@@ -190,6 +190,27 @@ describe('Google Drive read-only helpers', () => {
     fetchImpl: mockFetch
    })
   ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+  // Plain-text query wraps safely as name contains '...'.
+  let lastUrl = '';
+  const plainMock = (async (input: string | URL | Request) => {
+   lastUrl = String(input);
+   return new Response(JSON.stringify({ files: [] }), { status: 200 });
+  }) as typeof fetch;
+  await searchDriveFilesAsync({
+   accessToken: fixtureToken,
+   q: "O'Reilly syllabus",
+   fetchImpl: plainMock
+  });
+  expect(new URL(lastUrl).searchParams.get('q')).toContain("name contains 'O\\'Reilly syllabus'");
+
+  await expect(
+   searchDriveFilesAsync({
+    accessToken: fixtureToken,
+    q: "(unbalanced",
+    fetchImpl: plainMock
+   })
+  ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
  });
 });
 

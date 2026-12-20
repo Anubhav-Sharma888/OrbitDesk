@@ -224,6 +224,32 @@ describe('EdgeSecretVault & crypto helpers', () => {
   expect(t1).not.toBe(t2);
   expect(t1.length).toBeGreaterThanOrEqual(40);
  });
+
+ it('chunks large batch flushes (<=50 per batch) and matches SQLite ASCII case-insensitive LIKE', async () => {
+  const db = await createInitializedDb();
+  const batchSizes: number[] = [];
+  const wrappedDb = {
+   prepare: db.prepare.bind(db),
+   batch: async <T>(stmts: Parameters<typeof db.batch>[0]) => {
+    batchSizes.push(stmts.length);
+    return db.batch<T>(stmts);
+   }
+  };
+  const store = await EdgeD1Store.load(wrappedDb, 'tenant-bulk', fixedClock);
+  for (let i = 0; i < 120; i++) {
+   store.put('tasks', `t${i}`, { title: `Task ${i}` }, null);
+  }
+  await store.flush();
+  expect(batchSizes).toEqual([50, 50, 20]);
+
+  const vault = new EdgeSecretVault(db, 'tenant-bulk', fixtureMasterKey, fixedClock);
+  await vault.set('Google_Token', 'v1');
+  const likeRes = await db
+   .prepare('SELECT key FROM tenant_secrets WHERE tenant_id = ? AND key LIKE ?')
+   .bind('tenant-bulk', 'google_%')
+   .all<{ key: string }>();
+  expect(likeRes.results).toEqual([{ key: 'Google_Token' }]);
+ });
 });
 
 describe('google-async edge client', () => {
@@ -562,5 +588,53 @@ describe('google-async edge client', () => {
    expect(appErr.retryAfterSeconds).toBe(90);
    expect(appErr.message).not.toContain(fixtureGeminiKey);
   }
+ });
+
+ it('verifies Calendar ownership before PATCH and supports token revocation', async () => {
+  const { revokeGoogleTokenAsync } = await import('../../src/edge/google-async.js');
+  const seenMethods: string[] = [];
+  const foreignMock = (async (input: string | URL | Request, init?: RequestInit) => {
+   const url = String(input);
+   const method = init?.method ?? 'GET';
+   seenMethods.push(method);
+   if (url.includes('/calendarList')) {
+    return new Response(
+     JSON.stringify({ items: [{ id: 'cal-rw', summary: 'RW', accessRole: 'owner' }] }),
+     { status: 200 }
+    );
+   }
+   return new Response(
+    JSON.stringify({
+     id: 'abcde12345',
+     etag: '"etag-1"',
+     start: { date: '2026-12-25' },
+     end: { date: '2026-12-26' },
+     extendedProperties: { private: { orbitdesk: 'v1', taskId: 'OTHER', routeKey: 'OTHER' } }
+    }),
+    { status: 200 }
+   );
+  }) as typeof fetch;
+
+  await expect(
+   upsertCalendarEventAsync({
+    connectionId: 'a',
+    accessToken: 'tok',
+    calendarId: 'cal-rw',
+    etag: '"etag-1"',
+    event: {
+     id: 'abcde12345',
+     summary: 'Updated',
+     description: '',
+     start: { date: '2026-12-25' },
+     end: { date: '2026-12-26' },
+     extendedProperties: { private: { orbitdesk: 'v1', taskId: 'task-1', routeKey: 'route-1' } }
+    },
+    fetchImpl: foreignMock
+   })
+  ).rejects.toMatchObject({ code: 'FOREIGN_EVENT' });
+  expect(seenMethods).toEqual(['GET', 'GET']);
+
+  const revokeMock = (async () => new Response('', { status: 400 })) as typeof fetch;
+  expect(await revokeGoogleTokenAsync('already-revoked-tok', revokeMock)).toEqual({ revoked: true });
  });
 });

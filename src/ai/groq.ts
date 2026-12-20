@@ -3,8 +3,8 @@ import {proposalJsonSchema} from './proposals.js';
 import {
  PROPOSAL_SYSTEM_PROMPT,
  clampMaxOutputTokens,
- parseRetryAfter,
  parseToolArgs,
+ sanitizeAiStatusError,
  validateAiConfig,
  type AiBillingTier,
  type AiMessage,
@@ -116,7 +116,7 @@ export class GroqClient implements AiProvider {
   return this.configuration.billingTier === 'byok_payg' ? 'byok_payg' : 'free';
  }
 
- private send(apiKey: string, payload: Record<string, unknown>): HttpResponse {
+ private send(apiKey: string, model: string, payload: Record<string, unknown>): HttpResponse {
   let response: HttpResponse;
   try {
    response = this.http.fetch({
@@ -132,15 +132,8 @@ export class GroqClient implements AiProvider {
   } catch {
    throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
   }
-  if (response.status === 429) {
-   throw new AppError(
-    'AI_RATE_LIMITED',
-    'AI usage limit reached; structured sync remains usable',
-    parseRetryAfter(response.headers)
-   );
-  }
   if (response.status !== 200) {
-   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+   throw sanitizeAiStatusError(response.status, response.headers, model);
   }
   return response;
  }
@@ -148,7 +141,7 @@ export class GroqClient implements AiProvider {
  complete(input: string): unknown {
   const { apiKey, model } = validateAiConfig(this.configuration);
   if (input.length > 30000) throw new AppError('INVALID_INPUT', 'The AI source is too large');
-  const response = this.send(apiKey, {
+  const response = this.send(apiKey, model, {
    model,
    messages: [
     { role: 'system', content: PROPOSAL_SYSTEM_PROMPT },
@@ -203,7 +196,7 @@ export class GroqClient implements AiProvider {
    }));
    payload.tool_choice = 'auto';
   }
-  const response = this.send(apiKey, payload);
+  const response = this.send(apiKey, model, payload);
   const data = response.json as GroqResponseBody | null;
   const choice = data?.choices?.[0];
   const message = choice?.message;

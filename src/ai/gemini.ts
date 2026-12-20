@@ -3,8 +3,8 @@ import {proposalJsonSchema} from './proposals.js';
 import {
  PROPOSAL_SYSTEM_PROMPT,
  clampMaxOutputTokens,
- parseRetryAfter,
  parseToolArgs,
+ sanitizeAiStatusError,
  validateAiConfig,
  type AiBillingTier,
  type AiMessage,
@@ -177,7 +177,7 @@ export class GeminiClient implements AiProvider {
   return this.configuration.billingTier === 'byok_payg' ? 'byok_payg' : 'free';
  }
 
- private send(model: string, apiKey: string, payload: Record<string, unknown>): HttpResponse {
+ private send(model: string, apiKey: string, payload: Record<string, unknown>, allowRetry400 = false): HttpResponse {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   let response: HttpResponse;
   try {
@@ -194,15 +194,11 @@ export class GeminiClient implements AiProvider {
   } catch {
    throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
   }
-  if (response.status === 429) {
-   throw new AppError(
-    'AI_RATE_LIMITED',
-    'AI usage limit reached; structured sync remains usable',
-    parseRetryAfter(response.headers)
-   );
+  if (allowRetry400 && response.status === 400) {
+   return response;
   }
   if (response.status !== 200) {
-   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
+   throw sanitizeAiStatusError(response.status, response.headers, model);
   }
   return response;
  }
@@ -210,15 +206,33 @@ export class GeminiClient implements AiProvider {
  complete(input: string): unknown {
   const { apiKey, model } = validateAiConfig(this.configuration, DEFAULT_GEMINI_MODEL);
   if (input.length > 30000) throw new AppError('INVALID_INPUT', 'The AI source is too large');
-  const response = this.send(model, apiKey, {
+  const basePayload = {
    systemInstruction: { parts: [{ text: PROPOSAL_SYSTEM_PROMPT }] },
-   contents: [{ role: 'user', parts: [{ text: input }] }],
-   generationConfig: {
-    responseMimeType: 'application/json',
-    responseJsonSchema: proposalJsonSchema,
-    maxOutputTokens: 1500
-   }
-  });
+   contents: [{ role: 'user', parts: [{ text: input }] }]
+  };
+  let response = this.send(
+   model,
+   apiKey,
+   {
+    ...basePayload,
+    generationConfig: {
+     responseMimeType: 'application/json',
+     responseJsonSchema: proposalJsonSchema,
+     maxOutputTokens: 1500
+    }
+   },
+   true
+  );
+  if (response.status === 400) {
+   response = this.send(model, apiKey, {
+    ...basePayload,
+    generationConfig: {
+     responseMimeType: 'application/json',
+     responseSchema: proposalJsonSchema,
+     maxOutputTokens: 1500
+    }
+   });
+  }
   const data = response.json as GeminiResponseBody | null;
   const candidate = data?.candidates?.[0];
   const { text, toolCalls } = parseGeminiParts(candidate?.content?.parts);

@@ -306,22 +306,26 @@ export class EdgeD1Store implements RecordStore {
    return this.metrics();
   }
 
-  let results;
+  const BATCH_CHUNK_SIZE = 50;
   try {
-   results = await this.db.batch(statements);
+   for (let offset = 0; offset < statements.length; offset += BATCH_CHUNK_SIZE) {
+    const chunkOps = ops.slice(offset, offset + BATCH_CHUNK_SIZE);
+    const chunkStmts = statements.slice(offset, offset + BATCH_CHUNK_SIZE);
+    const results = await this.db.batch(chunkStmts);
+    for (let i = 0; i < chunkOps.length; i++) {
+     const changes = results[i]?.meta?.changes;
+     if (typeof changes === 'number' && changes === 0) {
+      throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
+     }
+    }
+   }
   } catch (error) {
+   if (error instanceof AppError) throw error;
    const message = error instanceof Error ? error.message : '';
    if (/UNIQUE constraint/i.test(message)) {
     throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
    }
    throw error;
-  }
-
-  for (let i = 0; i < ops.length; i++) {
-   const changes = results[i]?.meta?.changes;
-   if (typeof changes === 'number' && changes === 0) {
-    throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
-   }
   }
 
   for (const op of ops) {
