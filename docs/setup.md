@@ -56,10 +56,33 @@ ORBITDESK_BASE_URL=http://127.0.0.1:4174 npm run test:browser     # window 2
    - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — the manual/direct OAuth web client.
    - `GOOGLE_AGENT_CLIENT_ID`, `GOOGLE_AGENT_CLIENT_SECRET` — the separate background/agent client used by scheduled sync.
    - `STORAGE_SPREADSHEET_ID` — the private Google Sheet that holds all app-owned records (first worksheet; the header row is created on first save).
-   - Optional AI (only if you explicitly want proposals): `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_FREE_PLAN_CONFIRMED='true'`. AI also requires explicit in-app consent; there is no paid fallback and no default key.
+   - Optional BYOK AI (off by default; see **BYOK AI Agent setup** below and [ai-agent-design.md](ai-agent-design.md)): restricted Script Properties for Gemini or Groq. AI also requires explicit in-app consent and billing-tier confirmation; there is no paid fallback and no default key.
 3. `appsscript.json` scopes: `script.external_request`, `userinfo.email`, `spreadsheets` (private storage). Per-account Gmail/Calendar/Classroom access uses the vendored OAuth2 library with explicit per-account grants — not the script's own scopes.
 4. Deploy as web app: execute as **user deploying the script**, access **only myself**. The RPC guard derives the actor from the signed-in session; other Google accounts get a fail-closed page.
 5. Do **not** install a time-driven trigger until the live checklist has passed for every account/destination you intend to automate; automation is off by default and `scheduledSync` honors `settings.automationEnabled`.
+
+### BYOK AI Agent setup (Gemini free tier or Groq)
+
+OrbitDesk never asks for raw API keys in the web UI, Google Sheets, exports, or browser storage. Configure your personal key strictly in Apps Script **Project Settings → Script Properties**:
+
+| Script Property | Required | Purpose |
+| --- | --- | --- |
+| `AI_PROVIDER` | Optional | `'gemini'` (default) or `'groq'`. |
+| `GEMINI_API_KEY` | For Gemini | Personal Google AI Studio API key. Sent strictly via `x-goog-api-key` header (never URL query strings). |
+| `GEMINI_MODEL` | Optional | Defaults to `gemini-3.8-flash`. Built-in options: `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`. |
+| `GEMINI_BILLING_TIER` | Optional | `'free'` (default) or `'byok_payg'`. No silent fallback from free to paid. |
+| `GEMINI_FREE_PLAN_CONFIRMED` | For Gemini free | Set to `'true'` only after confirming your key uses an eligible free tier. |
+| `GEMINI_PAYG_CONFIRMED` | For Gemini `byok_payg` | Set to `'true'` only if you explicitly intend to use personal pay-as-you-go billing. |
+| `GROQ_API_KEY` | For Groq | Personal Groq API key. |
+| `GROQ_MODEL` | For Groq | Supported Groq model identifier (e.g. `openai/gpt-oss-20b`). |
+| `GROQ_FREE_PLAN_CONFIRMED` | For Groq free | Set to `'true'` only after confirming your key uses an eligible free tier. |
+
+How to get a free Google AI Studio API key safely:
+1. Sign in to **Google AI Studio** (`https://aistudio.google.com/apikey`) with the Google account you want to use.
+2. Create a new API key on an eligible free-tier project (check your project's billing status before enabling).
+3. Copy the key directly into Apps Script **Project Settings → Script Properties → `GEMINI_API_KEY`**, set `GEMINI_FREE_PLAN_CONFIRMED` to `true`, and optionally set `GEMINI_MODEL` to `gemini-3.8-flash`.
+4. **Never** commit API keys to Git, paste them into chat/screenshots, or enter them into Google Sheets. If a key is accidentally exposed, revoke and rotate it immediately in Google AI Studio.
+5. Open OrbitDesk **Settings → AI Provider**, enable **AI Agent** (`aiEnabled`), tick **Explicit processing consent** (`aiConsent`), choose matching provider/model/tier settings, and save. Sending email always requires clicking **Review & send** manually.
 
 ### Secondary Google account callback
 

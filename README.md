@@ -6,6 +6,10 @@ Private personal assistant for multiple Gmail/Google Workspace accounts, Google 
 
 No billing activation or paid fallback. Microsoft and WhatsApp are excluded. Never commit credentials. No live email send, calendar mutation or external AI processing happens in local checks — external providers are simulated there.
 
+## BYOK AI Agent & Gemini Flash
+
+OrbitDesk includes an optional, fail-closed **BYOK AI Agent** supporting **Google AI Studio Gemini Flash** (`gemini-3.8-flash` default, plus `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) and **Groq**, wired to a bounded 12-tool loop (`agent.run`) with collapsible tool traces, writable-only Calendar checks, read-only Classroom access, and `confirm_send_draft` human approval cards (no autonomous email sending). API keys stay strictly in restricted Apps Script Properties; see [docs/ai-agent-design.md](docs/ai-agent-design.md) and [docs/setup.md](docs/setup.md). Managed Pay-As-You-Go / UPI is roadmap-only (`managedPaygAvailable: false`).
+
 ## Local checks
 
 Node.js 24 or newer:
