@@ -35,7 +35,9 @@ export type IconName =
   | 'doc'
   | 'table'
   | 'contacts'
-  | 'slides';
+  | 'slides'
+  | 'sun'
+  | 'moon';
 
 interface PathSpec {
   d: string;
@@ -165,6 +167,13 @@ const ICON_PATHS: Record<IconName, PathSpec[]> = {
     { d: 'M2.8 4.2H17.2V13.4H2.8V4.2Z', linejoin: 'round' },
     { d: 'M10 13.4V16.6M7 16.6H13M6.8 7.6H13.2M6.8 10.4H11', linecap: 'round' },
   ],
+  sun: [
+    { d: 'M10 6.5A3.5 3.5 0 1 1 10 13.5A3.5 3.5 0 0 1 10 6.5Z' },
+    { d: 'M10 2.5V4.2M10 15.8V17.5M2.5 10H4.2M15.8 10H17.5M4.7 4.7L5.9 5.9M14.1 14.1L15.3 15.3M15.3 4.7L14.1 5.9M5.9 14.1L4.7 15.3', linecap: 'round' },
+  ],
+  moon: [
+    { d: 'M15.4 12.1A5.8 5.8 0 0 1 7.9 4.6A6.2 6.2 0 1 0 15.4 12.1Z', linejoin: 'round' },
+  ],
 };
 
 function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string>): SVGElementTagNameMap[K] {
@@ -210,9 +219,9 @@ export function orbitMark(size = 24): SVGSVGElement {
     focusable: 'false',
     class: 'orbit-svg',
   });
-  svg.appendChild(svgEl('circle', { cx: '16', cy: '16', r: '8', stroke: '#071C19', 'stroke-width': '2.4' }));
-  svg.appendChild(svgEl('ellipse', { cx: '16', cy: '16', rx: '13', ry: '5', transform: 'rotate(-28 16 16)', stroke: '#071C19', 'stroke-width': '1.8' }));
-  svg.appendChild(svgEl('circle', { cx: '24', cy: '11', r: '3', fill: '#FFFFFF' }));
+  svg.appendChild(svgEl('circle', { cx: '16', cy: '16', r: '8', stroke: 'currentColor', 'stroke-width': '2.4' }));
+  svg.appendChild(svgEl('ellipse', { cx: '16', cy: '16', rx: '13', ry: '5', transform: 'rotate(-28 16 16)', stroke: 'currentColor', 'stroke-width': '1.8' }));
+  svg.appendChild(svgEl('circle', { cx: '24', cy: '11', r: '3', fill: 'currentColor' }));
   return svg;
 }
 
@@ -232,12 +241,12 @@ export function momentumRing(percent: number, size = 84): SVGSVGElement {
   });
   const defs = svgEl('defs', {});
   const lg = svgEl('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '84', y2: '84', gradientUnits: 'userSpaceOnUse' });
-  lg.appendChild(svgEl('stop', { offset: '0%', 'stop-color': '#10E8B8' }));
-  lg.appendChild(svgEl('stop', { offset: '55%', 'stop-color': '#22D3EE' }));
-  lg.appendChild(svgEl('stop', { offset: '100%', 'stop-color': '#8B5CF6' }));
+  lg.appendChild(svgEl('stop', { offset: '0%', 'stop-color': 'var(--primary)' }));
+  lg.appendChild(svgEl('stop', { offset: '55%', 'stop-color': 'var(--secondary)' }));
+  lg.appendChild(svgEl('stop', { offset: '100%', 'stop-color': 'var(--info)' }));
   defs.appendChild(lg);
   svg.appendChild(defs);
-  svg.appendChild(svgEl('circle', { cx: '42', cy: '42', r: String(r), stroke: 'rgba(255,255,255,0.09)', 'stroke-width': '8' }));
+  svg.appendChild(svgEl('circle', { cx: '42', cy: '42', r: String(r), stroke: 'var(--surface-container-high)', 'stroke-width': '8' }));
   svg.appendChild(svgEl('circle', {
     cx: '42',
     cy: '42',

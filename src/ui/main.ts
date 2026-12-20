@@ -150,6 +150,37 @@ let agentPendingText = '';
 let agentRunning = false;
 let focusAiSettings = false;
 
+type ThemeMode = 'light' | 'dark';
+function getTheme(): ThemeMode {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+}
+function applyTheme(mode: ThemeMode) {
+  document.documentElement.dataset.theme = mode;
+  try {
+    localStorage.setItem('orbitdesk_theme', mode);
+  } catch {
+    // storage may be unavailable in sandboxed iframes
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', mode === 'dark' ? '#101418' : '#F7F9FF');
+}
+function themeToggleBtn(cls = 'icon-button theme-toggle'): HTMLButtonElement {
+  const isDark = getTheme() === 'dark';
+  const label = isDark ? 'Switch to light theme' : 'Switch to dark theme';
+  const btn = iconBtn(
+    isDark ? 'sun' : 'moon',
+    () => {
+      applyTheme(getTheme() === 'dark' ? 'light' : 'dark');
+      render();
+    },
+    label,
+    cls,
+    16
+  );
+  btn.dataset.testid = 'theme-toggle';
+  return btn;
+}
+
 const root = document.getElementById('app')!;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -311,14 +342,14 @@ function taskDateKey(t: Task): string | null {
 }
 
 function taskVisual(t: Task): { glyph: IconName; tone: string; dotColor: string; badgeKind: string } {
-  if (t.status === 'complete') return { glyph: 'book', tone: 'done', dotColor: '#64748b', badgeKind: '' };
-  if (t.category === 'exam') return { glyph: 'cap', tone: 'exam', dotColor: '#ff6b4a', badgeKind: 'coral' };
-  if (t.category === 'interview') return { glyph: 'spark', tone: 'interview', dotColor: '#10e8b8', badgeKind: 'teal' };
-  if (t.category === 'assignment' || t.kind === 'classroom') return { glyph: 'tasks', tone: 'assignment', dotColor: '#8b5cf6', badgeKind: 'purple' };
-  if (t.category === 'book_return') return { glyph: 'book', tone: 'book_return', dotColor: '#38bdf8', badgeKind: 'blue' };
-  if (t.category === 'meeting') return { glyph: 'calendar', tone: 'meeting', dotColor: '#f472b6', badgeKind: 'purple' };
-  if (isReviewTask(t)) return { glyph: 'bell', tone: 'review', dotColor: '#ffb020', badgeKind: 'amber' };
-  return { glyph: 'spark', tone: 'manual', dotColor: '#22d3ee', badgeKind: 'teal' };
+  if (t.status === 'complete') return { glyph: 'book', tone: 'done', dotColor: 'var(--outline)', badgeKind: '' };
+  if (t.category === 'exam') return { glyph: 'cap', tone: 'exam', dotColor: 'var(--tertiary)', badgeKind: 'coral' };
+  if (t.category === 'interview') return { glyph: 'spark', tone: 'interview', dotColor: 'var(--secondary)', badgeKind: 'teal' };
+  if (t.category === 'assignment' || t.kind === 'classroom') return { glyph: 'tasks', tone: 'assignment', dotColor: 'var(--primary)', badgeKind: 'purple' };
+  if (t.category === 'book_return') return { glyph: 'book', tone: 'book_return', dotColor: 'var(--info)', badgeKind: 'blue' };
+  if (t.category === 'meeting') return { glyph: 'calendar', tone: 'meeting', dotColor: 'var(--tertiary)', badgeKind: 'purple' };
+  if (isReviewTask(t)) return { glyph: 'bell', tone: 'review', dotColor: 'var(--warning)', badgeKind: 'amber' };
+  return { glyph: 'spark', tone: 'manual', dotColor: 'var(--primary)', badgeKind: 'teal' };
 }
 
 function categoryTile(t: Task, size: '' | 'sm' | 'lg' = ''): HTMLDivElement {
@@ -571,7 +602,7 @@ function render() {
   }
   mLeft.append(el('span', 'mobile-topbar-title', view === 'Dashboard' ? 'OrbitDesk' : view));
   const mRight = el('div', 'mobile-topbar-right');
-  add(mRight, iconBtn('sync', triggerSync, 'Sync now', 'mobile-sync-btn', 16), el('div', 'owner-avatar', initial));
+  add(mRight, themeToggleBtn('mobile-sync-btn theme-toggle'), iconBtn('sync', triggerSync, 'Sync now', 'mobile-sync-btn', 16), el('div', 'owner-avatar', initial));
   add(mobileTop, mLeft, mRight);
 
   // Desktop fixed obsidian sidebar
@@ -603,11 +634,28 @@ function render() {
   });
 
   const sidebarEnd = el('div', 'sidebar-end');
+  const ownerRow = el('div', 'sidebar-owner-row');
   const ownerMeta = el('div', 'owner-meta');
   const ownerStatus = el('span', 'owner-status');
   add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
   add(ownerMeta, el('div', 'owner-copy', s.app.owner), ownerStatus);
-  add(sidebarEnd, el('div', 'owner-avatar', initial), ownerMeta);
+  add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
+  const themeBtn = button(
+    '',
+    () => {
+      applyTheme(getTheme() === 'dark' ? 'light' : 'dark');
+      render();
+    },
+    'sidebar-theme-btn',
+    getTheme() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
+  );
+  themeBtn.dataset.testid = 'theme-toggle-desktop';
+  add(
+    themeBtn,
+    icon(getTheme() === 'dark' ? 'sun' : 'moon', 15),
+    el('span', '', getTheme() === 'dark' ? 'Light mode' : 'Dark mode')
+  );
+  add(sidebarEnd, ownerRow, themeBtn);
   add(sidebar, nav, sidebarEnd);
 
   // Main area
@@ -858,10 +906,10 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
   barCard.append(el('p', 'eyebrow', 'By category'));
   const barStack = el('div', 'cat-bars');
   const barDefs: { label: string; count: number; gradient: string }[] = [
-    { label: 'Exams', count: open.filter(t => t.category === 'exam').length, gradient: 'linear-gradient(90deg,#ff6b4a,#ffb020)' },
-    { label: 'Assignments', count: open.filter(t => t.category === 'assignment' || t.kind === 'classroom').length, gradient: 'linear-gradient(90deg,#8b5cf6,#6366f1)' },
-    { label: 'Interviews', count: open.filter(t => t.category === 'interview' || t.category === 'meeting').length, gradient: 'linear-gradient(90deg,#10e8b8,#22d3ee)' },
-    { label: 'Needs review', count: review.length, gradient: 'linear-gradient(90deg,#ffb020,#f472b6)' },
+    { label: 'Exams', count: open.filter(t => t.category === 'exam').length, gradient: 'linear-gradient(90deg, var(--tertiary), #f97316)' },
+    { label: 'Assignments', count: open.filter(t => t.category === 'assignment' || t.kind === 'classroom').length, gradient: 'linear-gradient(90deg, var(--primary), var(--info))' },
+    { label: 'Interviews', count: open.filter(t => t.category === 'interview' || t.category === 'meeting').length, gradient: 'linear-gradient(90deg, var(--secondary), var(--info))' },
+    { label: 'Needs review', count: review.length, gradient: 'linear-gradient(90deg, var(--warning), var(--tertiary))' },
   ];
   const maxBar = Math.max(1, ...barDefs.map(b => b.count));
   barDefs.forEach(b => {
@@ -878,6 +926,39 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
 
   add(mid, weekCard, momCard, barCard);
   host.append(mid);
+
+  // 2b. 9 Google Workspace Apps Quick-Access Strip (Stitch Luminous Command Center)
+  const appsCard = el('section', 'bento-card workspace-apps-card');
+  const appsHead = el('div', 'week-head');
+  add(
+    appsHead,
+    el('h2', '', 'Connected Google Workspace · 9 apps'),
+    button('Manage permissions →', () => navigate('Accounts'), 'text-button')
+  );
+  const appsGrid = el('div', 'workspace-apps-grid');
+  const allCaps = new Set<string>(s.accounts.flatMap(a => a.capabilities));
+  const appDefs: { name: string; glyph: IconName; tone: string; active: boolean; mode: string; target: View }[] = [
+    { name: 'Gmail', glyph: 'replies', tone: 'coral', active: allCaps.has('mail.read') || allCaps.has('mail.send'), mode: allCaps.has('mail.send') ? 'Read & Send*' : allCaps.has('mail.read') ? 'Read-only' : 'Opt-in', target: 'Replies' },
+    { name: 'Calendar', glyph: 'calendar', tone: 'azure', active: allCaps.has('calendar.list') || allCaps.has('calendar.read') || allCaps.has('calendar.write'), mode: allCaps.has('calendar.write') ? 'Read & Write' : allCaps.has('calendar.read') ? 'Read-only' : allCaps.has('calendar.list') ? 'List only' : 'Opt-in', target: 'Routing' },
+    { name: 'Classroom', glyph: 'cap', tone: 'teal', active: allCaps.has('classroom.read'), mode: allCaps.has('classroom.read') ? 'Read-only' : 'Opt-in', target: 'Tasks' },
+    { name: 'Tasks', glyph: 'tasks', tone: 'azure', active: allCaps.has('tasks.read') || allCaps.has('tasks.write'), mode: allCaps.has('tasks.write') ? 'Read & Write' : allCaps.has('tasks.read') ? 'Read-only' : 'Opt-in', target: 'Tasks' },
+    { name: 'Drive', glyph: 'folder', tone: 'amber', active: allCaps.has('drive.read'), mode: allCaps.has('drive.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Docs', glyph: 'doc', tone: 'info', active: allCaps.has('docs.read') || allCaps.has('docs.write'), mode: allCaps.has('docs.write') ? 'Read & Write' : allCaps.has('docs.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Sheets', glyph: 'table', tone: 'teal', active: allCaps.has('sheets.read') || allCaps.has('sheets.write'), mode: allCaps.has('sheets.write') ? 'Read & Write' : allCaps.has('sheets.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Contacts', glyph: 'contacts', tone: 'muted', active: allCaps.has('contacts.read'), mode: allCaps.has('contacts.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Slides', glyph: 'slides', tone: 'amber', active: allCaps.has('slides.read'), mode: allCaps.has('slides.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+  ];
+  appDefs.forEach(def => {
+    const tileBtn = button('', () => navigate(def.target), `ws-app-tile ${def.active ? 'active' : ''}`, `${def.name}: ${def.mode}`);
+    const ico = el('div', `ws-app-icon ${def.tone}`);
+    ico.append(icon(def.glyph, 16));
+    const txt = el('div', 'ws-app-copy');
+    add(txt, el('span', 'ws-app-name', def.name), el('span', 'ws-app-mode', def.mode));
+    add(tileBtn, ico, txt);
+    appsGrid.append(tileBtn);
+  });
+  add(appsCard, appsHead, appsGrid);
+  host.append(appsCard);
 
   // 3. Bottom Bento Split: Visual Up Next Timeline + Connected Orbit Health
   const grid = el('div', 'columns');
