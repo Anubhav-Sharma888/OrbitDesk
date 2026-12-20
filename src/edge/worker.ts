@@ -3,6 +3,7 @@ import {
   type Activity,
   type AiBillingTier,
   type AiProviderId,
+  type AiProviderStatusItem,
   type AiStatus,
   type AgentPendingAction,
   type AgentToolTrace,
@@ -22,8 +23,7 @@ import {
   type UiState,
 } from '../shared/contracts.js';
 import { AppService } from '../app/service.js';
-import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS } from '../ai/gemini.js';
-import type { AiMessage, AiToolDefinition } from '../ai/provider.js';
+import { AI_MODEL_PATTERN, PROVIDER_CATALOG, PROVIDER_IDS, isAiProviderId, validateCustomBaseUrl, type AiMessage, type AiToolDefinition } from '../ai/provider.js';
 import { TaskService } from '../tasks/task-service.js';
 import { DraftService } from '../conversations/drafts.js';
 import {
@@ -34,7 +34,7 @@ import {
   randomToken,
 } from './d1-store.js';
 import {
-  callGeminiAsync,
+  callUniversalAiAsync,
   listCalendarsAsync,
   sendGmailReplyAsync,
   syncClassroomAsync,
@@ -144,9 +144,48 @@ function formatServerTiming(d1LoadMs: number, appMs: number, d1FlushMs: number):
   return `d1-load;dur=${f(d1LoadMs)}, app;dur=${f(appMs)}, d1-flush;dur=${f(d1FlushMs)}`;
 }
 
+function envGet(env: EdgeEnv, key: string): string | undefined {
+  const val = (env as unknown as Record<string, unknown>)[key];
+  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+}
+
+function safeCustomBaseUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return validateCustomBaseUrl(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveEnvProviderKey(env: EdgeEnv, id: AiProviderId): { apiKey?: string; baseUrl?: string; modelProp?: string } {
+  const meta = PROVIDER_CATALOG[id];
+  const prefix = id === 'custom' ? 'AI' : id.toUpperCase();
+  const dedicatedKey = id === 'custom' ? undefined : envGet(env, meta.keyProperty);
+  const unifiedAllowed = id === 'custom' || envGet(env, 'AI_PROVIDER') === id;
+  const apiKey = dedicatedKey ?? (unifiedAllowed ? envGet(env, 'AI_API_KEY') : undefined);
+  const baseUrl = id === 'custom' ? safeCustomBaseUrl(envGet(env, 'AI_BASE_URL')) : undefined;
+  const modelProp = envGet(env, `${prefix}_MODEL`) ?? (unifiedAllowed ? envGet(env, 'AI_MODEL') : undefined);
+  return { apiKey, baseUrl, modelProp };
+}
+
 function scrubKey(text: string, env: EdgeEnv): string {
   let out = text;
-  const secrets = [env.GEMINI_API_KEY, env.GROQ_API_KEY, env.GOOGLE_CLIENT_SECRET, env.ORBITDESK_MASTER_KEY];
+  const secrets = [
+    env.AI_API_KEY,
+    env.GEMINI_API_KEY,
+    env.OPENAI_API_KEY,
+    env.ANTHROPIC_API_KEY,
+    env.GROQ_API_KEY,
+    env.OPENROUTER_API_KEY,
+    env.DEEPSEEK_API_KEY,
+    env.MISTRAL_API_KEY,
+    env.XAI_API_KEY,
+    env.TOGETHER_API_KEY,
+    env.FIREWORKS_API_KEY,
+    env.GOOGLE_CLIENT_SECRET,
+    env.ORBITDESK_MASTER_KEY,
+  ];
   for (const s of secrets) {
     if (s && s.length >= 6) out = out.split(s).join('[redacted]');
   }
@@ -155,33 +194,57 @@ function scrubKey(text: string, env: EdgeEnv): string {
 
 function buildAiStatus(env: EdgeEnv, settings: Settings): AiStatus {
   const configuredProviders: AiProviderId[] = [];
-  if (typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
-    configuredProviders.push('gemini');
+  const providers: AiProviderStatusItem[] = [];
+  const customBaseUrl = safeCustomBaseUrl(envGet(env, 'AI_BASE_URL'));
+  for (const id of PROVIDER_IDS) {
+    const meta = PROVIDER_CATALOG[id];
+    const info = resolveEnvProviderKey(env, id);
+    const hasKey = Boolean(info.apiKey && !/[\r\n]/.test(info.apiKey));
+    const ready = Boolean(hasKey && (id !== 'custom' || info.baseUrl));
+    if (ready) configuredProviders.push(id);
+    providers.push({
+      id,
+      label: meta.label,
+      defaultModel: meta.defaultModel,
+      models: [...meta.models],
+      keyProperty: meta.keyProperty,
+      configured: ready,
+      supportsFreeTier: meta.supportsFreeTier,
+      ...(id === 'custom' ? { requiresBaseUrl: true } : {}),
+    });
   }
-  if (typeof env.GROQ_API_KEY === 'string' && env.GROQ_API_KEY.trim()) {
-    configuredProviders.push('groq');
-  }
-  const provider: AiProviderId =
-    settings.aiProvider === 'groq' || settings.aiProvider === 'gemini' ? settings.aiProvider : 'gemini';
+  const envProvider = envGet(env, 'AI_PROVIDER');
+  const provider: AiProviderId = isAiProviderId(settings.aiProvider)
+    ? settings.aiProvider
+    : isAiProviderId(envProvider)
+      ? envProvider
+      : configuredProviders[0] ?? 'gemini';
+  const meta = PROVIDER_CATALOG[provider];
+  const activeInfo = resolveEnvProviderKey(env, provider);
   const model =
-    settings.aiModel ||
-    (provider === 'gemini' ? env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL : 'llama-3.3-70b-versatile');
-  const tier: AiBillingTier = settings.aiBillingTier === 'byok_payg' ? 'byok_payg' : 'free';
-  const configured =
-    settings.aiEnabled === true && settings.aiConsent === true && configuredProviders.includes(provider);
+    (settings.aiModel && AI_MODEL_PATTERN.test(settings.aiModel) ? settings.aiModel : undefined) ||
+    activeInfo.modelProp ||
+    meta.defaultModel;
+  const tier: AiBillingTier =
+    settings.aiBillingTier === 'byok_payg' || settings.aiBillingTier === 'free'
+      ? settings.aiBillingTier
+      : meta.supportsFreeTier
+        ? 'free'
+        : 'byok_payg';
+  const providerReady = configuredProviders.includes(provider);
+  const configured = settings.aiEnabled === true && settings.aiConsent === true && providerReady;
   return {
     provider,
     model,
     tier,
     configured,
-    freePlanConfirmed: tier === 'free' && configuredProviders.includes(provider),
-    paygConfirmed: tier === 'byok_payg' && configuredProviders.includes(provider),
-    availableModels:
-      provider === 'gemini'
-        ? [...GEMINI_MODELS]
-        : ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-qwq-32b'],
+    freePlanConfirmed: tier === 'free' && providerReady,
+    paygConfirmed: tier === 'byok_payg' && providerReady,
+    availableModels: [...meta.models],
     configuredProviders,
     managedPaygAvailable: false,
+    providers,
+    customBaseUrlConfigured: Boolean(customBaseUrl),
   };
 }
 
@@ -195,8 +258,8 @@ function readSettingsFromStore(store: EdgeD1Store): Settings {
     accountDefaults: raw.accountDefaults && typeof raw.accountDefaults === 'object' ? raw.accountDefaults : {},
     retentionDays: typeof raw.retentionDays === 'number' && Number.isFinite(raw.retentionDays) ? raw.retentionDays : 90,
     ...(raw.remindersCalendar ? { remindersCalendar: raw.remindersCalendar } : {}),
-    ...(raw.aiProvider === 'gemini' || raw.aiProvider === 'groq' ? { aiProvider: raw.aiProvider } : {}),
-    ...(typeof raw.aiModel === 'string' ? { aiModel: raw.aiModel } : {}),
+    ...(isAiProviderId(raw.aiProvider) ? { aiProvider: raw.aiProvider } : {}),
+    ...(typeof raw.aiModel === 'string' && AI_MODEL_PATTERN.test(raw.aiModel) ? { aiModel: raw.aiModel } : {}),
     ...(raw.aiBillingTier === 'free' || raw.aiBillingTier === 'byok_payg' ? { aiBillingTier: raw.aiBillingTier } : {}),
     ...(typeof raw.aiAutoExtract === 'boolean' ? { aiAutoExtract: raw.aiAutoExtract } : {}),
   };
@@ -471,9 +534,10 @@ async function runEdgeAgentCommand(
   if (!settings.aiEnabled || !settings.aiConsent) {
     throw new AppError('AI_DISABLED', 'Enable AI Agent and data-processing consent in Settings first.');
   }
-  const apiKey = env.GEMINI_API_KEY?.trim() || '';
-  if (!apiKey || aiStatus.provider !== 'gemini') {
-    throw new AppError('AI_NOT_CONFIGURED', 'Configure GEMINI_API_KEY in Worker secrets to run the live edge agent.');
+  const { apiKey, baseUrl } = resolveEnvProviderKey(env, aiStatus.provider);
+  if (!apiKey || (aiStatus.provider === 'custom' && !baseUrl)) {
+    const keyProp = PROVIDER_CATALOG[aiStatus.provider].keyProperty;
+    throw new AppError('AI_NOT_CONFIGURED', `Configure ${keyProp}${aiStatus.provider === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} in Worker secrets to run the live edge agent.`);
   }
 
   const userMsg: ChatMessage = {
@@ -504,9 +568,11 @@ async function runEdgeAgentCommand(
 
   let finalText = 'Done.';
   for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
-    const turn = await callGeminiAsync({
+    const turn = await callUniversalAiAsync({
+      provider: aiStatus.provider,
       apiKey,
       model: aiStatus.model,
+      ...(baseUrl ? { baseUrl } : {}),
       messages: history,
       tools: EDGE_AGENT_TOOLS,
       fetchImpl: options.fetchImpl,
@@ -614,7 +680,7 @@ async function runEdgeAgentCommand(
     createdAt: clock.iso(),
     toolTraces,
     ...(pendingActions.length ? { pendingActions } : {}),
-    agentMeta: { provider: 'gemini', model: aiStatus.model, mode: 'live' },
+    agentMeta: { provider: aiStatus.provider, model: aiStatus.model, mode: 'live' },
   };
   store.put('messages', assistantMsg.id, assistantMsg, null);
   addActivity(store, clock, ids, {

@@ -9,71 +9,116 @@ import {GoogleCalendar} from '../providers/google-calendar.js';
 import {GmailReplyPort} from '../replies/send.js';
 import {ImportService} from '../sync/imports.js';
 import {TaskService} from '../tasks/task-service.js';
-import {DEFAULT_GEMINI_MODEL,GEMINI_MODELS} from '../ai/gemini.js';
-import type {AiProviderConfig} from '../ai/provider.js';
-import type {AiBillingTier,AiProviderId,AiStatus,Clock,Codec,HttpPort,Ids,RecordStore,Capability,Settings} from '../shared/contracts.js';
+import {AI_MODEL_PATTERN,PROVIDER_CATALOG,PROVIDER_IDS,isAiProviderId,validateCustomBaseUrl,type AiProviderConfig} from '../ai/provider.js';
+import type {AiBillingTier,AiProviderId,AiProviderStatusItem,AiStatus,Clock,Codec,HttpPort,Ids,RecordStore,Capability,Settings} from '../shared/contracts.js';
 import type {OAuthBroker} from '../accounts/oauth.js';
 import type {SyncPort} from '../sync/scheduler.js';
 
-const DEFAULT_GROQ_MODEL='llama-3.3-70b-versatile';
-const VALID_MODEL=/^[-A-Za-z0-9_/.]{1,100}$/;
-function hasValidKey(key:string|null):boolean {return Boolean(key&&!/[\r\n]/.test(key))}
-function hasValidModel(model:string|undefined):boolean {return Boolean(model&&VALID_MODEL.test(model))}
+function hasValidKey(key:string|null|undefined):boolean {return Boolean(key&&!/[\r\n]/.test(key))}
+function hasValidModel(model:string|undefined):boolean {return Boolean(model&&AI_MODEL_PATTERN.test(model))}
+function providerPrefix(id:AiProviderId):string {return id==='custom'?'AI':id.toUpperCase()}
+function safeCustomBaseUrl(raw:string|null|undefined):string|undefined {
+ if(!raw||!raw.trim())return undefined;
+ try{return validateCustomBaseUrl(raw)}catch{return undefined}
+}
+function isModelOfAnotherPreset(provider:AiProviderId,model:string):boolean {
+ if(PROVIDER_CATALOG[provider].models.includes(model))return false;
+ return PROVIDER_IDS.some(id=>id!==provider&&PROVIDER_CATALOG[id].models.includes(model));
+}
 function resolveSelectedProvider(secrets:ScriptSecrets,settings:Settings):AiProviderId {
- if(settings.aiProvider==='gemini'||settings.aiProvider==='groq')return settings.aiProvider;
+ if(isAiProviderId(settings.aiProvider))return settings.aiProvider;
  const prop=secrets.get('AI_PROVIDER');
- if(prop==='gemini'||prop==='groq')return prop;
- if(hasValidKey(secrets.get('GEMINI_API_KEY')))return 'gemini';
- if(hasValidKey(secrets.get('GROQ_API_KEY')))return 'groq';
+ if(isAiProviderId(prop))return prop;
+ for(const id of PROVIDER_IDS){
+  if(id==='custom')continue;
+  if(hasValidKey(secrets.get(PROVIDER_CATALOG[id].keyProperty)))return id;
+ }
+ if(hasValidKey(secrets.get('AI_API_KEY'))&&safeCustomBaseUrl(secrets.get('AI_BASE_URL')))return 'custom';
  return 'gemini';
+}
+function resolveProviderKeyAndFlags(secrets:ScriptSecrets,id:AiProviderId,selectedProp:string|null){
+ const meta=PROVIDER_CATALOG[id];
+ const prefix=providerPrefix(id);
+ const dedicatedKey=id==='custom'?undefined:(secrets.get(meta.keyProperty)??undefined);
+ const allowUnified=id==='custom'||selectedProp===id;
+ const apiKey=dedicatedKey??(allowUnified?(secrets.get('AI_API_KEY')??undefined):undefined);
+ const baseUrl=id==='custom'?safeCustomBaseUrl(secrets.get('AI_BASE_URL')):undefined;
+ const modelProp=secrets.get(prefix+'_MODEL')??(allowUnified?(secrets.get('AI_MODEL')??undefined):undefined);
+ const tierProp=secrets.get(prefix+'_BILLING_TIER')??(allowUnified?(secrets.get('AI_BILLING_TIER')??undefined):undefined);
+ const freePlanConfirmed=secrets.get(prefix+'_FREE_PLAN_CONFIRMED')==='true'||(allowUnified&&secrets.get('AI_FREE_PLAN_CONFIRMED')==='true');
+ const paygConfirmed=secrets.get(prefix+'_PAYG_CONFIRMED')==='true'||(allowUnified&&secrets.get('AI_PAYG_CONFIRMED')==='true');
+ return {apiKey,baseUrl,modelProp,tierProp,freePlanConfirmed,paygConfirmed};
 }
 function resolveProviderConfig(secrets:ScriptSecrets,settings:Settings):AiProviderConfig {
  const provider=resolveSelectedProvider(secrets,settings);
- const geminiKey=secrets.get('GEMINI_API_KEY')??undefined;
- const groqKey=secrets.get('GROQ_API_KEY')??undefined;
- const geminiModelProp=secrets.get('GEMINI_MODEL')??undefined;
- const groqModelProp=secrets.get('GROQ_MODEL')??undefined;
- const geminiTierProp=secrets.get('GEMINI_BILLING_TIER');
- const geminiTier:AiBillingTier=settings.aiBillingTier==='byok_payg'||settings.aiBillingTier==='free'
+ const meta=PROVIDER_CATALOG[provider];
+ const selectedProp=secrets.get('AI_PROVIDER');
+ const {apiKey,baseUrl,modelProp,tierProp,freePlanConfirmed,paygConfirmed}=resolveProviderKeyAndFlags(secrets,provider,selectedProp);
+ const billingTier:AiBillingTier=settings.aiBillingTier==='byok_payg'||settings.aiBillingTier==='free'
   ?settings.aiBillingTier
-  :(geminiTierProp==='byok_payg'?'byok_payg':'free');
- const geminiFree=secrets.get('GEMINI_FREE_PLAN_CONFIRMED')==='true';
- const geminiPayg=secrets.get('GEMINI_PAYG_CONFIRMED')==='true';
- const groqFree=secrets.get('GROQ_FREE_PLAN_CONFIRMED')==='true';
- const isGeminiModel=(m:string|undefined)=>Boolean(m&&(GEMINI_MODELS as readonly string[]).includes(m));
- if(provider==='gemini'){
-  const model=(settings.aiModel&&VALID_MODEL.test(settings.aiModel))?settings.aiModel:(geminiModelProp&&VALID_MODEL.test(geminiModelProp)?geminiModelProp:DEFAULT_GEMINI_MODEL);
-  return {provider:'gemini',enabled:settings.aiEnabled,consent:settings.aiConsent,apiKey:geminiKey,model,billingTier:geminiTier,freePlanConfirmed:geminiFree,paygConfirmed:geminiPayg};
- }
- const model=(settings.aiModel&&VALID_MODEL.test(settings.aiModel)&&!isGeminiModel(settings.aiModel))?settings.aiModel:(groqModelProp&&VALID_MODEL.test(groqModelProp)?groqModelProp:DEFAULT_GROQ_MODEL);
- return {provider:'groq',enabled:settings.aiEnabled,consent:settings.aiConsent,apiKey:groqKey,model,billingTier:'free',freePlanConfirmed:groqFree,paygConfirmed:false};
+  :(tierProp==='byok_payg'?'byok_payg':(tierProp==='free'?'free':(meta.supportsFreeTier?'free':'byok_payg')));
+ const candidateSettingModel=settings.aiModel&&hasValidModel(settings.aiModel)&&!isModelOfAnotherPreset(provider,settings.aiModel)?settings.aiModel:undefined;
+ const model=candidateSettingModel??(hasValidModel(modelProp)?modelProp:meta.defaultModel);
+ return {
+  provider,
+  enabled:settings.aiEnabled,
+  consent:settings.aiConsent,
+  apiKey,
+  model,
+  billingTier,
+  freePlanConfirmed,
+  paygConfirmed,
+  ...(provider==='custom'&&baseUrl?{baseUrl}:{})
+ };
 }
 function resolveAiStatus(secrets:ScriptSecrets,settings:Settings):AiStatus {
+ const selectedProp=secrets.get('AI_PROVIDER');
  const config=resolveProviderConfig(secrets,settings);
  const configuredProviders:AiProviderId[]=[];
- const geminiKey=secrets.get('GEMINI_API_KEY');
- const geminiModel=secrets.get('GEMINI_MODEL')??DEFAULT_GEMINI_MODEL;
- const geminiTier:AiBillingTier=secrets.get('GEMINI_BILLING_TIER')==='byok_payg'?'byok_payg':'free';
- const geminiReady=hasValidKey(geminiKey)&&hasValidModel(geminiModel)&&(geminiTier==='byok_payg'?secrets.get('GEMINI_PAYG_CONFIRMED')==='true':secrets.get('GEMINI_FREE_PLAN_CONFIRMED')==='true');
- if(geminiReady)configuredProviders.push('gemini');
- const groqKey=secrets.get('GROQ_API_KEY');
- const groqModel=secrets.get('GROQ_MODEL')??DEFAULT_GROQ_MODEL;
- const groqReady=hasValidKey(groqKey)&&hasValidModel(groqModel)&&secrets.get('GROQ_FREE_PLAN_CONFIRMED')==='true';
- if(groqReady)configuredProviders.push('groq');
+ const providers:AiProviderStatusItem[]=[];
+ const customBaseUrl=safeCustomBaseUrl(secrets.get('AI_BASE_URL'));
+ for(const id of PROVIDER_IDS){
+  const meta=PROVIDER_CATALOG[id];
+  const info=resolveProviderKeyAndFlags(secrets,id,selectedProp);
+  const tier:AiBillingTier=info.tierProp==='byok_payg'?'byok_payg':(info.tierProp==='free'?'free':(meta.supportsFreeTier?'free':'byok_payg'));
+  const model=hasValidModel(info.modelProp)?info.modelProp:meta.defaultModel;
+  const tierConfirmed=tier==='byok_payg'?info.paygConfirmed:info.freePlanConfirmed;
+  const needsUrl=id==='custom'&&!info.baseUrl;
+  const ready=Boolean(hasValidKey(info.apiKey)&&hasValidModel(model)&&!needsUrl&&tierConfirmed);
+  if(ready)configuredProviders.push(id);
+  providers.push({
+   id,
+   label:meta.label,
+   defaultModel:meta.defaultModel,
+   models:[...meta.models],
+   keyProperty:meta.keyProperty,
+   configured:ready,
+   supportsFreeTier:meta.supportsFreeTier,
+   ...(id==='custom'?{requiresBaseUrl:true}:{})
+  });
+ }
  const tier:AiBillingTier=config.billingTier??'free';
  const tierConfirmed=tier==='byok_payg'?config.paygConfirmed===true:config.freePlanConfirmed===true;
- const configured=Boolean(hasValidKey(config.apiKey??null)&&hasValidModel(config.model)&&tierConfirmed);
- const availableModels=config.provider==='gemini'?[...GEMINI_MODELS]:[groqModel];
+ const configured=Boolean(
+  hasValidKey(config.apiKey)&&
+  hasValidModel(config.model)&&
+  (config.provider!=='custom'||Boolean(config.baseUrl))&&
+  tierConfirmed
+ );
+ const activeMeta=PROVIDER_CATALOG[config.provider];
+ const availableModels=activeMeta.models.length?[...activeMeta.models]:(config.model?[config.model]:[]);
  return {
   provider:config.provider,
-  model:config.model??(config.provider==='gemini'?DEFAULT_GEMINI_MODEL:DEFAULT_GROQ_MODEL),
+  model:config.model??activeMeta.defaultModel,
   tier,
   configured,
   freePlanConfirmed:config.freePlanConfirmed===true,
   paygConfirmed:config.paygConfirmed===true,
   availableModels,
   configuredProviders,
-  managedPaygAvailable:false
+  managedPaygAvailable:false,
+  providers,
+  customBaseUrlConfigured:Boolean(customBaseUrl)
  };
 }
 
@@ -152,7 +197,9 @@ function importSyncPort(store:RecordStore,broker:OAuthBroker,http:HttpPort,clock
 function liveService(owner:string,workflow:'manual'|'agent'):AppService {
  const secrets=new ScriptSecrets();
  const store=openStore();
- const http:HttpPort=new AppsHttp();
+ const validCustomUrl=safeCustomBaseUrl(secrets.get('AI_BASE_URL'));
+ const extraHosts=validCustomUrl?[new URL(validCustomUrl).hostname.toLowerCase()]:[];
+ const http:HttpPort=new AppsHttp(extraHosts);
  const broker=productionBroker();
  const deps:AppServiceDeps={
   owner,store,clock:appsClock,ids:appsIds,codec:appsCodec,http,

@@ -46,6 +46,7 @@ import {TaskService} from '../tasks/task-service.js';
 import {DraftService} from '../conversations/drafts.js';
 import {CalendarReconciler} from '../routing/reconcile.js';
 import {DEFAULT_GEMINI_MODEL,GEMINI_MODELS} from '../ai/gemini.js';
+import {AI_MODEL_PATTERN,PROVIDER_CATALOG,PROVIDER_IDS,isAiProviderId} from '../ai/provider.js';
 import type {AgentRunResult} from '../ai/agent.js';
 import {createAppService,type AppServiceDeps} from './service.js';
 import type {GroqConfiguration} from '../ai/groq.js';
@@ -200,9 +201,9 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
  // settings
  const rawSettings=state.settings===undefined?{}:record(state.settings,'settings');
  const rawRem=rawSettings.remindersCalendar&&typeof rawSettings.remindersCalendar==='object'&&!Array.isArray(rawSettings.remindersCalendar)?rawSettings.remindersCalendar as Record<string,unknown>:null;
- const aiProvider:AiProviderId|undefined=rawSettings.aiProvider==='gemini'||rawSettings.aiProvider==='groq'?rawSettings.aiProvider:undefined;
+ const aiProvider:AiProviderId|undefined=isAiProviderId(rawSettings.aiProvider)?rawSettings.aiProvider:undefined;
  const aiBillingTier:AiBillingTier|undefined=rawSettings.aiBillingTier==='free'||rawSettings.aiBillingTier==='byok_payg'?rawSettings.aiBillingTier:undefined;
- const aiModel=typeof rawSettings.aiModel==='string'&&/^[-A-Za-z0-9_/.]{1,100}$/.test(rawSettings.aiModel)?rawSettings.aiModel:undefined;
+ const aiModel=typeof rawSettings.aiModel==='string'&&AI_MODEL_PATTERN.test(rawSettings.aiModel)?rawSettings.aiModel:undefined;
  const aiAutoExtract=typeof rawSettings.aiAutoExtract==='boolean'?rawSettings.aiAutoExtract:undefined;
  const settings:Settings={
   timeZone:text(rawSettings.timeZone,'Asia/Kolkata'),
@@ -291,7 +292,7 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
 function defaultDemoState(clock:Clock):UiState {
  const at=clock.iso();
  return {
-  app:{mode:'demo',owner:DEMO_OWNER,storageReady:true,aiConfigured:false,setupRequired:[],ai:{provider:'gemini',model:DEFAULT_GEMINI_MODEL,tier:'free',configured:false,freePlanConfirmed:false,paygConfirmed:false,availableModels:[...GEMINI_MODELS],configuredProviders:[],managedPaygAvailable:false}},
+  app:{mode:'demo',owner:DEMO_OWNER,storageReady:true,aiConfigured:false,setupRequired:[],ai:{provider:'gemini',model:DEFAULT_GEMINI_MODEL,tier:'free',configured:false,freePlanConfirmed:false,paygConfirmed:false,availableModels:[...GEMINI_MODELS],configuredProviders:[],managedPaygAvailable:false,customBaseUrlConfigured:false,providers:PROVIDER_IDS.map(id=>{const m=PROVIDER_CATALOG[id];return {id,label:m.label,defaultModel:m.defaultModel,models:[...m.models],keyProperty:m.keyProperty,configured:false,supportsFreeTier:m.supportsFreeTier,...(id==='custom'?{requiresBaseUrl:true}:{})}})}},
   settings:{timeZone:'Asia/Kolkata',automationEnabled:false,aiEnabled:false,aiConsent:false,accountDefaults:{},retentionDays:90},
   accounts:sampleConnections.map(({id,email,label,status,capabilities,paused})=>({id,email,label,status,capabilities:[...capabilities],paused})),
   calendars:[
@@ -424,11 +425,16 @@ export function createDemoBackend(options:{state?:unknown}={}):DemoBackend {
   calendars,
   aiConfig:():GroqConfiguration=>({enabled:false}), // demo AI stays off; draft.rephrase fails closed with AI_DISABLED
   aiStatus:(settings:Settings):AiStatus=>{
-   const provider:AiProviderId=settings.aiProvider==='groq'?'groq':'gemini';
+   const provider:AiProviderId=isAiProviderId(settings.aiProvider)?settings.aiProvider:'gemini';
+   const meta=PROVIDER_CATALOG[provider];
    const tier:AiBillingTier=settings.aiBillingTier==='byok_payg'?'byok_payg':'free';
-   const availableModels=provider==='gemini'?[...GEMINI_MODELS]:['llama-3.3-70b-versatile'];
-   const model=settings.aiModel??(provider==='gemini'?DEFAULT_GEMINI_MODEL:'llama-3.3-70b-versatile');
-   return {provider,model,tier,configured:false,freePlanConfirmed:false,paygConfirmed:false,availableModels,configuredProviders:[],managedPaygAvailable:false};
+   const availableModels=[...meta.models];
+   const model=settings.aiModel??meta.defaultModel;
+   const providers=PROVIDER_IDS.map(id=>{
+    const m=PROVIDER_CATALOG[id];
+    return {id,label:m.label,defaultModel:m.defaultModel,models:[...m.models],keyProperty:m.keyProperty,configured:false,supportsFreeTier:m.supportsFreeTier,...(id==='custom'?{requiresBaseUrl:true}:{})};
+   });
+   return {provider,model,tier,configured:false,freePlanConfirmed:false,paygConfirmed:false,availableModels,configuredProviders:[],managedPaygAvailable:false,customBaseUrlConfigured:false,providers};
   },
   agentRunner:({text:prompt,settings}):AgentRunResult=>runDemoAgent(prompt,settings,store,broker,calendars,clock,ids),
   setupChecks:()=>[],

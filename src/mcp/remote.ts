@@ -37,12 +37,20 @@ import { DraftService } from '../conversations/drafts.js';
 import { RoutingService, normalizeDecision } from '../routing/rules.js';
 import { dueTimes, managedEventId } from '../routing/reconcile.js';
 import { sourceKey } from '../tasks/correlate.js';
-import { DEFAULT_GEMINI_MODEL } from '../ai/gemini.js';
-import type { AiMessage, AiToolDefinition } from '../ai/provider.js';
+import {
+ AI_MODEL_PATTERN,
+ PROVIDER_CATALOG,
+ PROVIDER_IDS,
+ isAiProviderId,
+ validateCustomBaseUrl,
+ type AiMessage,
+ type AiToolDefinition
+} from '../ai/provider.js';
+import type { AiProviderId } from '../shared/contracts.js';
 import { EdgeD1Store, randomToken, sha256Hex } from '../edge/d1-store.js';
 import {
  appendSheetRowAsync,
- callGeminiAsync,
+ callUniversalAiAsync,
  completeGoogleTaskAsync,
  createDocAsync,
  createGoogleTaskAsync,
@@ -68,7 +76,6 @@ const MAX_LIMIT = 100;
 const MAX_BATCH_SIZE = 20;
 const MAX_AGENT_ROUNDS = 6;
 const CATEGORIES: readonly Category[] = ['assignment', 'book_return', 'exam', 'interview', 'meeting', 'other'];
-const AI_MODEL_PATTERN = /^[-A-Za-z0-9_/.]{1,100}$/;
 
 const REMOTE_AGENT_SYSTEM_PROMPT = [
  'You are OrbitDesk AI running over Remote MCP for the authenticated tenant.',
@@ -247,7 +254,7 @@ function readSettings(store: EdgeD1Store): Settings {
   retentionDays:
    typeof data.retentionDays === 'number' && Number.isFinite(data.retentionDays) ? data.retentionDays : 90,
   ...(remindersCalendar ? { remindersCalendar } : {}),
-  ...(data.aiProvider === 'gemini' || data.aiProvider === 'groq' ? { aiProvider: data.aiProvider } : {}),
+  ...(isAiProviderId(data.aiProvider) ? { aiProvider: data.aiProvider } : {}),
   ...(typeof data.aiModel === 'string' && AI_MODEL_PATTERN.test(data.aiModel) ? { aiModel: data.aiModel } : {}),
   ...(data.aiBillingTier === 'free' || data.aiBillingTier === 'byok_payg'
    ? { aiBillingTier: data.aiBillingTier }
@@ -320,7 +327,7 @@ function buildSummary(ctx: ToolContext) {
    aiEnabled: settings.aiEnabled,
    aiConsent: settings.aiConsent,
    aiProvider: settings.aiProvider ?? 'gemini',
-   aiModel: settings.aiModel ?? ctx.env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
+   aiModel: settings.aiModel ?? ctx.env.GEMINI_MODEL ?? PROVIDER_CATALOG[settings.aiProvider ?? 'gemini'].defaultModel,
    aiAutoExtract: settings.aiAutoExtract === true,
    remindersCalendar: settings.remindersCalendar ?? null
   },
@@ -999,7 +1006,7 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
   name: 'orbitdesk_run_agent',
   scope: 'orbitdesk:write',
   description:
-   'Run OrbitDesk’s bounded Gemini BYOK agent loop (max 6 rounds, untrusted-source boundary, no email send authority) when GEMINI_API_KEY is configured.',
+   'Run OrbitDesk’s bounded universal BYOK AI agent loop (max 6 rounds, untrusted-source boundary, no email send authority) using any configured provider secret.',
   inputSchema: {
    type: 'object',
    properties: { prompt: { type: 'string' } },
@@ -1015,11 +1022,37 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    if (!settings.aiEnabled || !settings.aiConsent) {
     throw new AppError('AI_DISABLED', 'Enable AI and explicit aiConsent in OrbitDesk settings first');
    }
-   const apiKey = ctx.env.GEMINI_API_KEY;
-   if (!apiKey) {
-    throw new AppError('AI_UNCONFIGURED', 'Configure GEMINI_API_KEY as an edge secret to run the AI agent');
+   const envMap = ctx.env as unknown as Record<string, unknown>;
+   const getEnv = (k: string): string | undefined => (typeof envMap[k] === 'string' && (envMap[k] as string).trim() ? (envMap[k] as string).trim() : undefined);
+   const envProvider = getEnv('AI_PROVIDER');
+   const provider: AiProviderId = isAiProviderId(settings.aiProvider)
+    ? settings.aiProvider
+    : isAiProviderId(envProvider)
+      ? envProvider
+      : 'gemini';
+   const meta = PROVIDER_CATALOG[provider];
+   const prefix = provider === 'custom' ? 'AI' : provider.toUpperCase();
+   const dedicatedKey = provider === 'custom' ? undefined : getEnv(meta.keyProperty);
+   const unifiedAllowed = provider === 'custom' || envProvider === provider;
+   const apiKey = dedicatedKey ?? (unifiedAllowed ? getEnv('AI_API_KEY') : undefined);
+   let baseUrl: string | undefined;
+   if (provider === 'custom') {
+    const rawUrl = getEnv('AI_BASE_URL');
+    if (rawUrl) {
+     try { baseUrl = validateCustomBaseUrl(rawUrl); } catch { baseUrl = undefined; }
+    }
    }
-   const model = settings.aiModel ?? ctx.env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL;
+   if (!apiKey || (provider === 'custom' && !baseUrl)) {
+    throw new AppError(
+     'AI_UNCONFIGURED',
+     `Configure ${meta.keyProperty}${provider === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} as an edge secret to run the AI agent`
+    );
+   }
+   const model =
+    settings.aiModel ??
+    getEnv(`${prefix}_MODEL`) ??
+    (unifiedAllowed ? getEnv('AI_MODEL') : undefined) ??
+    meta.defaultModel;
    const allowedSubTools = new Set([
     'orbitdesk_workspace_summary',
     'orbitdesk_list_tasks',
@@ -1041,9 +1074,11 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    const toolTraces: { tool: string; status: 'ok' | 'error' }[] = [];
 
    for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
-    const turn = await callGeminiAsync({
+    const turn = await callUniversalAiAsync({
+     provider,
      apiKey,
      model,
+     ...(baseUrl ? { baseUrl } : {}),
      messages,
      tools: toolDefs,
      maxOutputTokens: 1500,
@@ -1089,7 +1124,7 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    return {
     text: 'Stopped after reaching the 6-round tool limit.',
     model,
-    provider: 'gemini',
+    provider,
     roundsUsed: MAX_AGENT_ROUNDS,
     toolTraces
    };
@@ -1107,7 +1142,7 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     automationEnabled: { type: 'boolean' },
     aiEnabled: { type: 'boolean' },
     aiConsent: { type: 'boolean' },
-    aiProvider: { type: 'string', enum: ['gemini', 'groq'] },
+    aiProvider: { type: 'string', enum: [...PROVIDER_IDS] },
     aiModel: { type: 'string' },
     aiBillingTier: { type: 'string', enum: ['free', 'byok_payg'] },
     aiAutoExtract: { type: 'boolean' },
@@ -1148,7 +1183,7 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
      typeof args.retentionDays === 'number' && Number.isInteger(args.retentionDays) && args.retentionDays >= 1 && args.retentionDays <= 3650
       ? args.retentionDays
       : current.retentionDays,
-    ...(args.aiProvider === 'gemini' || args.aiProvider === 'groq' ? { aiProvider: args.aiProvider } : {}),
+    ...(isAiProviderId(args.aiProvider) ? { aiProvider: args.aiProvider } : {}),
     ...(typeof args.aiModel === 'string' ? { aiModel: args.aiModel } : {}),
     ...(args.aiBillingTier === 'free' || args.aiBillingTier === 'byok_payg'
      ? { aiBillingTier: args.aiBillingTier }

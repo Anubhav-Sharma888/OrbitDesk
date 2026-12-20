@@ -9,8 +9,8 @@ import {CalendarReconciler} from '../routing/reconcile.js';
 import {SyncScheduler,type SyncPort,type SyncRound} from '../sync/scheduler.js';
 import {ExportService} from '../storage/exports.js';
 import type {GroqConfiguration} from '../ai/groq.js';
-import {createAiProvider,validateAiConfig,type AiProvider,type AiProviderConfig} from '../ai/provider.js';
-import {DEFAULT_GEMINI_MODEL,GEMINI_MODELS} from '../ai/gemini.js';
+import {AI_MODEL_PATTERN,PROVIDER_CATALOG,PROVIDER_IDS,createAiProvider,isAiProviderId,validateAiConfig,type AiProvider,type AiProviderConfig} from '../ai/provider.js';
+import {DEFAULT_GEMINI_MODEL} from '../ai/gemini.js';
 import {OrbitDeskAgent,extractActionableItems,scrubSecrets,type AgentRunResult} from '../ai/agent.js';
 import {AiProposalService} from '../ai/proposals.js';
 import {sourceKey} from '../tasks/correlate.js';
@@ -75,7 +75,8 @@ const rule=z.object({
  conditions:z.object({sender:z.string().max(500).optional(),courseId:z.string().max(300).optional(),keyword:z.string().max(500).optional()}).strict(),
  decision
 }).strict();
-const aiModelPattern=/^[-A-Za-z0-9_/.]{1,100}$/;
+const aiModelPattern=AI_MODEL_PATTERN;
+const aiProviderSchema=z.enum([...PROVIDER_IDS] as [AiProviderId,...AiProviderId[]]);
 const settings=z.object({
  timeZone:z.string().min(1).max(100),
  automationEnabled:z.boolean(),
@@ -84,7 +85,7 @@ const settings=z.object({
  accountDefaults:z.record(z.string().max(150),decision),
  retentionDays:z.number().int().min(1).max(3650),
  remindersCalendar:destinationSchema.nullable().optional(),
- aiProvider:z.enum(['gemini','groq']).optional(),
+ aiProvider:aiProviderSchema.optional(),
  aiModel:z.string().regex(aiModelPattern).optional(),
  aiBillingTier:z.enum(['free','byok_payg']).optional(),
  aiAutoExtract:z.boolean().optional()
@@ -635,7 +636,7 @@ export class AppService {
   try{new Intl.DateTimeFormat('en',{timeZone:input.timeZone}).format(0)}
   catch{throw new AppError('INVALID_INPUT','Enter a valid IANA time zone, such as Asia/Kolkata')}
   if(input.aiEnabled&&!input.aiConsent)throw new AppError('INVALID_INPUT','Give explicit data-processing consent before enabling AI');
-  if(input.aiProvider!==undefined&&input.aiProvider!=='gemini'&&input.aiProvider!=='groq')throw new AppError('INVALID_INPUT','Choose a supported AI provider (gemini or groq)');
+  if(input.aiProvider!==undefined&&!isAiProviderId(input.aiProvider))throw new AppError('INVALID_INPUT','Choose a supported AI provider');
   if(input.aiBillingTier!==undefined&&input.aiBillingTier!=='free'&&input.aiBillingTier!=='byok_payg')throw new AppError('INVALID_INPUT','Choose a supported billing tier (free or byok_payg)');
   if(input.aiModel!==undefined&&!aiModelPattern.test(input.aiModel))throw new AppError('INVALID_INPUT','Enter a valid model identifier');
   const accountDefaults:Record<string,ReturnType<typeof normalizeDecision>>={};
@@ -663,7 +664,7 @@ export class AppService {
   const data=this.deps.store.get<Partial<Settings>>('settings','owner')?.data??{};
   const rc=data.remindersCalendar;
   const remindersCalendar=rc&&typeof rc.connectionId==='string'&&rc.connectionId&&typeof rc.calendarId==='string'&&rc.calendarId?{connectionId:rc.connectionId,calendarId:rc.calendarId}:null;
-  const aiProvider:AiProviderId|undefined=data.aiProvider==='gemini'||data.aiProvider==='groq'?data.aiProvider:undefined;
+  const aiProvider:AiProviderId|undefined=isAiProviderId(data.aiProvider)?data.aiProvider:undefined;
   const aiBillingTier:AiBillingTier|undefined=data.aiBillingTier==='free'||data.aiBillingTier==='byok_payg'?data.aiBillingTier:undefined;
   const aiModel=typeof data.aiModel==='string'&&aiModelPattern.test(data.aiModel)?data.aiModel:undefined;
   const aiAutoExtract=typeof data.aiAutoExtract==='boolean'?data.aiAutoExtract:undefined;
@@ -701,7 +702,7 @@ export class AppService {
  private resolveAiProviderConfig(settings:Settings):AiProviderConfig|null {
   const raw=this.deps.aiProviderConfig?this.deps.aiProviderConfig(settings):(this.deps.aiConfig?this.deps.aiConfig(settings):null);
   if(!raw)return null;
-  if('provider' in raw&&(raw.provider==='gemini'||raw.provider==='groq')){
+  if('provider' in raw&&isAiProviderId(raw.provider)){
    const multi=raw as AiProviderConfig;
    return {...multi,provider:multi.provider,billingTier:multi.billingTier??settings.aiBillingTier??'free'};
   }
@@ -729,15 +730,17 @@ export class AppService {
   }
   const config=this.resolveAiProviderConfig(settings);
   const provider:AiProviderId=config?.provider??settings.aiProvider??'groq';
+  const meta=PROVIDER_CATALOG[provider];
   const tier:AiBillingTier=config?.billingTier??settings.aiBillingTier??'free';
-  const availableModels=provider==='gemini'?[...GEMINI_MODELS]:(config?.model?[config.model]:['llama-3.3-70b-versatile']);
-  const model=config?.model??settings.aiModel??(provider==='gemini'?DEFAULT_GEMINI_MODEL:'llama-3.3-70b-versatile');
+  const availableModels=meta.models.length?[...meta.models]:(config?.model?[config.model]:[]);
+  const model=config?.model??settings.aiModel??meta.defaultModel;
   const freePlanConfirmed=config?.freePlanConfirmed===true;
   const paygConfirmed=config?.paygConfirmed===true;
   const hasKey=Boolean(config?.apiKey&&!/[\r\n]/.test(config.apiKey));
   const hasModel=Boolean(config?.model&&aiModelPattern.test(config.model));
+  const hasBaseUrl=provider!=='custom'||Boolean(config?.baseUrl);
   const tierConfirmed=tier==='byok_payg'?paygConfirmed:freePlanConfirmed;
-  const configured=Boolean(hasKey&&hasModel&&tierConfirmed);
+  const configured=Boolean(hasKey&&hasModel&&hasBaseUrl&&tierConfirmed);
   return {
    provider,
    model,
@@ -747,7 +750,8 @@ export class AppService {
    paygConfirmed,
    availableModels,
    configuredProviders:configured?[provider]:[],
-   managedPaygAvailable:false
+   managedPaygAvailable:false,
+   customBaseUrlConfigured:provider==='custom'?Boolean(config?.baseUrl):false
   };
  }
 

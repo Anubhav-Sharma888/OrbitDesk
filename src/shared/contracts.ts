@@ -8,9 +8,10 @@ export interface LinkedCalendarEvent {connectionId:string;calendarId:string;even
 export interface CategoryRule {id:string;category:Category;phrase:string;createdAt:string}
 export interface Task {id:string;version:number;title:string;notes:string;status:'open'|'complete'|'dismissed';kind:'manual'|'gmail'|'classroom';officialDue:Due;plannedDue?:Due;sourceRefs:SourceRef[];confidence:'clear'|'review';category?:Category;flagReason?:string;lastChange?:string;linkedEvent?:LinkedCalendarEvent;override?:RouteDecision;importedUnreviewed?:boolean;createdAt:string;updatedAt:string}
 export interface Conversation {id:string;title:string;version:number;createdAt:string;updatedAt:string}
-export type AiProviderId = 'gemini'|'groq';
+export type AiProviderId = 'gemini'|'openai'|'anthropic'|'groq'|'openrouter'|'deepseek'|'mistral'|'xai'|'together'|'fireworks'|'custom';
 export type AiBillingTier = 'free'|'byok_payg';
-export interface AiStatus {provider:AiProviderId;model:string;tier:AiBillingTier;configured:boolean;freePlanConfirmed:boolean;paygConfirmed:boolean;availableModels:string[];configuredProviders:AiProviderId[];managedPaygAvailable:false}
+export interface AiProviderStatusItem {id:AiProviderId;label:string;defaultModel:string;models:string[];keyProperty:string;configured:boolean;supportsFreeTier:boolean;requiresBaseUrl?:boolean}
+export interface AiStatus {provider:AiProviderId;model:string;tier:AiBillingTier;configured:boolean;freePlanConfirmed:boolean;paygConfirmed:boolean;availableModels:string[];configuredProviders:AiProviderId[];managedPaygAvailable:false;providers?:AiProviderStatusItem[];customBaseUrlConfigured?:boolean}
 export interface AgentToolTrace {id:string;tool:string;args:Record<string,unknown>;summary:string;status:'ok'|'error'|'needs_confirmation'}
 export interface AgentPendingAction {kind:'confirm_send_draft';draftId:string;to:string[];subject:string;bodyPreview:string;version:number}
 export interface AgentMeta {provider:string;model:string;mode:'live'|'demo'}
