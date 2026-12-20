@@ -1,6 +1,80 @@
-import type { Capability, Category, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
+import type { Capability, Category, ChatMessage, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
 import { icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call } from './rpc-client.js';
+
+type AiProviderId = 'gemini' | 'groq';
+type AiBillingTier = 'free' | 'byok_payg';
+type AiStatusLike = {
+  provider: AiProviderId;
+  model: string;
+  tier: AiBillingTier;
+  configured: boolean;
+  freePlanConfirmed: boolean;
+  paygConfirmed: boolean;
+  availableModels: string[];
+  configuredProviders: AiProviderId[];
+  managedPaygAvailable: false;
+};
+type ToolTraceLike = {
+  id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  summary: string;
+  status: 'ok' | 'error' | 'needs_confirmation';
+};
+type PendingActionLike = {
+  kind: 'confirm_send_draft';
+  draftId: string;
+  to: string[];
+  subject: string;
+  bodyPreview: string;
+  version: number;
+};
+type AgentMetaLike = {
+  provider: string;
+  model: string;
+  mode: 'live' | 'demo';
+};
+type SettingsWithAi = Settings & {
+  aiProvider?: AiProviderId;
+  aiModel?: string;
+  aiBillingTier?: AiBillingTier;
+  aiAutoExtract?: boolean;
+};
+type MessageWithAgent = ChatMessage & {
+  toolTraces?: ToolTraceLike[];
+  pendingActions?: PendingActionLike[];
+  agentMeta?: AgentMetaLike;
+};
+type AppWithAi = UiState['app'] & {
+  ai?: AiStatusLike;
+};
+
+const GEMINI_MODEL_FALLBACKS = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+];
+const GROQ_MODEL_FALLBACKS = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'qwen-qwq-32b',
+];
+const AGENT_STARTER_PROMPTS = [
+  'Summarize my Classroom & Gmail',
+  'Add upcoming deadlines to Calendar',
+  'What needs my review?',
+  'Draft a reply to the latest email',
+];
+const SCRIPT_PROPERTY_SPECS: { name: string; display: string; description: string }[] = [
+  { name: 'GEMINI_API_KEY', display: 'GEMINI_API_KEY', description: 'Google AI Studio key (header-only, never stored in Sheets or browser)' },
+  { name: 'GEMINI_MODEL', display: 'GEMINI_MODEL', description: 'Optional default model, e.g. gemini-3.8-flash' },
+  { name: 'GEMINI_BILLING_TIER', display: 'GEMINI_BILLING_TIER', description: "Billing mode: 'free' or 'byok_payg'" },
+  { name: 'GEMINI_FREE_PLAN_CONFIRMED', display: "GEMINI_FREE_PLAN_CONFIRMED='true'", description: 'Required explicit confirmation for free-tier Gemini calls' },
+  { name: 'GROQ_API_KEY', display: 'GROQ_API_KEY', description: 'Optional Groq API key (paired with free-tier confirmation)' },
+];
+const MODEL_ID_PATTERN = /^[-A-Za-z0-9_/.]{1,100}$/;
 
 const categoryLabels: Record<Category, string> = {
   assignment: 'Assignment',
@@ -34,17 +108,17 @@ const viewIcons: Record<View, IconName> = {
 const viewEyebrows: Record<View, string> = {
   Dashboard: 'Your living workspace',
   Tasks: 'Official deadlines · separate personal plans',
-  Chat: 'Saved privately across your devices',
+  Chat: 'AI agent · saved privately across devices',
   Replies: 'Your words · explicit exact-version send',
   Accounts: 'Explicit grants · safe defaults',
   Routing: 'Overrides → priority rules → account defaults',
   Activity: 'Immutable workspace log · no credentials shown',
-  Settings: 'Preferences · reminders · portable JSON backup',
+  Settings: 'Preferences · BYOK AI provider · portable backup',
 };
 const viewHeadings: Record<View, string> = {
   Dashboard: 'Your Living Orbit',
   Tasks: 'Tasks & Triage',
-  Chat: 'Chat',
+  Chat: 'AI Agent Chat',
   Replies: 'Replies',
   Accounts: 'Connected Orbit',
   Routing: 'Routing',
@@ -72,6 +146,9 @@ let selectedDraft = '';
 let selectedRule = '';
 let importPreview = '';
 let mobileMoreOpen = false;
+let agentPendingText = '';
+let agentRunning = false;
+let focusAiSettings = false;
 
 const root = document.getElementById('app')!;
 
@@ -387,6 +464,63 @@ function navigate(next: View, resetTask = true) {
 
 function triggerSync() {
   perform('sync.now', {}, undefined, state?.app.mode === 'demo' ? 'Demo sync complete. Sample data only.' : 'Sync requested.');
+}
+
+function providerLabel(id?: string): string {
+  if (id === 'groq') return 'Groq';
+  return 'Gemini';
+}
+
+function tierLabel(tier?: AiBillingTier): string {
+  return tier === 'byok_payg' ? 'BYOK pay-as-you-go' : 'Free tier';
+}
+
+function getAiStatus(s: UiState): AiStatusLike | undefined {
+  return (s.app as AppWithAi).ai;
+}
+
+function getAiSettings(s: UiState): SettingsWithAi {
+  return s.settings as SettingsWithAi;
+}
+
+function isAiLiveConfigured(s: UiState): boolean {
+  const ai = getAiStatus(s);
+  return Boolean(ai ? ai.configured : s.app.aiConfigured);
+}
+
+function agentStatusSummary(s: UiState): { label: string; tone: 'teal' | 'purple' | 'amber'; dot: 'emerald' | 'violet' | 'amber' } {
+  const ai = getAiStatus(s);
+  const cfg = getAiSettings(s);
+  const provider = ai?.provider || cfg.aiProvider || 'gemini';
+  const model = ai?.model || cfg.aiModel || (provider === 'groq' ? GROQ_MODEL_FALLBACKS[0] : GEMINI_MODEL_FALLBACKS[0]);
+  const tier = ai?.tier || cfg.aiBillingTier || 'free';
+  if (s.app.mode === 'demo') {
+    return {
+      label: ai?.configured ? `${providerLabel(provider)} · ${model} · Demo simulation` : 'Demo simulation · Preview agent',
+      tone: 'purple',
+      dot: 'violet',
+    };
+  }
+  if (isAiLiveConfigured(s)) {
+    return {
+      label: `${providerLabel(provider)} · ${model} · ${tierLabel(tier)}`,
+      tone: 'teal',
+      dot: 'emerald',
+    };
+  }
+  return { label: 'Setup required · BYOK key', tone: 'amber', dot: 'amber' };
+}
+
+function availableModelsFor(provider: AiProviderId, ai?: AiStatusLike): string[] {
+  if (ai && ai.provider === provider && ai.availableModels.length) {
+    return ai.availableModels;
+  }
+  return provider === 'groq' ? [...GROQ_MODEL_FALLBACKS] : [...GEMINI_MODEL_FALLBACKS];
+}
+
+function jumpToAiSettings() {
+  focusAiSettings = true;
+  navigate('Settings');
 }
 
 function renderAlerts() {
@@ -803,7 +937,14 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
     hBadges,
     badge(remLabel, s.settings.remindersCalendar ? 'teal wrap' : 'wrap'),
     badge(s.settings.automationEnabled ? 'Automation: Active' : 'Automation: Paused', s.settings.automationEnabled ? 'teal' : ''),
-    badge(s.settings.aiEnabled && s.settings.aiConsent && s.app.aiConfigured ? 'AI available' : 'AI is off', 'purple'),
+    badge(
+      s.settings.aiEnabled && s.settings.aiConsent && isAiLiveConfigured(s)
+        ? `AI: ${providerLabel(getAiStatus(s)?.provider || getAiSettings(s).aiProvider)}`
+        : s.app.mode === 'demo'
+          ? 'AI: Demo simulation'
+          : 'AI is off',
+      'purple'
+    ),
     badge(syncInfo.text, syncInfo.warn ? 'amber' : 'blue')
   );
   add(side, hBadges, button('Manage connected accounts', () => navigate('Accounts'), 'button secondary full'));
@@ -1199,9 +1340,104 @@ function taskDialog(task?: Task) {
   title.input.focus();
 }
 
+function renderToolTrace(trace: ToolTraceLike): HTMLElement {
+  const details = el('details', `trace-card status-${trace.status}`);
+  const summary = el('summary', 'trace-summary');
+  const statusText = trace.status === 'needs_confirmation' ? 'needs confirmation' : trace.status;
+  const statusTone = trace.status === 'ok' ? 'teal' : trace.status === 'error' ? 'red' : 'amber';
+  const left = el('span', 'trace-left');
+  add(
+    left,
+    badge(statusText, `${statusTone} trace-status`),
+    badge(trace.tool, 'blue trace-tool'),
+    el('span', 'trace-text', trace.summary)
+  );
+  const expandCue = el('span', 'trace-cue');
+  add(expandCue, el('span', '', 'Args'), icon('chevron', 13, 'trace-chevron'));
+  add(summary, left, expandCue);
+
+  const body = el('div', 'trace-body');
+  let argsJson = '{}';
+  try {
+    argsJson = JSON.stringify(trace.args ?? {}, null, 2);
+  } catch {
+    argsJson = '{}';
+  }
+  add(body, el('pre', 'trace-args', argsJson));
+  add(details, summary, body);
+  return details;
+}
+
+function renderPendingActionCard(action: PendingActionLike): HTMLElement {
+  const card = el('div', 'approval-card');
+  const head = el('div', 'approval-head');
+  const tile = el('div', 'cat-tile sm approval-icon');
+  tile.append(icon('shield', 15));
+  const headCopy = el('div', 'approval-head-copy');
+  add(
+    headCopy,
+    el('p', 'eyebrow amber', 'Human approval required'),
+    el('h4', 'approval-title', 'Reply draft ready for review')
+  );
+  add(head, tile, headCopy, badge(`v${action.version} · Not sent`, 'amber'));
+
+  const meta = el('div', 'approval-meta');
+  const toRow = el('div', 'approval-row');
+  add(toRow, el('span', 'approval-label', 'To'), el('span', 'approval-val break', action.to.join(', ') || 'No recipients'));
+  const subjRow = el('div', 'approval-row');
+  add(subjRow, el('span', 'approval-label', 'Subject'), el('span', 'approval-val break', action.subject || '(No subject)'));
+  add(meta, toRow, subjRow);
+
+  const preview = el('p', 'approval-preview prewrap', action.bodyPreview || 'Empty draft body — open Replies to review before sending.');
+
+  const foot = el('div', 'approval-foot');
+  const reviewBtn = button(
+    '',
+    () => {
+      selectedDraft = action.draftId;
+      navigate('Replies');
+    },
+    'button primary',
+    'Review & send'
+  );
+  add(reviewBtn, icon('shield', 14), el('span', '', 'Review & send'));
+  add(foot, el('span', 'xs subtle', 'Opens Replies. Nothing is sent until you authorize the exact saved version.'), reviewBtn);
+
+  add(card, head, meta, preview, foot);
+  return card;
+}
+
+function submitAgentRun(text: string, onDone?: () => void) {
+  const trimmed = text.trim();
+  if (!trimmed || !selectedChat || agentRunning) return;
+  agentRunning = true;
+  agentPendingText = trimmed;
+  render();
+  perform(
+    'agent.run',
+    { conversationId: selectedChat, text: trimmed },
+    () => {
+      onDone?.();
+    },
+    '',
+    true
+  ).finally(() => {
+    agentRunning = false;
+    agentPendingText = '';
+    render();
+  });
+}
+
 function chat(host: HTMLElement) {
   const s = state!;
+  const ai = getAiStatus(s);
+  const aiCfg = getAiSettings(s);
+  const statusInfo = agentStatusSummary(s);
+  const showSetupBanner = s.app.mode === 'live' && !isAiLiveConfigured(s);
+
   if (!s.conversations.find(c => c.id === selectedChat)) selectedChat = s.conversations[0]?.id || '';
+  const activeConversation = s.conversations.find(c => c.id === selectedChat);
+
   const grid = el('div', 'chat-grid');
   const side = panel('Conversations', 'Saved across your devices.');
   side.append(
@@ -1244,42 +1480,180 @@ function chat(host: HTMLElement) {
   );
   side.append(cList);
 
-  const main = panel(s.conversations.find(c => c.id === selectedChat)?.title || 'Your saved space');
+  const main = panel();
   main.classList.add('chat-panel');
+
+  // Sleek AI Agent header bar + active provider/model pill
+  const agentHead = el('div', 'agent-header');
+  const headLeft = el('div', 'agent-header-left');
+  const botTile = el('div', 'cat-tile sm agent-tile');
+  botTile.append(icon('bot', 16));
+  const headCopy = el('div', 'agent-header-copy');
+  add(
+    headCopy,
+    el('p', 'eyebrow', 'OrbitDesk AI Agent'),
+    el('h2', 'agent-conv-title', activeConversation?.title || 'Your saved space')
+  );
+  add(headLeft, botTile, headCopy);
+
+  const statusPill = el('span', `agent-status-pill tone-${statusInfo.tone}`);
+  statusPill.dataset.testid = 'agent-status-pill';
+  add(statusPill, el('span', `agent-dot dot-${statusInfo.dot}`), el('span', '', statusInfo.label));
+  add(agentHead, headLeft, statusPill);
+  main.append(agentHead);
+
+  // BYOK Setup Banner in live mode when unconfigured
+  if (showSetupBanner) {
+    const setupBanner = el('div', 'ai-setup-banner');
+    const bTile = el('div', 'cat-tile sm key-tile');
+    bTile.append(icon('key', 15));
+    const bCopy = el('div', 'ai-setup-copy');
+    add(
+      bCopy,
+      el('strong', 'ai-setup-title', 'Bring Your Own API Key'),
+      el('p', 'xs muted', 'Connect a Gemini or Groq key in Apps Script Properties to activate live AI tool-calling. Your messages still save privately without AI.')
+    );
+    const jumpBtn = button('Configure AI Provider →', jumpToAiSettings, 'button secondary');
+    add(setupBanner, bTile, bCopy, jumpBtn);
+    main.append(setupBanner);
+  }
+
   const messages = el('div', 'messages');
-  const items = s.messages.filter(m => m.conversationId === selectedChat);
-  if (!items.length) messages.append(empty('Start a thought', 'Messages are saved to your private workspace.', 'chat'));
+  const items = s.messages.filter(m => m.conversationId === selectedChat) as MessageWithAgent[];
+  if (!items.length && !agentRunning) {
+    const intro = el('div', 'agent-empty');
+    const sym = el('div', 'empty-symbol');
+    sym.append(icon('spark', 20));
+    add(
+      intro,
+      sym,
+      el('h3', '', 'Ask OrbitDesk to inspect & organize'),
+      el('p', 'muted', 'Summarize Classroom & Gmail, check what needs review, add deadlines to writable calendars, or draft replies for your approval.')
+    );
+    messages.append(intro);
+  }
+
   items.forEach(m => {
     const bubble = el('article', `message ${m.role}`);
-    add(bubble, el('p', 'eyebrow', m.role === 'user' ? 'You' : 'OrbitDesk'), el('p', 'prewrap', m.text), el('time', 'subtle', dateLabel(m.createdAt)));
+    const metaRow = el('div', 'message-meta');
+    add(metaRow, el('p', 'eyebrow', m.role === 'user' ? 'You' : 'OrbitDesk Agent'));
+    if (m.role === 'assistant' && m.agentMeta) {
+      const modeTag = m.agentMeta.mode === 'demo' ? 'Demo' : 'Live';
+      metaRow.append(badge(`${providerLabel(m.agentMeta.provider)} · ${m.agentMeta.model} · ${modeTag}`, m.agentMeta.mode === 'demo' ? 'purple' : 'teal'));
+    }
+    add(bubble, metaRow, el('p', 'prewrap', m.text));
+
+    if (m.toolTraces?.length) {
+      const traceWrap = el('div', 'trace-list');
+      traceWrap.setAttribute('aria-label', 'Tool action traces');
+      m.toolTraces.forEach(tr => traceWrap.append(renderToolTrace(tr)));
+      bubble.append(traceWrap);
+    }
+
+    if (m.pendingActions?.length) {
+      const actWrap = el('div', 'approval-list');
+      m.pendingActions.forEach(act => {
+        if (act.kind === 'confirm_send_draft') {
+          actWrap.append(renderPendingActionCard(act));
+        }
+      });
+      bubble.append(actWrap);
+    }
+
+    bubble.append(el('time', 'subtle', dateLabel(m.createdAt)));
     messages.append(bubble);
   });
+
+  if (agentRunning && agentPendingText) {
+    const optimistic = el('article', 'message user');
+    add(optimistic, el('p', 'eyebrow', 'You'), el('p', 'prewrap', agentPendingText));
+    messages.append(optimistic);
+
+    const thinking = el('article', 'message assistant thinking-bubble');
+    thinking.setAttribute('role', 'status');
+    thinking.setAttribute('aria-live', 'polite');
+    const dots = el('span', 'thinking-dots');
+    dots.setAttribute('aria-hidden', 'true');
+    add(dots, el('span'), el('span'), el('span'));
+    add(thinking, dots, el('span', 'thinking-label', 'OrbitDesk Agent is thinking & checking tools…'));
+    messages.append(thinking);
+  }
+
   main.append(messages);
 
   if (selectedChat) {
+    // Starter prompt chips (available when starting or chatting)
+    const starters = el('div', 'starter-chips');
+    starters.setAttribute('aria-label', 'Starter prompts');
+    AGENT_STARTER_PROMPTS.forEach(prompt => {
+      const chip = button('', () => submitAgentRun(prompt), 'starter-chip', prompt);
+      add(chip, icon('spark', 13, 'chip-icon'), el('span', '', prompt));
+      chip.disabled = agentRunning;
+      starters.append(chip);
+    });
+    main.append(starters);
+
     const form = el('form', 'chat-compose');
-    const text = area('Message', '', 3, 'A thought, a plan, a question…');
+    const text = area('Message', '', 2, 'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…');
     text.input.required = true;
-    add(
+    text.input.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.input.value.trim()) {
+        e.preventDefault();
+        submitAgentRun(text.input.value, () => {
+          text.input.value = '';
+        });
+      }
+    });
+
+    const composeFoot = el('div', 'chat-compose-actions');
+    const saveOnly = button(
+      'Save message',
+      () => {
+        const msg = text.input.value.trim();
+        if (!msg) {
+          showError('Enter a message first.');
+          return;
+        }
+        perform('message.append', { conversationId: selectedChat, text: msg }, () => {
+          text.input.value = '';
+        }, 'Message saved.');
+      },
+      'button secondary'
+    );
+    saveOnly.disabled = agentRunning;
+
+    const sendBtn = formSubmit(
       form,
-      text.wrap,
-      formSubmit(form, 'Save message', () =>
-        perform('message.append', { conversationId: selectedChat, text: text.input.value.trim() }, undefined, 'Message saved.')
-      )
+      '',
+      () => {
+        if (!text.input.value.trim()) return;
+        submitAgentRun(text.input.value, () => {
+          text.input.value = '';
+        });
+      },
+      'button primary'
     );
-    const aiHint = el(
-      'p',
-      'xs subtle',
-      s.settings.aiEnabled && s.settings.aiConsent && s.app.aiConfigured
-        ? 'AI assistance uses your enabled free service.'
-        : 'AI is off. Your messages are still saved and available on your other devices.'
-    );
-    aiHint.style.marginTop = '8px';
+    sendBtn.setAttribute('aria-label', 'Ask AI Agent');
+    sendBtn.disabled = agentRunning;
+    add(sendBtn, icon('send', 14), el('span', '', agentRunning ? 'Thinking…' : 'Ask AI Agent'));
+
+    add(composeFoot, saveOnly, sendBtn);
+    add(form, text.wrap, composeFoot);
+
+    const aiHintText = s.app.mode === 'demo'
+      ? 'Demo simulation mode: tool traces and draft cards use sample data only. No live Google or AI API calls.'
+      : isAiLiveConfigured(s)
+        ? `Using ${providerLabel(ai?.provider || aiCfg.aiProvider)} (${tierLabel(ai?.tier || aiCfg.aiBillingTier)}). Replies always require your review in Replies.`
+        : 'AI is unconfigured. Save message still keeps private notes across devices; set your API key to enable live agent runs.';
+    const aiHint = el('p', 'xs subtle chat-hint', aiHintText);
     add(main, form, aiHint);
   }
 
   add(grid, side, main);
   host.append(grid);
+  queueMicrotask(() => {
+    messages.scrollTop = messages.scrollHeight;
+  });
 }
 
 function replies(host: HTMLElement) {
@@ -2057,6 +2431,8 @@ function activity(host: HTMLElement) {
 
 function settings(host: HTMLElement) {
   const s = state!;
+  const ai = getAiStatus(s);
+  const aiCfg = getAiSettings(s);
   const grid = el('div', 'columns');
 
   const p = panel('Preferences & safety', 'These settings follow your saved workspace.');
@@ -2078,14 +2454,116 @@ function settings(host: HTMLElement) {
     'Scheduled 10-minute sync & managed reconciliation. Off by default.',
     s.settings.automationEnabled
   );
+
+  // Build BYOK AI Provider & Billing Tier Card controls
+  const initialProvider: AiProviderId = aiCfg.aiProvider || ai?.provider || 'gemini';
+  const initialTier: AiBillingTier = aiCfg.aiBillingTier || ai?.tier || 'free';
+  const initialPresets = availableModelsFor(initialProvider, ai);
+  const initialModel = aiCfg.aiModel || ai?.model || initialPresets[0];
+  const initialIsCustom = !initialPresets.includes(initialModel);
+
   const consent = check('I consent to sending selected content to my configured AI provider for processing', s.settings.aiConsent);
-  const ai = toggleCard(
-    'Enable AI assistance',
-    s.app.aiConfigured
-      ? 'Eligible free API key is configured securely on the server. No paid fallback.'
-      : 'Requires explicit consent and a verified free-tier key configured securely on the server.',
+  const aiToggle = toggleCard(
+    'Enable AI Agent',
+    isAiLiveConfigured(s)
+      ? 'An API key is configured securely in Script Properties. No silent paid fallback.'
+      : 'Requires explicit consent and a verified BYOK key in Script Properties.',
     s.settings.aiEnabled
   );
+  const providerSel = select(
+    'AI provider',
+    [
+      { value: 'gemini', text: 'Gemini (Google AI Studio)' },
+      { value: 'groq', text: 'Groq' },
+    ],
+    initialProvider
+  );
+  providerSel.input.setAttribute('aria-label', 'AI provider');
+  const modelSel = select(
+    'AI model',
+    [
+      ...initialPresets.map(m => ({ value: m, text: m })),
+      { value: '__custom__', text: 'Custom model…' },
+    ],
+    initialIsCustom ? '__custom__' : initialModel
+  );
+  modelSel.input.setAttribute('aria-label', 'AI model');
+  const customModel = field('Custom model ID', 'text', initialIsCustom ? initialModel : '', false, 'e.g. gemini-3.8-flash');
+  customModel.wrap.hidden = !initialIsCustom;
+
+  const syncModelOptions = (provider: AiProviderId, preferred?: string) => {
+    const models = availableModelsFor(provider, ai);
+    modelSel.input.replaceChildren();
+    models.forEach(m => {
+      const opt = el('option', '', m);
+      opt.value = m;
+      modelSel.input.append(opt);
+    });
+    const customOpt = el('option', '', 'Custom model…');
+    customOpt.value = '__custom__';
+    modelSel.input.append(customOpt);
+    const chosen = preferred && models.includes(preferred) ? preferred : models[0];
+    modelSel.input.value = chosen;
+    customModel.wrap.hidden = true;
+    customModel.input.value = '';
+  };
+
+  providerSel.input.addEventListener('change', () => {
+    syncModelOptions(providerSel.input.value as AiProviderId);
+  });
+  modelSel.input.addEventListener('change', () => {
+    const useCustom = modelSel.input.value === '__custom__';
+    customModel.wrap.hidden = !useCustom;
+    if (useCustom) customModel.input.focus();
+  });
+
+  const tierSel = select(
+    'Billing tier',
+    [
+      { value: 'free', text: 'Free tier (confirmed)' },
+      { value: 'byok_payg', text: 'Personal BYOK pay-as-you-go' },
+    ],
+    initialTier
+  );
+  tierSel.input.setAttribute('aria-label', 'Billing tier');
+  const autoExtract = toggleCard(
+    'Auto-extract tasks & deadlines on sync',
+    'Optional & off by default. Reads Gmail and read-only Classroom only; calendar writes strictly require writable destinations.',
+    Boolean(aiCfg.aiAutoExtract)
+  );
+
+  const saveAllSettings = () => {
+    if (aiToggle.input.checked && !consent.input.checked) {
+      showError('Give explicit data-processing consent before enabling AI.');
+      return;
+    }
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: zone.input.value }).format();
+    } catch {
+      showError('Enter a valid IANA time zone, such as Asia/Kolkata.');
+      return;
+    }
+    const chosenModel = modelSel.input.value === '__custom__' ? customModel.input.value.trim() : modelSel.input.value;
+    if (!MODEL_ID_PATTERN.test(chosenModel)) {
+      showError('Enter a valid model ID (letters, numbers, hyphens, underscores, slashes, or dots).');
+      return;
+    }
+    const [remConn, remCal] = remindersCal.input.value.split('|');
+    const next: SettingsWithAi = {
+      ...s.settings,
+      timeZone: zone.input.value,
+      retentionDays: Number(retention.input.value),
+      automationEnabled: automation.input.checked,
+      aiEnabled: aiToggle.input.checked,
+      aiConsent: consent.input.checked,
+      aiProvider: providerSel.input.value as AiProviderId,
+      aiModel: chosenModel,
+      aiBillingTier: tierSel.input.value as AiBillingTier,
+      aiAutoExtract: autoExtract.input.checked,
+      remindersCalendar: remConn && remCal ? { connectionId: remConn, calendarId: remCal } : null,
+    };
+    perform('settings.save', { settings: next }, undefined, 'Settings saved.');
+  };
 
   add(
     f,
@@ -2093,40 +2571,107 @@ function settings(host: HTMLElement) {
     retention.wrap,
     remindersCal.wrap,
     automation.wrap,
-    el('hr'),
-    el('p', 'eyebrow purple', 'Optional Groq AI proposals'),
-    consent.wrap,
-    ai.wrap,
-    formSubmit(
-      f,
-      'Save settings',
-      () => {
-        if (ai.input.checked && !consent.input.checked) {
-          showError('Give explicit data-processing consent before enabling AI.');
-          return;
-        }
-        try {
-          new Intl.DateTimeFormat('en', { timeZone: zone.input.value }).format();
-        } catch {
-          showError('Enter a valid IANA time zone, such as Asia/Kolkata.');
-          return;
-        }
-        const [remConn, remCal] = remindersCal.input.value.split('|');
-        const next: Settings = {
-          ...s.settings,
-          timeZone: zone.input.value,
-          retentionDays: Number(retention.input.value),
-          automationEnabled: automation.input.checked,
-          aiEnabled: ai.input.checked,
-          aiConsent: consent.input.checked,
-          remindersCalendar: remConn && remCal ? { connectionId: remConn, calendarId: remCal } : null,
-        };
-        perform('settings.save', { settings: next }, undefined, 'Settings saved.');
-      },
-      'button primary full'
-    )
+    formSubmit(f, 'Save settings', saveAllSettings, 'button primary full')
   );
   p.append(f);
+
+  // Polished BYOK AI Provider & Billing Tier Glass Card (zero raw key inputs!)
+  const aiCard = el('section', 'panel ai-provider-card');
+  aiCard.id = 'ai-provider-card';
+  const aiHead = el('div', 'ai-card-head');
+  const aiHeadLeft = el('div', 'ai-card-head-left');
+  const aiTile = el('div', 'cat-tile agent-tile');
+  aiTile.append(icon('key', 18));
+  const aiHeadCopy = el('div');
+  add(
+    aiHeadCopy,
+    el('p', 'eyebrow purple', 'BYOK AI Provider & Billing Tier'),
+    el('h2', '', 'AI Agent Configuration')
+  );
+  add(aiHeadLeft, aiTile, aiHeadCopy);
+  const statusInfo = agentStatusSummary(s);
+  const aiBadge = badge(
+    s.app.mode === 'demo' ? 'Demo simulation' : isAiLiveConfigured(s) ? 'Configured' : 'Setup required',
+    statusInfo.tone
+  );
+  add(aiHead, aiHeadLeft, aiBadge);
+  aiCard.append(aiHead);
+
+  // Live provider status chips (boolean status only) + disabled roadmap pill
+  const configuredSet = new Set<AiProviderId>(ai?.configuredProviders ?? []);
+  if (configuredSet.size === 0 && s.app.aiConfigured) {
+    configuredSet.add(ai?.provider ?? initialProvider);
+  }
+  const providerChips = el('div', 'provider-status-row');
+  const geminiChip = badge(
+    `Gemini: ${configuredSet.has('gemini') ? 'Configured' : 'Not configured'}`,
+    configuredSet.has('gemini') ? 'teal' : ''
+  );
+  const groqChip = badge(
+    `Groq: ${configuredSet.has('groq') ? 'Configured' : 'Not configured'}`,
+    configuredSet.has('groq') ? 'teal' : ''
+  );
+  const roadmapPill = el('span', 'roadmap-pill', 'Managed Pay-As-You-Go (Coming soon)');
+  roadmapPill.setAttribute('aria-disabled', 'true');
+  add(providerChips, geminiChip, groqChip, roadmapPill);
+  aiCard.append(providerChips);
+
+  const aiForm = el('form', 'form-stack');
+  const aiGrid = el('div', 'ai-fields-grid');
+  add(aiGrid, providerSel.wrap, modelSel.wrap);
+
+  const billingNote = el(
+    'p',
+    'xs subtle ai-billing-note',
+    'Fail-closed billing: no silent paid fallback. Free tier requires explicit free-plan confirmation in Script Properties; BYOK pay-as-you-go bills directly through your own provider account.'
+  );
+
+  // Copy-friendly Script Property setup instructions (NEVER accepts raw keys in UI!)
+  const propsBox = el('div', 'script-props-box');
+  add(
+    propsBox,
+    el('p', 'eyebrow', 'Apps Script Property setup (server-only)'),
+    el('p', 'xs muted', 'Store API keys exclusively in Apps Script → Project Settings → Script Properties. OrbitDesk never accepts API keys here, in Google Sheets, exports, or browser storage.')
+  );
+  const propsList = el('div', 'script-props-list');
+  SCRIPT_PROPERTY_SPECS.forEach(spec => {
+    const row = el('div', 'script-prop-row');
+    const info = el('div', 'script-prop-info');
+    add(info, el('code', 'script-prop-name', spec.display), el('span', 'xs subtle', spec.description));
+    const copyBtn = button('', () => {
+      const done = () => {
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => {
+          copyBtn.replaceChildren(icon('copy', 12), el('span', '', 'Copy'));
+        }, 1600);
+      };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(spec.name).then(done, () => {
+          showError(`Copy ${spec.name} manually.`);
+        });
+      } else {
+        showError(`Copy ${spec.name} manually.`);
+      }
+    }, 'prop-copy-btn', `Copy ${spec.name}`);
+    add(copyBtn, icon('copy', 12), el('span', '', 'Copy'));
+    add(row, info, copyBtn);
+    propsList.append(row);
+  });
+  propsBox.append(propsList);
+
+  add(
+    aiForm,
+    aiToggle.wrap,
+    consent.wrap,
+    aiGrid,
+    customModel.wrap,
+    tierSel.wrap,
+    billingNote,
+    autoExtract.wrap,
+    propsBox,
+    formSubmit(aiForm, 'Save AI settings', saveAllSettings, 'button primary')
+  );
+  aiCard.append(aiForm);
 
   const data = panel('Your data', 'Export app-owned records, or review an import before applying it. Account credentials are excluded.');
   data.append(
@@ -2206,7 +2751,14 @@ function settings(host: HTMLElement) {
   add(data, importForm, preview, el('p', 'xs subtle', 'Imports never authorize sends. Imported tasks may need review before automation.'));
 
   add(grid, p, data);
-  host.append(grid);
+  host.append(aiCard, grid);
+
+  if (focusAiSettings) {
+    focusAiSettings = false;
+    queueMicrotask(() => {
+      aiCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
 
   const defaults = panel('Account routing defaults', 'A matching item override or rule takes priority. Each account default has one explicit destination.');
   const defStack = el('div', 'defaults-stack');

@@ -23,7 +23,14 @@ export type IconName =
   | 'close'
   | 'cap'
   | 'spark'
-  | 'book';
+  | 'book'
+  | 'bot'
+  | 'key'
+  | 'shield'
+  | 'wrench'
+  | 'copy'
+  | 'send'
+  | 'chevron';
 
 interface PathSpec {
   d: string;
@@ -107,6 +114,32 @@ const ICON_PATHS: Record<IconName, PathSpec[]> = {
   book: [
     { d: 'M4 4.2C4 3.5 4.6 3 5.3 3H15.5V16.8H5.3C4.6 16.8 4 16.2 4 15.5V4.2Z' },
     { d: 'M7.5 3V16.8M10 7.2H13.2', linecap: 'round' },
+  ],
+  bot: [
+    { d: 'M4.2 8.2C4.2 6.8 5.3 5.8 6.6 5.8H13.4C14.7 5.8 15.8 6.8 15.8 8.2V13.6C15.8 15 14.7 16 13.4 16H6.6C5.3 16 4.2 15 4.2 13.6V8.2Z' },
+    { d: 'M10 3.2V5.8M2.5 10.6H4.2M15.8 10.6H17.5M7.8 10.5H7.9M12.1 10.5H12.2M7.8 13.3C8.5 13.8 11.5 13.8 12.2 13.3', linecap: 'round', linejoin: 'round' },
+  ],
+  key: [
+    { d: 'M7.6 14.2A3.6 3.6 0 1 1 10.6 8.3L16.7 8.3V10.6H14.6V12.5H12.5L10.6 11.3', linecap: 'round', linejoin: 'round' },
+    { d: 'M6.8 10.6H6.9', strokeWidth: '2.2', linecap: 'round' },
+  ],
+  shield: [
+    { d: 'M10 2.5L16.2 5V9.6C16.2 13.5 13.5 16.3 10 17.5C6.5 16.3 3.8 13.5 3.8 9.6V5L10 2.5Z', linejoin: 'round' },
+    { d: 'M7.4 10.1L9.2 11.9L12.9 8.2', strokeWidth: '1.7', linecap: 'round', linejoin: 'round' },
+  ],
+  wrench: [
+    { d: 'M12.9 3.6A3.8 3.8 0 0 0 8.2 8.7L3.5 13.4A1.5 1.5 0 0 0 5.6 15.5L10.3 10.8A3.8 3.8 0 0 0 15.4 6.1L13.2 8.3L11.7 6.8L13.9 4.6Z', linejoin: 'round' },
+  ],
+  copy: [
+    { d: 'M7.5 6.8H14.2C15 6.8 15.8 7.5 15.8 8.3V15.2C15.8 16 15 16.8 14.2 16.8H7.5C6.7 16.8 5.9 16 5.9 15.2V8.3C5.9 7.5 6.7 6.8 7.5 6.8Z' },
+    { d: 'M4.2 13.2V5C4.2 4.1 4.9 3.3 5.8 3.3H12.5', linecap: 'round' },
+  ],
+  send: [
+    { d: 'M3.3 9.7L16.7 3.5L13.1 16.5L9.5 11.5L3.3 9.7Z', linejoin: 'round' },
+    { d: 'M9.5 11.5L16.7 3.5', linecap: 'round' },
+  ],
+  chevron: [
+    { d: 'M7.5 5.2L12.5 10L7.5 14.8', strokeWidth: '1.8', linecap: 'round', linejoin: 'round' },
   ],
 };
 
