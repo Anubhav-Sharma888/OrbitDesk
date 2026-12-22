@@ -356,6 +356,28 @@ describe('attachment manifest & safe decoder', () => {
    expect(pdfTooBig.reason).toContain('1.5 MB');
   }
  });
+
+ it('rejectsMisnamedTextExtensionWhenMimeIsBinary', async () => {
+  const binaryLike = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0xff]);
+  const misnamed = await decodeAttachmentPayload({
+   base64UrlData: base64UrlEncode(binaryLike),
+   mimeType: 'application/x-msdownload',
+   filename: 'payload.txt',
+   multimodalSupported: false
+  });
+  expect(misnamed.kind).toBe('metadata_only');
+
+  const octetText = await decodeAttachmentPayload({
+   base64UrlData: toBase64UrlUtf8('Safe octet-stream note'),
+   mimeType: 'application/octet-stream',
+   filename: 'note.txt',
+   multimodalSupported: false
+  });
+  expect(octetText.kind).toBe('text');
+  if (octetText.kind === 'text') {
+   expect(octetText.text).toBe('Safe octet-stream note');
+  }
+ });
 });
 
 describe('live Gmail helpers, attachment fetch & real Gmail Drafts', () => {

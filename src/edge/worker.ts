@@ -880,6 +880,10 @@ function normalizeDraftBody(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
 }
 
+function isReplyDraft(draft: Pick<ReplyDraft, 'messageId' | 'sourceId' | 'threadId'>): boolean {
+  return Boolean(draft.messageId?.trim()) || (draft.sourceId !== 'chat-draft' && Boolean(draft.threadId && draft.threadId !== 'new'));
+}
+
 function isGmailDraftMatchingLocal(
   local: ReplyDraft,
   remote: { to: string[]; subject: string; body: string }
@@ -888,7 +892,7 @@ function isGmailDraftMatchingLocal(
   if (normalizeDraftBody(local.body) !== normalizeDraftBody(remote.body)) return false;
   const expectedSubj = local.subject.trim();
   const remoteSubj = remote.subject.trim();
-  const isReply = Boolean((local.threadId && local.threadId !== 'new') || local.messageId?.trim());
+  const isReply = isReplyDraft(local);
   return (
     remoteSubj === expectedSubj ||
     (isReply && !/^re:/i.test(expectedSubj) && remoteSubj === `Re: ${expectedSubj}`)
@@ -952,10 +956,10 @@ async function runEdgeAgentCommand(
   }
 
   const allEdgeConnections = store.list<ConnectionView>('edge_connections').map(r => r.data);
-  const validConnIds = new Set(allEdgeConnections.map(a => a.id));
-  const activeConnectionIds = allEdgeConnections
-    .filter(a => a.status !== 'disconnected' && !a.paused)
-    .map(a => a.id);
+  const activeConnections = allEdgeConnections.filter(a => a.status !== 'disconnected' && !a.paused);
+  const activeConnectionIds = activeConnections.map(a => a.id);
+  const activeConnMap = new Map(activeConnections.map(a => [a.id, a]));
+  const validConnIds = new Set(activeConnectionIds);
   const convRow = store.get<Conversation>('conversations', conversationId);
 
   let allowedConnectionIds: string[];
@@ -1008,6 +1012,15 @@ async function runEdgeAgentCommand(
 
   const history: AiMessage[] = [
     { role: 'system', content: EDGE_AGENT_SYSTEM_PROMPT },
+    ...(allowedSet.size === 0
+      ? [
+          {
+            role: 'system' as const,
+            content:
+              'NOTICE: No Google accounts are enabled for this chat. Tell the user to toggle an account ON in the account bar before accessing Google Workspace, and do not waste tool calls probing accounts.',
+          },
+        ]
+      : []),
     ...store
       .list<ChatMessage>('messages')
       .map(r => r.data)
@@ -1049,6 +1062,12 @@ async function runEdgeAgentCommand(
         new AppError('ACCOUNT_SCOPE_FORBIDDEN', `Account "${connectionId}" is not allowed for this conversation.`)
       );
     }
+    const conn = activeConnMap.get(connectionId);
+    if (!conn || conn.paused || conn.status === 'disconnected') {
+      return Promise.reject(
+        new AppError('ACCOUNT_SCOPE_FORBIDDEN', `Account "${connectionId}" is paused or disconnected.`)
+      );
+    }
     let promise = tokenCache.get(connectionId);
     if (!promise) {
       promise = getGoogleAccessToken(env, tenant.tenantId, connectionId, budgetedToolOptions);
@@ -1062,12 +1081,14 @@ async function runEdgeAgentCommand(
       if (prop === 'list') {
         return (kind: string) => {
           const rows = target.list(kind);
-          return kind === 'edge_connections' ? rows.filter(r => allowedSet.has(r.id)) : rows;
+          return kind === 'edge_connections'
+            ? rows.filter(r => allowedSet.has(r.id) && activeConnMap.has(r.id))
+            : rows;
         };
       }
       if (prop === 'get') {
         return (kind: string, id: string) => {
-          if (kind === 'edge_connections' && !allowedSet.has(id)) return null;
+          if (kind === 'edge_connections' && (!allowedSet.has(id) || !activeConnMap.has(id))) return null;
           return target.get(kind, id);
         };
       }
@@ -1161,7 +1182,7 @@ async function runEdgeAgentCommand(
         if (WORKSPACE_TOOL_NAMES.has(tc.name)) {
           if (typeof args.connectionId === 'string' && args.connectionId.trim()) {
             const connId = args.connectionId.trim();
-            if (!allowedSet.has(connId)) {
+            if (!allowedSet.has(connId) || !activeConnMap.has(connId)) {
               throw new AppError('ACCOUNT_SCOPE_FORBIDDEN', `Account "${connId}" is not allowed for this conversation.`);
             }
           }
@@ -1353,7 +1374,8 @@ async function runEdgeAgentCommand(
           if (!body || body.length > 16000) {
             throw new AppError('INVALID_INPUT', 'Provide a non-empty draft body up to 16000 characters.');
           }
-          const threadIdArg = typeof args.threadId === 'string' ? args.threadId.trim() : '';
+          const rawThreadIdArg = typeof args.threadId === 'string' ? args.threadId.trim() : '';
+          const threadIdArg = rawThreadIdArg === 'new' ? '' : rawThreadIdArg;
           const sourceIdArg = typeof args.sourceId === 'string' ? args.sourceId.trim() : '';
           const inReplyTo = typeof args.inReplyTo === 'string' ? args.inReplyTo.trim() : '';
           const references = typeof args.references === 'string' ? args.references.trim() : '';
@@ -1417,7 +1439,7 @@ async function runEdgeAgentCommand(
             id: ids.next(),
             version: 1,
             connectionId,
-            sourceId: sourceIdArg || syncedThreadId || threadIdArg || 'chat-draft',
+            sourceId: sourceIdArg || threadIdArg || 'chat-draft',
             threadId: syncedThreadId || threadIdArg || 'new',
             messageId: inReplyTo,
             references,
@@ -1519,8 +1541,8 @@ async function runEdgeAgentCommand(
                 pendingActions.push({
                   kind: 'classroom_turn_in_link',
                   connectionId: item.connectionId,
-                  courseName: item.courseName,
-                  title: item.title,
+                  courseName: item.courseName.slice(0, 500),
+                  title: item.title.slice(0, 1000),
                   submissionState: item.submissionState as 'NEW' | 'CREATED' | 'RECLAIMED_BY_STUDENT',
                   ...(item.late !== undefined ? { late: item.late } : {}),
                   ...(dueText ? { dueText } : {}),
@@ -1616,9 +1638,9 @@ async function runEdgeAgentCommand(
               kind: 'calendar_event_saved',
               connectionId,
               calendarId,
-              calendarSummary,
+              calendarSummary: calendarSummary.slice(0, 500),
               eventId: saved.id,
-              summary: saved.summary ?? patch.summary ?? saved.id,
+              summary: (saved.summary ?? patch.summary ?? saved.id).slice(0, 1000),
               start: saved.start?.dateTime ?? saved.start?.date ?? '',
               end: saved.end?.dateTime ?? saved.end?.date ?? '',
               timeZone: saved.start?.timeZone ?? timeZone,
@@ -1664,9 +1686,9 @@ async function runEdgeAgentCommand(
               kind: 'calendar_event_saved',
               connectionId,
               calendarId,
-              calendarSummary,
+              calendarSummary: calendarSummary.slice(0, 500),
               eventId: saved.id,
-              summary: saved.summary ?? evSummary,
+              summary: (saved.summary ?? evSummary).slice(0, 1000),
               start: saved.start?.dateTime ?? saved.start?.date ?? '',
               end: saved.end?.dateTime ?? saved.end?.date ?? '',
               timeZone: saved.start?.timeZone ?? timeZone,
@@ -1717,7 +1739,16 @@ async function runEdgeAgentCommand(
           if (!isTaskInScope(task, allowedSet)) {
             throw new AppError('ACCOUNT_SCOPE_FORBIDDEN', 'Task belongs to an account outside this conversation scope.');
           }
-          result = { preview: routingSvc.preview(task) };
+          const preview = routingSvc.preview(task);
+          result = {
+            preview: {
+              ...preview,
+              decision: {
+                ...preview.decision,
+                destinations: preview.decision.destinations.filter(d => allowedSet.has(d.connectionId)),
+              },
+            },
+          };
           summary = `Previewed route for "${task.title}"`;
         } else if (tc.name === 'create_task') {
           const title = String(args.title ?? '').trim();
@@ -1788,6 +1819,7 @@ async function runEdgeAgentCommand(
     }
   }
 
+  const boundedPendingActions = pendingActions.slice(0, 20);
   const meta = { provider: usedProvider, model: usedModel, mode: 'live' as const };
   const assistantMsg: ChatMessage = {
     id: ids.next(),
@@ -1797,7 +1829,7 @@ async function runEdgeAgentCommand(
     version: 1,
     createdAt: clock.iso(),
     toolTraces,
-    ...(pendingActions.length ? { pendingActions } : {}),
+    ...(boundedPendingActions.length ? { pendingActions: boundedPendingActions } : {}),
     agentMeta: meta,
   };
   store.put('messages', assistantMsg.id, assistantMsg, null);
@@ -1811,7 +1843,7 @@ async function runEdgeAgentCommand(
     message: assistantMsg,
     assistantMessage: assistantMsg,
     toolTraces,
-    pendingActions,
+    pendingActions: boundedPendingActions,
     meta,
     roundsUsed,
     maxRoundsReached,
@@ -2182,12 +2214,14 @@ async function executeConfirmedDraftSend(
   await store.flush();
 
   try {
+    const isReply = isReplyDraft(draft);
     const sent = await sendGmailReplyAsync({
       accessToken,
       to: draft.to,
       subject: draft.subject,
       body: draft.body,
-      threadId: draft.threadId,
+      threadId: draft.threadId && draft.threadId !== 'new' ? draft.threadId : undefined,
+      isReply,
       inReplyTo: draft.messageId || undefined,
       references: draft.references || undefined,
       fetchImpl: options.fetchImpl,

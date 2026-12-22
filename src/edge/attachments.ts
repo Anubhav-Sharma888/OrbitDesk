@@ -338,7 +338,7 @@ export async function decodeAttachmentPayload(options: {
  const isTextAllowed =
   mimeType.startsWith('text/') ||
   TEXT_ALLOWLIST_EXACT_MIMES.has(mimeType) ||
-  TEXT_ALLOWLIST_EXTENSIONS.includes(ext);
+  (mimeType === 'application/octet-stream' && TEXT_ALLOWLIST_EXTENSIONS.includes(ext));
  if (isTextAllowed) {
   const fullText = textDecoder.decode(bytes);
   const truncated = fullText.length > MAX_TEXT_ATTACHMENT_CHARS;

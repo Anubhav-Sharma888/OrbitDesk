@@ -1543,4 +1543,451 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     const fromA = await runSearch('conv_a', ['accA']);
     expect(fromA.messages.map((m: any) => m.id)).toEqual(['msg_secret_a']);
   });
+
+  it('handlesStandaloneDraftsWithoutThreadIdNewOrRePrefix', async () => {
+    const decodeRawSubject = (rawBody: string | undefined): { parsed: any; subject: string } => {
+      const parsed = JSON.parse(rawBody ?? '{}');
+      const rawB64Url = parsed.raw ?? parsed.message?.raw ?? '';
+      const rawMime = Buffer.from(rawB64Url, 'base64url').toString('utf8');
+      const matches = [...rawMime.matchAll(/=\?UTF-8\?B\?([^?]+)\?=/g)];
+      const subject = Buffer.concat(matches.map(m => Buffer.from(m[1], 'base64'))).toString('utf8');
+      return { parsed, subject };
+    };
+
+    // Case 1: standalone draft with threadId: 'new' synced to Gmail (returns syncedThreadId)
+    const syncedEnv = await setupEnv();
+    await seedConnection(syncedEnv.env, syncedEnv.tenantId, 'acc_sync', 'sync@example.com', ['mail.read', 'mail.send'], {
+      scopes: [READ_SCOPE, COMPOSE_SCOPE],
+    });
+    let llmRound = 0;
+    const draftCalls: any[] = [];
+    const createSyncedRes = await rpcCall(
+      syncedEnv.env,
+      syncedEnv.cookie,
+      'agent.run',
+      { conversationId: 'conv_standalone_sync', text: 'Draft a new email' },
+      async (input, init) => {
+        const url = String(input);
+        if (url.includes('generativelanguage.googleapis.com')) {
+          llmRound++;
+          if (llmRound === 1) {
+            return geminiToolCallsResponse([
+              {
+                name: 'gmail_create_draft',
+                args: {
+                  connectionId: 'acc_sync',
+                  to: ['alice@example.com'],
+                  subject: 'Fresh Intro',
+                  body: 'Hello Alice, nice to meet you.',
+                  threadId: 'new',
+                },
+              },
+            ]);
+          }
+          return geminiTextResponse('Standalone draft ready.');
+        }
+        if (url.endsWith('/gmail/v1/users/me/drafts') && init?.method === 'POST') {
+          draftCalls.push(decodeRawSubject(String(init.body)));
+          return new Response(
+            JSON.stringify({ id: 'gd_standalone', message: { id: 'gm_1', threadId: 'th_synced_standalone' } }),
+            { status: 200 }
+          );
+        }
+        return new Response(`unexpected ${url}`, { status: 500 });
+      }
+    );
+    expect(createSyncedRes.ok).toBe(true);
+    expect(draftCalls).toHaveLength(1);
+    expect(draftCalls[0].parsed.message.threadId).toBeUndefined();
+    expect(draftCalls[0].subject).toBe('Fresh Intro');
+
+    const syncedPending = createSyncedRes.value.pendingActions[0] as Extract<
+      AgentPendingAction,
+      { kind: 'confirm_send_draft' }
+    >;
+    const syncedStore = await EdgeD1Store.load(syncedEnv.env.DB, syncedEnv.tenantId, clock);
+    const savedSynced = syncedStore.get<ReplyDraft>('drafts', syncedPending.draftId)!.data;
+    expect(savedSynced.sourceId).toBe('chat-draft');
+    expect(savedSynced.threadId).toBe('th_synced_standalone');
+    expect(savedSynced.messageId).toBe('');
+
+    // Confirm sending the synced standalone draft: must NOT prepend Re: and must accept non-Re: remote draft.
+    const syncedSendCalls: any[] = [];
+    const sendSyncedResp = await handleEdgeRequest(
+      new Request(`${BASE_URL}/api/drafts/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: syncedEnv.cookie,
+          Origin: BASE_URL,
+          'X-OrbitDesk-Confirm': 'send',
+        },
+        body: JSON.stringify({ id: savedSynced.id, version: 1, confirm: true, instruction: 'send' }),
+      }),
+      syncedEnv.env,
+      undefined,
+      {
+        now: () => FIXED_NOW,
+        fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const method = (init?.method ?? 'GET').toUpperCase();
+          const url = String(input);
+          if (method === 'GET' && url.includes('/drafts/gd_standalone')) {
+            return new Response(
+              JSON.stringify({
+                id: 'gd_standalone',
+                message: {
+                  payload: {
+                    mimeType: 'text/plain',
+                    headers: [
+                      { name: 'To', value: 'alice@example.com' },
+                      { name: 'Subject', value: 'Fresh Intro' },
+                    ],
+                    body: { data: Buffer.from('Hello Alice, nice to meet you.', 'utf8').toString('base64url') },
+                  },
+                },
+              }),
+              { status: 200 }
+            );
+          }
+          if (method === 'POST' && url.includes('/messages/send')) {
+            syncedSendCalls.push(decodeRawSubject(String(init?.body)));
+            return new Response(JSON.stringify({ id: 'sent_sync_1', threadId: 'th_synced_standalone' }), { status: 200 });
+          }
+          if (method === 'DELETE' && url.includes('/drafts/gd_standalone')) {
+            return new Response('', { status: 204 });
+          }
+          return new Response(`unexpected ${method} ${url}`, { status: 500 });
+        }) as typeof fetch,
+      }
+    );
+    expect(sendSyncedResp.status).toBe(200);
+    expect(syncedSendCalls).toHaveLength(1);
+    expect(syncedSendCalls[0].subject).toBe('Fresh Intro');
+
+    // Also ensure a bogus "Re: Fresh Intro" remote draft is rejected for a standalone draft.
+    const spoofEnv = await setupEnv();
+    await seedConnection(spoofEnv.env, spoofEnv.tenantId, 'acc_sync', 'sync@example.com', ['mail.read', 'mail.send'], {
+      scopes: [READ_SCOPE, COMPOSE_SCOPE],
+    });
+    const spoofStore = await EdgeD1Store.load(spoofEnv.env.DB, spoofEnv.tenantId, clock);
+    spoofStore.put<ReplyDraft>('drafts', 'd_spoof', { ...savedSynced, id: 'd_spoof' }, null);
+    await spoofStore.flush();
+    const spoofResp = await handleEdgeRequest(
+      new Request(`${BASE_URL}/api/drafts/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: spoofEnv.cookie,
+          Origin: BASE_URL,
+          'X-OrbitDesk-Confirm': 'send',
+        },
+        body: JSON.stringify({ id: 'd_spoof', version: 1, confirm: true, instruction: 'send' }),
+      }),
+      spoofEnv.env,
+      undefined,
+      {
+        now: () => FIXED_NOW,
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          if (String(input).includes('/drafts/gd_standalone')) {
+            return new Response(
+              JSON.stringify({
+                id: 'gd_standalone',
+                message: {
+                  payload: {
+                    mimeType: 'text/plain',
+                    headers: [
+                      { name: 'To', value: 'alice@example.com' },
+                      { name: 'Subject', value: 'Re: Fresh Intro' },
+                    ],
+                    body: { data: Buffer.from('Hello Alice, nice to meet you.', 'utf8').toString('base64url') },
+                  },
+                },
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response('should not send', { status: 500 });
+        }) as typeof fetch,
+      }
+    );
+    expect(spoofResp.status).toBe(409);
+
+    // Case 2: standalone unsynced draft (threadId: 'new', legacy gmail.send scope) omits threadId & Re:
+    const unsyncedEnv = await setupEnv();
+    await seedConnection(unsyncedEnv.env, unsyncedEnv.tenantId, 'acc_unsync', 'unsync@example.com', ['mail.read', 'mail.send'], {
+      scopes: [READ_SCOPE, SEND_SCOPE],
+    });
+    const uStore = await EdgeD1Store.load(unsyncedEnv.env.DB, unsyncedEnv.tenantId, clock);
+    uStore.put<ReplyDraft>(
+      'drafts',
+      'd_unsync',
+      {
+        id: 'd_unsync',
+        version: 1,
+        connectionId: 'acc_unsync',
+        sourceId: 'chat-draft',
+        threadId: 'new',
+        messageId: '',
+        references: '',
+        subject: 'Brand New Topic',
+        to: ['bob@example.com'],
+        body: 'Fresh message body.',
+        userContent: 'Fresh message body.',
+        status: 'draft',
+        rephrased: false,
+        createdAt: clock.iso(),
+        updatedAt: clock.iso(),
+      },
+      null
+    );
+    await uStore.flush();
+    const unsyncedSendCalls: any[] = [];
+    const sendUnsyncedResp = await handleEdgeRequest(
+      new Request(`${BASE_URL}/api/drafts/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: unsyncedEnv.cookie,
+          Origin: BASE_URL,
+          'X-OrbitDesk-Confirm': 'send',
+        },
+        body: JSON.stringify({ id: 'd_unsync', version: 1, confirm: true, instruction: 'send' }),
+      }),
+      unsyncedEnv.env,
+      undefined,
+      {
+        now: () => FIXED_NOW,
+        fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (String(input).includes('/messages/send')) {
+            unsyncedSendCalls.push(decodeRawSubject(String(init?.body)));
+            return new Response(JSON.stringify({ id: 'sent_unsync_1' }), { status: 200 });
+          }
+          return new Response('unexpected', { status: 500 });
+        }) as typeof fetch,
+      }
+    );
+    expect(sendUnsyncedResp.status).toBe(200);
+    const sendUnsyncedJson = (await sendUnsyncedResp.json()) as any;
+    expect(sendUnsyncedJson.value.threadId).toBe('');
+    expect(unsyncedSendCalls).toHaveLength(1);
+    expect('threadId' in unsyncedSendCalls[0].parsed).toBe(false);
+    expect(unsyncedSendCalls[0].subject).toBe('Brand New Topic');
+  });
+
+  it('rejectsPausedAccountsAddsEmptyScopeNoticeAndFiltersPreviewRoute', async () => {
+    const { env, cookie, tenantId } = await setupEnv();
+    await seedConnection(env, tenantId, 'accA', 'a@example.com', ['mail.read', 'calendar.read', 'drive.read']);
+    await seedConnection(env, tenantId, 'accB', 'b@example.com', ['mail.read', 'calendar.read', 'drive.read']);
+    await seedConnection(env, tenantId, 'accPaused', 'paused@example.com', ['mail.read', 'calendar.read', 'drive.read'], {
+      paused: true,
+    });
+    await seedConnection(env, tenantId, 'accOff', 'off@example.com', ['mail.read'], {
+      status: 'disconnected',
+    });
+    await seedCalendar(env, tenantId, {
+      connectionId: 'accA',
+      id: 'cal_a',
+      summary: 'Cal A',
+      accessRole: 'owner',
+      writable: true,
+    });
+    await seedCalendar(env, tenantId, {
+      connectionId: 'accB',
+      id: 'cal_b',
+      summary: 'Cal B',
+      accessRole: 'owner',
+      writable: true,
+    });
+    await seedTask(env, tenantId, {
+      id: 'task_route',
+      version: 1,
+      title: 'Shared Route Task',
+      notes: '',
+      status: 'open',
+      kind: 'gmail',
+      officialDue: { kind: 'unknown' },
+      sourceRefs: [{ connectionId: 'accA', type: 'gmail', id: 'm1' }],
+      override: {
+        mode: 'automatic',
+        destinations: [
+          { connectionId: 'accA', calendarId: 'cal_a' },
+          { connectionId: 'accB', calendarId: 'cal_b' },
+        ],
+      },
+      confidence: 'clear',
+      createdAt: clock.iso(),
+      updatedAt: clock.iso(),
+    });
+
+    const llmRequests: any[] = [];
+    const googleRequests: string[] = [];
+    let llmRound = 0;
+
+    const res = await rpcCall(
+      env,
+      cookie,
+      'agent.run',
+      {
+        conversationId: 'conv_paused_preview',
+        text: 'Try paused account and preview route',
+        allowedConnectionIds: ['accA', 'accPaused', 'accOff'],
+      },
+      async (input, init) => {
+        const url = String(input);
+        if (url.includes('generativelanguage.googleapis.com')) {
+          llmRequests.push(JSON.parse(String(init?.body ?? '{}')));
+          llmRound++;
+          if (llmRound === 1) {
+            return geminiToolCallsResponse([
+              { name: 'list_accounts', args: {} },
+              { name: 'gmail_read_live', args: { connectionId: 'accPaused', messageId: 'm_p' } },
+              { name: 'orbitdesk_search_drive', args: { connectionId: 'accPaused', q: 'secret' } },
+              { name: 'calendar_list_events_live', args: { connectionId: 'accOff', calendarId: 'primary' } },
+              { name: 'preview_route', args: { taskId: 'task_route' } },
+            ]);
+          }
+          return geminiTextResponse('Done.');
+        }
+        googleRequests.push(url);
+        return new Response(`unexpected ${url}`, { status: 500 });
+      }
+    );
+
+    expect(res.ok).toBe(true);
+    expect(googleRequests).toHaveLength(0);
+    const traces = res.value.toolTraces as any[];
+    expect(traces[1].status).toBe('error');
+    expect(traces[2].status).toBe('error');
+    expect(traces[3].status).toBe('error');
+
+    const fnResponses = llmRequests[1].contents
+      .flatMap((c: any) => c.parts ?? [])
+      .filter((p: any) => p.functionResponse)
+      .map((p: any) => p.functionResponse);
+    const accountsRes = fnResponses.find((r: any) => r.name === 'list_accounts').response.result.accounts;
+    expect(accountsRes.map((a: any) => a.id)).toEqual(['accA']);
+
+    const previewRes = fnResponses.find((r: any) => r.name === 'preview_route').response.result.preview;
+    expect(previewRes.decision.destinations).toEqual([{ connectionId: 'accA', calendarId: 'cal_a' }]);
+
+    // When only paused/disconnected accounts are passed, allowedSet is empty and system notice is appended.
+    const emptyRequests: any[] = [];
+    const emptyRes = await rpcCall(
+      env,
+      cookie,
+      'agent.run',
+      {
+        conversationId: 'conv_only_paused',
+        text: 'Check mail',
+        allowedConnectionIds: ['accPaused', 'accOff'],
+      },
+      async (input, init) => {
+        if (String(input).includes('generativelanguage.googleapis.com')) {
+          emptyRequests.push(JSON.parse(String(init?.body ?? '{}')));
+          return geminiTextResponse('Please toggle an account ON.');
+        }
+        return new Response('should not call google', { status: 500 });
+      }
+    );
+    expect(emptyRes.ok).toBe(true);
+    const sysText = JSON.stringify(emptyRequests[0].systemInstruction ?? '');
+    expect(sysText).toMatch(/no google accounts/i);
+    expect(sysText).toMatch(/toggle/i);
+  });
+
+  it('capsClassroomPendingActionsAt20AndSlicesOversizedLabelsForExport', async () => {
+    const longCourse = 'C'.repeat(700);
+    const longTitle = 'T'.repeat(1300);
+
+    const cap2 = await setupEnv();
+    await seedConnection(cap2.env, cap2.tenantId, 'acc_edu', 'student@uni.edu', ['classroom.read']);
+    let round2 = 0;
+    let fnRes2: any;
+    const res2 = await rpcCall(
+      cap2.env,
+      cap2.cookie,
+      'agent.run',
+      { conversationId: 'conv_cls_25', text: 'List all 24 assignments' },
+      async (input, init) => {
+        const url = String(input);
+        if (url.includes('generativelanguage.googleapis.com')) {
+          if (round2 > 0) {
+            fnRes2 = JSON.parse(String(init?.body ?? '{}'))
+              .contents.flatMap((c: any) => c.parts ?? [])
+              .find((p: any) => p.functionResponse?.name === 'classroom_list_live')?.functionResponse?.response?.result;
+          }
+          round2++;
+          if (round2 === 1) {
+            return geminiToolCallsResponse([{ name: 'classroom_list_live', args: {} }]);
+          }
+          return geminiTextResponse('All 24 listed.');
+        }
+        if (url.includes('/v1/courses?')) {
+          return new Response(
+            JSON.stringify({
+              courses: [
+                { id: 'c1', name: longCourse, courseState: 'ACTIVE' },
+                { id: 'c2', name: 'Course Two', courseState: 'ACTIVE' },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/courses/c1/courseWork?')) {
+          return new Response(
+            JSON.stringify({
+              courseWork: Array.from({ length: 12 }, (_, i) => ({
+                id: `c1_w${i}`,
+                courseId: 'c1',
+                state: 'PUBLISHED',
+                title: `${i}_${longTitle}`,
+                alternateLink: `https://classroom.google.com/c/c1/a/w${i}`,
+              })),
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/courses/c2/courseWork?')) {
+          return new Response(
+            JSON.stringify({
+              courseWork: Array.from({ length: 12 }, (_, i) => ({
+                id: `c2_w${i}`,
+                courseId: 'c2',
+                state: 'PUBLISHED',
+                title: `C2 Work ${i}`,
+                alternateLink: `https://classroom.google.com/c/c2/a/w${i}`,
+              })),
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/studentSubmissions?')) {
+          const prefix = url.includes('/courses/c1/') ? 'c1_w' : 'c2_w';
+          return new Response(
+            JSON.stringify({
+              studentSubmissions: Array.from({ length: 12 }, (_, i) => ({
+                courseWorkId: `${prefix}${i}`,
+                state: 'NEW',
+              })),
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(`unexpected ${url}`, { status: 500 });
+      }
+    );
+
+    expect(res2.ok).toBe(true);
+    expect(fnRes2.items).toHaveLength(24);
+    expect(res2.value.assistantMessage.pendingActions).toHaveLength(20);
+    expect(res2.value.pendingActions).toHaveLength(20);
+    const firstCard = res2.value.assistantMessage.pendingActions[0];
+    expect(firstCard.courseName.length).toBe(500);
+    expect(firstCard.title.length).toBe(1000);
+
+    const store2 = await EdgeD1Store.load(cap2.env.DB, cap2.tenantId, clock);
+    let seq = 0;
+    const exportSvc = new ExportService(store2, clock, { next: () => `id_${++seq}`, hash: s => s });
+    expect(() => exportSvc.preview(exportSvc.create())).not.toThrow();
+  });
 });

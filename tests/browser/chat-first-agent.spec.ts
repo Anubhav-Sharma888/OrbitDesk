@@ -486,3 +486,131 @@ test('drawerListsPrimaryLinksAndCollapsedLegacyViews', async ({ page, context })
   await expect(page.getByTestId('chat-drawer')).toHaveCount(0);
   await expect(menuBtn).toBeFocused();
 });
+
+test('confirmCardShowsPendingUnknownBadgesDisablesButtonAndGuardsDemoBanner', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic confirm card status fixture');
+  const rpc = new ChatFirstMockRpc(s => {
+    s.app.mode = 'demo';
+    s.settings = { ...s.settings, aiEnabled: false, aiConsent: false };
+    s.drafts = [
+      {
+        ...s.drafts[0],
+        id: 'draft-pending',
+        version: 2,
+        status: 'pending',
+        sourceId: 'chat-draft',
+        threadId: 'new',
+        messageId: '',
+        subject: 'Pending intro',
+        userContent: 'Hi there',
+        body: 'Hi there',
+      },
+      {
+        ...s.drafts[0],
+        id: 'draft-unknown',
+        version: 3,
+        status: 'unknown',
+        sourceId: 'chat-draft',
+        threadId: 'new',
+        messageId: '',
+        subject: 'Unknown outcome',
+        userContent: 'Checking in',
+        body: 'Checking in',
+      },
+      {
+        ...s.drafts[0],
+        id: 'draft-empty-content',
+        version: 1,
+        status: 'draft',
+        sourceId: 'chat-draft',
+        threadId: 'new',
+        messageId: '',
+        subject: 'Standalone subject',
+        userContent: '   ',
+        body: 'Body text present',
+      },
+      {
+        ...s.drafts[0],
+        id: 'draft-standalone',
+        version: 1,
+        status: 'draft',
+        sourceId: 'chat-draft',
+        threadId: 'synced_th_1',
+        messageId: '',
+        subject: 'Fresh Intro',
+        userContent: 'Nice to meet you',
+        body: 'Nice to meet you',
+      },
+    ];
+    s.messages = [
+      {
+        id: 'msg-statuses',
+        conversationId: 'chat-1',
+        role: 'assistant',
+        text: 'Draft status checks.',
+        version: 1,
+        createdAt: now,
+        agentMeta: { provider: 'gemini', model: 'gemini-3.8-flash', mode: 'demo' },
+        pendingActions: [
+          {
+            kind: 'confirm_send_draft',
+            draftId: 'draft-pending',
+            to: ['a@example.test'],
+            subject: 'Pending intro',
+            bodyPreview: 'Hi there',
+            version: 2,
+          },
+          {
+            kind: 'confirm_send_draft',
+            draftId: 'draft-unknown',
+            to: ['b@example.test'],
+            subject: 'Unknown outcome',
+            bodyPreview: 'Checking in',
+            version: 3,
+          },
+          {
+            kind: 'confirm_send_draft',
+            draftId: 'draft-empty-content',
+            to: ['c@example.test'],
+            subject: 'Standalone subject',
+            bodyPreview: 'Body text present',
+            version: 1,
+          },
+          {
+            kind: 'confirm_send_draft',
+            draftId: 'draft-standalone',
+            to: ['d@example.test'],
+            subject: 'Fresh Intro',
+            bodyPreview: 'Nice to meet you',
+            version: 1,
+          },
+        ],
+      },
+    ];
+  });
+  await rpc.attach(context);
+
+  await page.goto('/');
+
+  // Activate banner must NOT appear in demo mode
+  await expect(page.getByTestId('ai-activate-banner')).toHaveCount(0);
+
+  const cards = page.locator('.approval-card');
+  await expect(cards).toHaveCount(4);
+
+  await expect(cards.nth(0)).toContainText('Sending…');
+  await expect(cards.nth(0).getByRole('button', { name: 'Approve & Send', exact: true })).toBeDisabled();
+
+  await expect(cards.nth(1)).toContainText('Unknown');
+  await expect(cards.nth(1).getByRole('button', { name: 'Approve & Send', exact: true })).toBeDisabled();
+
+  // Empty userContent guard prevents confirmReply dialog
+  await cards.nth(2).getByRole('button', { name: 'Approve & Send', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // Standalone synced draft confirm modal does NOT prepend bogus "Re: "
+  await cards.nth(3).getByRole('button', { name: 'Approve & Send', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('h4')).toHaveText('Fresh Intro');
+});

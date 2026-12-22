@@ -780,8 +780,8 @@ export async function listClassroomLiveAsync(options: {
  fetchImpl?: typeof fetch;
 }): Promise<LiveClassroomItem[]> {
  sourceConnectionId(options.connectionId);
- const maxCourses = Math.max(1, Math.min(Math.floor(options.maxCourses ?? 10), 25));
- const maxWork = Math.max(1, Math.min(Math.floor(options.maxCourseworkPerCourse ?? 15), 50));
+ const maxCourses = Math.max(1, Math.min(Math.floor(Number.isFinite(options.maxCourses) ? options.maxCourses! : 10), 25));
+ const maxWork = Math.max(1, Math.min(Math.floor(Number.isFinite(options.maxCourseworkPerCourse) ? options.maxCourseworkPerCourse! : 15), 50));
  const courseQuery = options.courseQuery?.trim().toLowerCase() ?? '';
  const maxPages = 3;
 
@@ -1147,7 +1147,7 @@ export async function listCalendarEventsLiveAsync(options: {
  if (!options.connectionId || !options.calendarId || /[\r\n\0]/.test(options.connectionId + options.calendarId)) {
   throw new AppError('INVALID_ROUTE', 'Choose an explicit calendar destination');
  }
- const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 25), 100));
+ const limit = Math.max(1, Math.min(Math.floor(Number.isFinite(options.limit) ? options.limit! : 25), 100));
  const params = new URLSearchParams({
   singleEvents: 'true',
   orderBy: 'startTime',
@@ -1234,6 +1234,9 @@ export async function patchCalendarEventLiveAsync(options: {
  );
  if (existing.id !== options.eventId) {
   throw new AppError('MALFORMED_PROVIDER', 'Google returned a different calendar event');
+ }
+ if (existing.status === 'cancelled') {
+  throw new AppError('REMOTE_CONFLICT', 'The calendar event was cancelled or deleted elsewhere');
  }
  if (
   (existing.attendees?.length ?? 0) > 0 ||
@@ -1685,7 +1688,8 @@ export async function sendGmailReplyAsync(options: {
  to: string[];
  subject: string;
  body: string;
- threadId: string;
+ threadId?: string;
+ isReply?: boolean;
  inReplyTo?: string;
  references?: string;
  fetchImpl?: typeof fetch;
@@ -1693,11 +1697,13 @@ export async function sendGmailReplyAsync(options: {
  if (!Array.isArray(options.to) || options.to.length === 0) {
   throw new AppError('INVALID_INPUT', 'At least one reply recipient is required');
  }
- const threadId = providerId(options.threadId);
+ const rawThreadId = typeof options.threadId === 'string' ? options.threadId.trim() : '';
+ const threadId = rawThreadId && rawThreadId !== 'new' ? providerId(rawThreadId) : undefined;
+ const isReply = options.isReply ?? Boolean(threadId);
  const cleanTo = options.to.map(addr => headerSafe(addr.trim(), 'recipient'));
  const lines: string[] = [
   foldWords('To: ', cleanTo.map((addr, i) => (i < cleanTo.length - 1 ? `${addr},` : addr)), 998),
-  encodeMimeSubject(options.subject)
+  encodeMimeSubject(options.subject, isReply)
  ];
  if (options.inReplyTo) {
   lines.push(`In-Reply-To: ${headerSafe(options.inReplyTo.trim(), 'In-Reply-To')}`);
@@ -1712,6 +1718,9 @@ export async function sendGmailReplyAsync(options: {
  const base64Body = encodeBase64Utf8(options.body).replace(/(.{76})/g, '$1\r\n').replace(/\r\n$/, '');
  const rawMime = `${lines.join('\r\n')}\r\n\r\n${base64Body}`;
 
+ const sendPayload: Record<string, unknown> = { raw: encodeBase64UrlUtf8(rawMime) };
+ if (threadId) sendPayload.threadId = threadId;
+
  const response = await edgeFetch(
   'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
   {
@@ -1720,7 +1729,7 @@ export async function sendGmailReplyAsync(options: {
     Authorization: `Bearer ${options.accessToken}`,
     'Content-Type': 'application/json'
    },
-   body: JSON.stringify({ raw: encodeBase64UrlUtf8(rawMime), threadId })
+   body: JSON.stringify(sendPayload)
   },
   options.fetchImpl,
   'gmail.googleapis.com'
@@ -1739,7 +1748,7 @@ export async function sendGmailReplyAsync(options: {
  if (typeof data.id !== 'string' || !data.id) {
   throw new AppError('NETWORK_UNCERTAIN', 'Gmail did not confirm the sent message ID');
  }
- return { id: data.id, threadId: typeof data.threadId === 'string' ? data.threadId : threadId };
+ return { id: data.id, threadId: typeof data.threadId === 'string' ? data.threadId : (threadId ?? '') };
 }
 
 interface GeminiPart {

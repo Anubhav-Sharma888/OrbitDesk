@@ -16,7 +16,7 @@ export function safeHttpsLink(value:unknown):string|undefined {
  if(typeof value!=='string')return undefined;
  const trimmed=value.trim();
  if(!trimmed||trimmed.length>2048||!/^https:\/\//i.test(trimmed)||/[\r\n\0]/.test(trimmed))return undefined;
- try{const parsed=new URL(trimmed);if(parsed.protocol!=='https:'||!parsed.hostname)return undefined;return trimmed}catch{return undefined}
+ try{const parsed=new URL(trimmed);if(parsed.protocol!=='https:'||!parsed.hostname||parsed.username||parsed.password)return undefined;return trimmed}catch{return undefined}
 }
 function parseEvent(value:unknown):CalendarEvent {
  const item=record(value);

@@ -5,7 +5,7 @@ import {
  patchCalendarEventLiveAsync,
  upsertCalendarEventAsync
 } from '../../src/edge/google-async.js';
-import { GoogleCalendar } from '../../src/providers/google-calendar.js';
+import { GoogleCalendar, safeHttpsLink } from '../../src/providers/google-calendar.js';
 import { AppError } from '../../src/shared/contracts.js';
 
 const token = ['fixture', 'live', 'classroom', 'cal', 'token'].join('-');
@@ -504,5 +504,78 @@ describe('Task 3: live full-context Classroom and direct live Calendar helpers',
     fetchImpl: foreignFetch
    })
   ).rejects.toMatchObject({ code: 'FOREIGN_EVENT' } satisfies Partial<AppError>);
+ });
+
+ it('rejectsUserinfoUrlsHandlesNaNLimitsAndCancelledEventPatch', async () => {
+  expect(safeHttpsLink('https://user:pass@calendar.google.com/event')).toBeUndefined();
+  expect(safeHttpsLink('https://calendar.google.com@evil.example/phish')).toBeUndefined();
+  expect(safeHttpsLink('https://calendar.google.com/calendar/event?eid=ok')).toBe(
+   'https://calendar.google.com/calendar/event?eid=ok'
+  );
+
+  const clsUrls: string[] = [];
+  await listClassroomLiveAsync({
+   accessToken: token,
+   connectionId: 'conn-cls-nan',
+   maxCourses: Number.NaN,
+   maxCourseworkPerCourse: Number.NaN,
+   fetchImpl: async input => {
+    const url = String(input);
+    clsUrls.push(url);
+    if (url.includes('/v1/courses?')) {
+     return jsonResponse({ courses: [{ id: 'c1', name: 'Math', courseState: 'ACTIVE' }] });
+    }
+    if (url.includes('/courseWork?')) {
+     return jsonResponse({ courseWork: [] });
+    }
+    throw new Error(`Unexpected classroom URL: ${url}`);
+   }
+  });
+  expect(clsUrls.every(u => !u.includes('NaN'))).toBe(true);
+  expect(new URL(clsUrls[0]).searchParams.get('pageSize')).toBe('10');
+  expect(new URL(clsUrls[1]).searchParams.get('pageSize')).toBe('15');
+
+  let calUrl = '';
+  await listCalendarEventsLiveAsync({
+   accessToken: token,
+   connectionId: 'conn-cal-nan',
+   calendarId: 'primary',
+   limit: Number.NaN,
+   fetchImpl: async input => {
+    calUrl = String(input);
+    return jsonResponse({ items: [] });
+   }
+  });
+  expect(new URL(calUrl).searchParams.get('maxResults')).toBe('25');
+
+  let patchAttempted = false;
+  await expect(
+   patchCalendarEventLiveAsync({
+    accessToken: token,
+    connectionId: 'conn-cal-1',
+    calendarId: 'own-cal',
+    eventId: 'evt-cancelled',
+    patch: { summary: 'Revive Attempt' },
+    fetchImpl: async (input, init) => {
+     const url = String(input);
+     const method = (init?.method ?? 'GET').toUpperCase();
+     if (method === 'PATCH') patchAttempted = true;
+     if (url.includes('/users/me/calendarList')) {
+      return jsonResponse({ items: [{ id: 'own-cal', summary: 'Primary', accessRole: 'owner' }] });
+     }
+     if (method === 'GET') {
+      return jsonResponse({
+       id: 'evt-cancelled',
+       etag: '"etag-c"',
+       status: 'cancelled',
+       start: {},
+       end: {}
+      });
+     }
+     throw new Error(`Unexpected request: ${method} ${url}`);
+    }
+   })
+  ).rejects.toMatchObject({ code: 'REMOTE_CONFLICT' } satisfies Partial<AppError>);
+  expect(patchAttempted).toBe(false);
  });
 });

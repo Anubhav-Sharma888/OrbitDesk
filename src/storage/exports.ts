@@ -8,7 +8,7 @@ const base={id,version:z.number().int().positive(),createdAt:stamp,updatedAt:sta
 const linkedEvent=z.object({connectionId:id,calendarId:id,eventId:id,summary:z.string().max(300).optional()}).strict();
 const category=z.enum(['assignment','book_return','exam','interview','meeting','other']);
 const toolTrace=z.object({id:z.string().min(1).max(200),tool:z.string().min(1).max(80),args:z.record(z.string().max(80),z.unknown()),summary:z.string().max(1000),status:z.enum(['ok','error','needs_confirmation'])}).strict();
-const httpsUrl=z.string().max(2000).regex(/^https:\/\//i);
+const httpsUrl=z.string().max(2000).regex(/^https:\/\//i).refine(val=>{try{const u=new URL(val);return u.protocol==='https:'&&Boolean(u.hostname)&&!u.username&&!u.password;}catch{return false;}});
 const pendingAction=z.discriminatedUnion('kind',[
 z.object({kind:z.literal('confirm_send_draft'),draftId:id,to:z.array(z.string().email().max(254)).min(1).max(10),subject:z.string().max(1000),bodyPreview:z.string().max(500),version:z.number().int().positive(),gmailDraftId:id.optional(),gmailDraftUrl:httpsUrl.optional()}).strict(),
 z.object({kind:z.literal('calendar_event_saved'),connectionId:id,calendarId:id,calendarSummary:z.string().max(500),eventId:id,summary:z.string().max(1000),start:z.string().max(100),end:z.string().max(100),timeZone:z.string().max(100),action:z.enum(['created','updated']),htmlLink:httpsUrl.optional()}).strict(),

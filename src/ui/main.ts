@@ -2006,7 +2006,21 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
 
   // confirm_send_draft
   const draft = state?.drafts.find(d => d.id === action.draftId);
-  const isSent = draft?.status === 'sent';
+  const locked = Boolean(draft && ['sent', 'pending', 'unknown'].includes(draft.status));
+  const statusLabel =
+    draft?.status === 'sent'
+      ? 'Sent'
+      : draft?.status === 'pending'
+        ? 'Sending…'
+        : draft?.status === 'unknown'
+          ? 'Unknown'
+          : `v${draft?.version ?? action.version} · Not sent`;
+  const statusTone =
+    draft?.status === 'sent'
+      ? 'teal'
+      : draft?.status === 'unknown'
+        ? 'red'
+        : 'amber';
   const card = el('div', 'approval-card');
   const head = el('div', 'approval-head');
   const tile = el('div', 'cat-tile sm approval-icon');
@@ -2021,7 +2035,7 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
     head,
     tile,
     headCopy,
-    badge(isSent ? 'Sent' : `v${draft?.version ?? action.version} · Not sent`, isSent ? 'teal' : 'amber')
+    badge(statusLabel, statusTone)
   );
 
   const meta = el('div', 'approval-meta');
@@ -2054,8 +2068,8 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
         showError('This imported draft must be reviewed in Pending Drafts before sending.');
         return;
       }
-      if (!latestDraft.body.trim()) {
-        showError('Draft body is empty. Open Pending Drafts to complete it before sending.');
+      if (!latestDraft.userContent.trim() || !latestDraft.body.trim()) {
+        showError('Draft content or body is empty. Open Pending Drafts to complete it before sending.');
         return;
       }
       confirmReply(latestDraft);
@@ -2064,7 +2078,7 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
     'Approve & Send'
   );
   add(approveBtn, icon('shield', 14), el('span', '', 'Approve & Send'));
-  approveBtn.disabled = Boolean(isSent);
+  approveBtn.disabled = locked;
   actionButtons.append(approveBtn);
 
   const editLink = button(
@@ -2118,7 +2132,7 @@ function chat(host: HTMLElement) {
   const aiCfg = getAiSettings(s);
   const statusInfo = agentStatusSummary(s);
   const hasConfiguredProvider = Boolean(ai && Array.isArray(ai.configuredProviders) && ai.configuredProviders.length > 0);
-  const showActivateBanner = hasConfiguredProvider && (!s.settings.aiEnabled || !s.settings.aiConsent);
+  const showActivateBanner = s.app.mode === 'live' && hasConfiguredProvider && (!s.settings.aiEnabled || !s.settings.aiConsent);
   const showSetupBanner = s.app.mode === 'live' && !hasConfiguredProvider && !isAiLiveConfigured(s);
 
   if (!s.conversations.find(c => c.id === selectedChat)) selectedChat = s.conversations[0]?.id || '';
@@ -2590,12 +2604,16 @@ function confirmReply(draft: ReplyDraft) {
     )
   );
   const box = el('div', 'send-preview');
+  const isReply = Boolean(
+    exact.messageId?.trim() ||
+    (exact.threadId && exact.threadId !== 'new' && exact.sourceId !== 'chat-draft')
+  );
   add(
     box,
     badge(`Exact Version ${exact.version} · locked`, 'purple'),
     el('p', 'small muted', `From: ${accountName(exact.connectionId)}`),
     el('p', 'small', `To: ${exact.to.join(', ')}`),
-    el('h4', '', `Re: ${exact.subject.replace(/^Re:\s*/i, '')}`),
+    el('h4', '', isReply ? `Re: ${exact.subject.replace(/^Re:\s*/i, '')}` : exact.subject),
     el('p', 'prewrap', exact.body),
     el('p', 'xs subtle', `Thread: ${exact.threadId}`)
   );
