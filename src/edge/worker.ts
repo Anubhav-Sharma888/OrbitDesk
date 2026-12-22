@@ -470,6 +470,8 @@ async function readJsonLimited(request: Request, maxBytes = MAX_RPC_BODY_BYTES):
   return parsed as Record<string, unknown>;
 }
 
+const MAX_SYNC_SUBREQUESTS = 40; // Stay safely under Cloudflare Workers Free 50-subrequest limit
+
 async function syncTenantAsync(
   env: EdgeEnv,
   tenantId: string,
@@ -478,18 +480,44 @@ async function syncTenantAsync(
   ids: Ids,
   options: OAuthHandlerOptions = {}
 ): Promise<{ syncedAccounts: number; sourcesAdded: number; calendarsFound: number; warnings: string[] }> {
-  const accounts = store.list<ConnectionView>('edge_connections').map(r => r.data);
+  const allAccounts = store
+    .list<ConnectionView>('edge_connections')
+    .map(r => r.data)
+    .filter(a => a.status !== 'disconnected' && !a.paused);
   const warnings: string[] = [];
   let syncedAccounts = 0;
   let sourcesAdded = 0;
   let calendarsFound = 0;
+  if (allAccounts.length === 0) {
+    return { syncedAccounts, sourcesAdded, calendarsFound, warnings };
+  }
+
+  // Round-robin account order so every account gets fair progress inside the 50-subrequest free cap.
+  const cursorRow = store.get<{ nextIndex?: number }>('sync_meta', 'cursor');
+  const startIdx = Math.max(0, Number(cursorRow?.data?.nextIndex ?? 0)) % allAccounts.length;
+  const accounts = [...allAccounts.slice(startIdx), ...allAccounts.slice(0, startIdx)];
+  store.put('sync_meta', 'cursor', { nextIndex: (startIdx + 1) % allAccounts.length }, cursorRow?.version ?? null);
+
+  let usedSubrequests = 0;
+  const baseFetch = options.fetchImpl ?? fetch;
+  const budgetedFetch: typeof fetch = (input, init) => {
+    if (usedSubrequests >= MAX_SYNC_SUBREQUESTS) {
+      return Promise.reject(new AppError('SYNC_BUDGET_REACHED', 'Sync paused safely for this round; tap Sync now for the next batch.'));
+    }
+    usedSubrequests++;
+    return baseFetch(input, init);
+  };
+  const budgetedOptions: OAuthHandlerOptions = { ...options, fetchImpl: budgetedFetch };
 
   const tasksSvc = new TaskService(store, clock, ids);
 
   for (const account of accounts) {
-    if (account.status === 'disconnected' || account.paused) continue;
+    if (usedSubrequests > MAX_SYNC_SUBREQUESTS - 10 && syncedAccounts > 0) {
+      warnings.push(`${account.email}: deferred to next sync to stay within Cloudflare free subrequest limits`);
+      continue;
+    }
     try {
-      const { accessToken, grant } = await getGoogleAccessToken(env, tenantId, account.id, options);
+      const { accessToken, grant } = await getGoogleAccessToken(env, tenantId, account.id, budgetedOptions);
       const caps = new Set(grant.capabilities);
       const jobs: Promise<void>[] = [];
 
@@ -498,10 +526,11 @@ async function syncTenantAsync(
           syncGmailAsync({
             accessToken,
             connectionId: account.id,
-            maxMessages: 20,
-            concurrency: 5,
+            maxMessages: 6,
+            maxPages: 1,
+            concurrency: 4,
             clock,
-            fetchImpl: options.fetchImpl,
+            fetchImpl: budgetedFetch,
           }).then(res => {
             for (const item of res.items) {
               // TaskService.importSource uses canonical sourceKey() AND creates/updates real tasks!
@@ -517,9 +546,12 @@ async function syncTenantAsync(
           syncClassroomAsync({
             accessToken,
             connectionId: account.id,
-            maxCourses: 12,
+            maxCourses: 5,
+            maxCourseworkPerCourse: 10,
+            maxPages: 1,
+            concurrency: 3,
             clock,
-            fetchImpl: options.fetchImpl,
+            fetchImpl: budgetedFetch,
           }).then(res => {
             for (const item of res.items) {
               const key = sourceKey(item);
@@ -540,7 +572,7 @@ async function syncTenantAsync(
           listCalendarsAsync({
             accessToken,
             connectionId: account.id,
-            fetchImpl: options.fetchImpl,
+            fetchImpl: budgetedFetch,
           }).then(cals => {
             for (const cal of cals) {
               // Match AppService & remote.ts canonical calendar row key (safe hash for '@' in calendar IDs).

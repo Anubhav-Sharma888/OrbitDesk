@@ -634,56 +634,63 @@ export async function syncClassroomAsync(options: {
    workPageToken = next;
   }
 
-  return runBounded(published, concurrency, async w => {
-   const id = providerId(String(w.id ?? ''));
-   if (w.courseId !== undefined && w.courseId !== courseId) {
-    throw new AppError('INVALID_PROVIDER_RESPONSE', 'Classroom returned coursework from another course');
-   }
-   if (typeof w.title !== 'string' || !w.title) {
-    throw new AppError('INVALID_PROVIDER_RESPONSE', 'Classroom returned coursework without a title');
-   }
-   const stamp = (v: unknown) =>
-    typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : clock.iso();
-   let submissionState: string | undefined;
+   // Batch-fetch all student submissions for the course in ONE subrequest (instead of N)
+   // so Cloudflare Workers stays well inside its free-tier 50-subrequest limit.
+   const submissionByWorkId = new Map<string, string>();
    let submissionError = false;
-   try {
-    const subData = await googleGetJson(
-     `https://classroom.googleapis.com/v1/courses/${courseId}/courseWork/${id}/studentSubmissions?userId=me&pageSize=10`,
-     options.accessToken,
-     'classroom.googleapis.com',
-     options.fetchImpl
-    );
-    const subs = Array.isArray(subData.studentSubmissions) ? subData.studentSubmissions : [];
-    for (const s of subs) {
-     const sub = asObject(s);
-     if (
-      typeof sub.state === 'string' &&
-      ['NEW', 'CREATED', 'TURNED_IN', 'RETURNED', 'RECLAIMED_BY_STUDENT'].includes(sub.state)
-     ) {
-      submissionState = sub.state;
+   if (published.length > 0) {
+    try {
+     const subData = await googleGetJson(
+      `https://classroom.googleapis.com/v1/courses/${courseId}/courseWork/-/studentSubmissions?userId=me&pageSize=100`,
+      options.accessToken,
+      'classroom.googleapis.com',
+      options.fetchImpl
+     );
+     const subs = Array.isArray(subData.studentSubmissions) ? subData.studentSubmissions : [];
+     for (const s of subs) {
+      const sub = asObject(s);
+      const cwId = typeof sub.courseWorkId === 'string' ? sub.courseWorkId : '';
+      if (
+       cwId &&
+       typeof sub.state === 'string' &&
+       ['NEW', 'CREATED', 'TURNED_IN', 'RETURNED', 'RECLAIMED_BY_STUDENT'].includes(sub.state)
+      ) {
+       submissionByWorkId.set(cwId, sub.state);
+      }
      }
+    } catch (error) {
+     if (error instanceof AppError && error.code === 'REAUTH_REQUIRED') throw error;
+     submissionError = true;
     }
-   } catch (error) {
-    if (error instanceof AppError && error.code === 'REAUTH_REQUIRED') throw error;
-    submissionState = undefined;
-    submissionError = true;
    }
-   return {
-    connectionId: options.connectionId,
-    id,
-    type: 'classroom' as const,
-    courseId,
-    courseworkId: id,
-    title: w.title.slice(0, 3000),
-    text: typeof w.description === 'string' ? w.description.slice(0, 16000) : '',
-    officialDue: classroomDue(w.dueDate, w.dueTime),
-    receivedAt: stamp(w.creationTime),
-    updatedAt: stamp(w.updateTime),
-    ...(typeof w.alternateLink === 'string' ? { url: w.alternateLink.slice(0, 2000) } : {}),
-    ...(submissionState ? { submissionState } : {}),
-    ...(submissionError ? { submissionError: true } : {})
-   };
-  });
+
+   return published.map(w => {
+    const id = providerId(String(w.id ?? ''));
+    if (w.courseId !== undefined && w.courseId !== courseId) {
+     throw new AppError('INVALID_PROVIDER_RESPONSE', 'Classroom returned coursework from another course');
+    }
+    if (typeof w.title !== 'string' || !w.title) {
+     throw new AppError('INVALID_PROVIDER_RESPONSE', 'Classroom returned coursework without a title');
+    }
+    const stamp = (v: unknown) =>
+     typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : clock.iso();
+    const submissionState = submissionByWorkId.get(id);
+    return {
+     connectionId: options.connectionId,
+     id,
+     type: 'classroom' as const,
+     courseId,
+     courseworkId: id,
+     title: w.title.slice(0, 3000),
+     text: typeof w.description === 'string' ? w.description.slice(0, 16000) : '',
+     officialDue: classroomDue(w.dueDate, w.dueTime),
+     receivedAt: stamp(w.creationTime),
+     updatedAt: stamp(w.updateTime),
+     ...(typeof w.alternateLink === 'string' ? { url: w.alternateLink.slice(0, 2000) } : {}),
+     ...(submissionState ? { submissionState } : {}),
+     ...(submissionError ? { submissionError: true } : {})
+    };
+   });
  });
 
  return { items: perCourseItems.flat() };

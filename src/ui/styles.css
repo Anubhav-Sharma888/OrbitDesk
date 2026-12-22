@@ -1634,3 +1634,9 @@ a:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.error,
+.status-error,
+.account-card p,
+.card p,
+.notice { overflow-wrap: anywhere; word-break: break-word; }
