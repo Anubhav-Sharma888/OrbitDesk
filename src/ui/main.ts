@@ -1,4 +1,4 @@
-import type { Capability, Category, ChatMessage, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
+import type { AgentPendingAction, Capability, Category, ChatMessage, Conversation, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
 import { icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call, getNativeBridge, safeUuid } from './rpc-client.js';
 
@@ -45,14 +45,6 @@ type ToolTraceLike = {
   summary: string;
   status: 'ok' | 'error' | 'needs_confirmation';
 };
-type PendingActionLike = {
-  kind: 'confirm_send_draft';
-  draftId: string;
-  to: string[];
-  subject: string;
-  bodyPreview: string;
-  version: number;
-};
 type AgentMetaLike = {
   provider: string;
   model: string;
@@ -66,7 +58,7 @@ type SettingsWithAi = Omit<Settings, 'aiProvider'> & {
 };
 type MessageWithAgent = ChatMessage & {
   toolTraces?: ToolTraceLike[];
-  pendingActions?: PendingActionLike[];
+  pendingActions?: AgentPendingAction[];
   agentMeta?: AgentMetaLike;
 };
 type AppWithAi = UiState['app'] & {
@@ -362,16 +354,10 @@ const viewHeadings: Record<View, string> = {
   Activity: 'Activity',
   Settings: 'Preferences & Safety',
 };
-const mobileMoreViews: { view: View; hint: string }[] = [
-  { view: 'Replies', hint: 'Drafts & exact safe send' },
-  { view: 'Accounts', hint: 'Google grants & calendars' },
-  { view: 'Routing', hint: 'Calendar routing rules' },
-  { view: 'Activity', hint: 'Sync & action history' },
-  { view: 'Settings', hint: 'Reminders, timezone & backup' },
-];
+const legacyDrawerViews: View[] = ['Dashboard', 'Tasks', 'Routing', 'Activity'];
 
 let state: UiState | undefined;
-let view: View = views.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : 'Dashboard';
+let view: View = views.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : 'Chat';
 let notice = '';
 let problem = '';
 let problemCode = '';
@@ -383,7 +369,9 @@ let selectedChat = '';
 let selectedDraft = '';
 let selectedRule = '';
 let importPreview = '';
-let mobileMoreOpen = false;
+let drawerOpen = false;
+let chatAccountOverrides: Record<string, string[]> = {};
+const toastedCalendarEvents = new Set<string>();
 let agentPendingText = '';
 let agentRunning = false;
 let focusAiSettings = false;
@@ -668,19 +656,84 @@ function makeDue(label: string, due?: Due) {
   };
 }
 
-function safeLink(url?: string): HTMLAnchorElement | undefined {
-  if (!url) return;
+function safeHttpsUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
   try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:') return;
-    const a = el('a', 'text-link', 'Open original ↗');
-    a.href = parsed.href;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    return a;
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return undefined;
+    return parsed.href;
   } catch {
-    return;
+    return undefined;
   }
+}
+
+function safeLink(url?: string): HTMLAnchorElement | undefined {
+  const href = safeHttpsUrl(url);
+  if (!href) return;
+  const a = el('a', 'text-link', 'Open original ↗');
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  return a;
+}
+
+function externalActionLink(label: string, url?: string, cls = 'button secondary action-link'): HTMLAnchorElement | undefined {
+  const href = safeHttpsUrl(url);
+  if (!href) return undefined;
+  const a = el('a', cls);
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  add(a, el('span', '', label), icon('external', 13));
+  return a;
+}
+
+function formatEventWindow(start: string, end: string, timeZone: string): string {
+  const tz = timeZone || state?.settings.timeZone || 'UTC';
+  const fmt = (iso: string): string => {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return iso;
+    try {
+      return new Intl.DateTimeFormat('en', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: tz,
+      }).format(dt);
+    } catch {
+      return new Intl.DateTimeFormat('en', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: 'UTC',
+      }).format(dt);
+    }
+  };
+  return end ? `${fmt(start)} – ${fmt(end)} (${tz})` : `${fmt(start)} (${tz})`;
+}
+
+function showToast(message: string) {
+  let region = document.getElementById('toast-region');
+  if (!region) {
+    region = el('div', 'toast-region');
+    region.id = 'toast-region';
+    document.body.append(region);
+  }
+  while (region.children.length >= 3) {
+    region.firstElementChild?.remove();
+  }
+  const toast = el('div', 'toast');
+  toast.setAttribute('role', 'status');
+  toast.setAttribute('aria-live', 'polite');
+  const copy = el('span', 'toast-text', message);
+  const dismiss = iconBtn('close', () => toast.remove(), 'Dismiss notification', 'toast-close', 13);
+  add(toast, icon('calendar', 14), copy, dismiss);
+  region.append(toast);
+  window.setTimeout(() => {
+    if (toast.isConnected) toast.remove();
+  }, 6000);
 }
 
 function copyTextSafe(text: string, onSuccess: () => void, fallbackMsg: string) {
@@ -771,15 +824,55 @@ function showError(message: string) {
   renderAlerts();
 }
 
+function openDrawer() {
+  drawerOpen = true;
+  render();
+  queueMicrotask(() => {
+    document.querySelector<HTMLElement>('#chat-drawer [aria-label="Close menu"]')?.focus();
+  });
+}
+
+function closeDrawer(restoreFocus = false) {
+  drawerOpen = false;
+  render();
+  if (restoreFocus) {
+    queueMicrotask(() => {
+      document.querySelector<HTMLElement>('[aria-label="Open menu"]')?.focus();
+    });
+  }
+}
+
 function navigate(next: View, resetTask = true) {
   view = next;
-  location.hash = next;
+  location.hash = next === 'Chat' ? '' : next;
   problem = '';
   notice = '';
-  mobileMoreOpen = false;
+  drawerOpen = false;
   if (resetTask) selectedTask = '';
   render();
   window.scrollTo({ top: 0 });
+}
+
+function openNewConversationDialog() {
+  drawerOpen = false;
+  const d = modal('New conversation');
+  const f = el('form', 'form-stack');
+  const title = field('Conversation title', 'text', '', true, 'e.g. Exam week planning');
+  const acts = el('div', 'modal-actions');
+  add(
+    acts,
+    button('Cancel', () => d.close(), 'button secondary'),
+    formSubmit(f, 'Create conversation', () =>
+      perform('conversation.create', { title: title.input.value.trim() }, value => {
+        selectedChat = (value as { id?: string } | undefined)?.id || '';
+        d.close();
+        navigate('Chat');
+      })
+    )
+  );
+  add(f, title.wrap, acts);
+  d.append(f);
+  title.input.focus();
 }
 
 function triggerSync() {
@@ -919,99 +1012,56 @@ function render() {
   const draftCount = s.drafts.filter(d => d.status === 'draft').length;
   const syncInfo = latestSyncSummary(s);
   const initial = s.app.owner[0]?.toUpperCase() || 'O';
+  const isChatView = view === 'Chat';
 
   root.replaceChildren();
-  const shell = el('div', 'shell');
+  const shell = el('div', isChatView ? 'shell is-chat' : 'shell');
 
-  // Mobile sticky top bar
-  const mobileTop = el('header', 'mobile-topbar');
-  const mLeft = el('div', 'mobile-topbar-left');
-  if (view === 'Dashboard') {
-    const orb = el('div', 'brand-orb');
-    orb.append(orbitMark(20));
-    mLeft.append(orb);
-  }
-  mLeft.append(el('span', 'mobile-topbar-title', view === 'Dashboard' ? 'OrbitDesk' : view));
-  const mRight = el('div', 'mobile-topbar-right');
-  add(mRight, themeToggleBtn('mobile-sync-btn theme-toggle'), iconBtn('sync', triggerSync, 'Sync now', 'mobile-sync-btn', 16), el('div', 'owner-avatar', initial));
-  add(mobileTop, mLeft, mRight);
+  // Slim unified top bar: [☰], OrbitDesk, [+ New], theme toggle, settings shortcut
+  const topbar = el('header', 'app-topbar');
+  const topLeft = el('div', 'app-topbar-left');
+  const menuBtn = iconBtn('menu', openDrawer, 'Open menu', 'topbar-icon-btn', 18);
+  menuBtn.setAttribute('aria-expanded', String(drawerOpen));
+  menuBtn.setAttribute('aria-controls', 'chat-drawer');
+  const brandBtn = button('', () => navigate('Chat'), 'topbar-brand', 'OrbitDesk');
+  const orb = el('span', 'topbar-orb');
+  orb.append(orbitMark(18));
+  add(brandBtn, orb, el('span', 'topbar-brand-name', 'OrbitDesk'));
+  add(topLeft, menuBtn, brandBtn);
 
-  // Desktop fixed obsidian sidebar
-  const sidebar = el('aside', 'sidebar');
-  const brand = el('div', 'brand');
-  const brandOrb = el('div', 'brand-orb');
-  brandOrb.append(orbitMark(22));
-  const brandCopy = el('div');
-  add(brandCopy, el('div', 'brand-name', 'OrbitDesk'), el('div', 'brand-sub', 'Living workspace'));
-  add(brand, brandOrb, brandCopy);
-  sidebar.append(brand);
+  const topRight = el('div', 'app-topbar-right');
+  const newChatBtn = button('', openNewConversationDialog, 'topbar-new-btn', 'New chat');
+  add(newChatBtn, icon('plus', 14), el('span', 'topbar-new-label', 'New'));
+  const settingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'topbar-icon-btn', 16);
+  add(topRight, newChatBtn, themeToggleBtn('topbar-icon-btn theme-toggle'), settingsBtn);
+  add(topbar, topLeft, topRight);
 
-  const nav = el('nav', 'navigation');
-  nav.setAttribute('aria-label', 'Workspace');
-  views.forEach(v => {
-    const b = button('', () => navigate(v), `nav-item ${view === v ? 'active' : ''}`, v);
-    b.append(icon(viewIcons[v], 18), el('span', 'nav-label', v));
-    if (v === 'Tasks' && reviewCount > 0) {
-      const c = badge(String(reviewCount), 'amber');
-      c.setAttribute('aria-hidden', 'true');
-      b.append(c);
-    } else if (v === 'Replies' && draftCount > 0) {
-      const c = badge(String(draftCount), 'purple');
-      c.setAttribute('aria-hidden', 'true');
-      b.append(c);
+  // Main workspace area
+  const main = el('main', isChatView ? 'main main-chat' : 'main');
+
+  if (!isChatView) {
+    const viewHead = el('header', 'view-header');
+    const viewHeadTitle = el('div', 'view-header-title');
+    add(viewHeadTitle, el('p', 'eyebrow', viewEyebrows[view]), el('h1', '', viewHeadings[view]));
+    const actions = el('div', 'top-actions');
+    const pill = el('span', 'sync-pill');
+    add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
+    add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
+    if (view !== 'Tasks') {
+      const quickAdd = button('', () => taskDialog(), 'button primary', 'Quick task');
+      quickAdd.append(icon('plus', 15), el('span', '', 'Quick task'));
+      actions.append(quickAdd);
     }
-    if (view === v) b.setAttribute('aria-current', 'page');
-    nav.append(b);
-  });
-
-  const sidebarEnd = el('div', 'sidebar-end');
-  const ownerRow = el('div', 'sidebar-owner-row');
-  const ownerMeta = el('div', 'owner-meta');
-  const ownerStatus = el('span', 'owner-status');
-  add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
-  add(ownerMeta, el('div', 'owner-copy', s.app.owner), ownerStatus);
-  add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
-  const themeBtn = button(
-    '',
-    () => {
-      applyTheme(getTheme() === 'dark' ? 'light' : 'dark');
-      render();
-    },
-    'sidebar-theme-btn',
-    getTheme() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
-  );
-  themeBtn.dataset.testid = 'theme-toggle-desktop';
-  add(
-    themeBtn,
-    icon(getTheme() === 'dark' ? 'sun' : 'moon', 15),
-    el('span', '', getTheme() === 'dark' ? 'Light mode' : 'Dark mode')
-  );
-  add(sidebarEnd, ownerRow, themeBtn);
-  add(sidebar, nav, sidebarEnd);
-
-  // Main area
-  const main = el('main', 'main');
-  const top = el('header', 'topbar');
-  const topTitle = el('div');
-  add(topTitle, el('p', 'eyebrow', viewEyebrows[view]), el('h1', '', viewHeadings[view]));
-  const actions = el('div', 'top-actions');
-  const pill = el('span', 'sync-pill');
-  add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
-  add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
-  if (view !== 'Tasks') {
-    const quickAdd = button('', () => taskDialog(), 'button primary', 'Quick task');
-    quickAdd.append(icon('plus', 15), el('span', '', 'Quick task'));
-    actions.append(quickAdd);
+    add(viewHead, viewHeadTitle, actions);
+    main.append(viewHead);
   }
-  add(top, topTitle, actions);
-  main.append(top);
 
   if (s.app.mode === 'demo') {
-    const demo = el('div', 'demo-banner');
+    const demo = el('div', isChatView ? 'demo-banner compact' : 'demo-banner');
     add(demo, badge('DEMO', 'amber'), el('span', '', 'Demo workspace · Sample data only. No connected Google accounts or live sends.'));
     main.append(demo);
   } else if (!s.app.storageReady || s.app.setupRequired.length) {
-    const setup = el('div', 'demo-banner');
+    const setup = el('div', isChatView ? 'demo-banner compact' : 'demo-banner');
     add(
       setup,
       badge('SETUP', 'amber'),
@@ -1024,7 +1074,7 @@ function render() {
   alerts.id = 'alerts';
   main.append(alerts);
 
-  const content = el('div', 'view-content');
+  const content = el('div', isChatView ? 'view-content chat-view-content' : 'view-content');
   main.append(content);
 
   switch (view) {
@@ -1054,53 +1104,102 @@ function render() {
       break;
   }
 
-  // Mobile Floating Liquid-Glass Pill Dock (Dashboard, Tasks, + Orb, Chat, More)
-  const dock = el('nav', 'mobile-dock');
-  dock.setAttribute('aria-label', 'Mobile navigation');
-  const mkDockBtn = (v: View) => {
-    const active = view === v && !mobileMoreOpen;
-    const item = button('', () => navigate(v), `dock-item ${active ? 'active' : ''}`, v);
-    item.append(icon(viewIcons[v], 18), el('span', '', v));
-    if (active) item.setAttribute('aria-current', 'page');
-    return item;
-  };
-  dock.append(mkDockBtn('Dashboard'), mkDockBtn('Tasks'));
-  const centerOrb = iconBtn('plus', () => taskDialog(), 'New task', 'dock-orb-add', 22);
-  dock.append(centerOrb, mkDockBtn('Chat'));
-  const moreActive = mobileMoreOpen || !['Dashboard', 'Tasks', 'Chat'].includes(view);
-  const moreBtn = button(
-    '',
-    () => {
-      mobileMoreOpen = !mobileMoreOpen;
-      render();
-    },
-    `dock-item ${moreActive ? 'active' : ''}`,
-    'More'
-  );
-  moreBtn.append(icon('more', 18), el('span', '', 'More'));
-  moreBtn.setAttribute('aria-expanded', String(mobileMoreOpen));
-  dock.append(moreBtn);
+  add(shell, topbar, main);
 
-  add(shell, mobileTop, sidebar, main, dock);
-
-  if (mobileMoreOpen) {
-    const backdrop = el('div', 'mobile-more-backdrop');
+  // Slide-out navigation drawer (closed by default; zero 8-tab bar on landing)
+  if (drawerOpen) {
+    const backdrop = el('div', 'drawer-backdrop');
     backdrop.addEventListener('click', e => {
-      if (e.target === backdrop) {
-        mobileMoreOpen = false;
-        render();
+      if (e.target === backdrop) closeDrawer(true);
+    });
+    const drawer = el('aside', 'chat-drawer');
+    drawer.id = 'chat-drawer';
+    drawer.dataset.testid = 'chat-drawer';
+    drawer.setAttribute('role', 'dialog');
+    drawer.setAttribute('aria-modal', 'true');
+    drawer.setAttribute('aria-label', 'Workspace menu');
+
+    const dHead = el('div', 'drawer-head');
+    const dBrand = el('div', 'drawer-brand');
+    const dOrb = el('div', 'brand-orb drawer-orb');
+    dOrb.append(orbitMark(18));
+    add(dBrand, dOrb, el('span', 'brand-name', 'OrbitDesk'));
+    add(dHead, dBrand, iconBtn('close', () => closeDrawer(true), 'Close menu', 'icon-button', 16));
+
+    const newChatDrawerBtn = button(
+      '+ New chat',
+      () => {
+        closeDrawer(false);
+        openNewConversationDialog();
+      },
+      'button primary full drawer-new-btn'
+    );
+
+    const convSection = el('div', 'drawer-section');
+    convSection.append(el('p', 'eyebrow drawer-eyebrow', 'Conversations'));
+    const convList = el('div', 'drawer-conv-list');
+    s.conversations.forEach(c => {
+      convList.append(
+        button(
+          c.title,
+          () => {
+            selectedChat = c.id;
+            navigate('Chat');
+          },
+          `drawer-conv-item ${isChatView && c.id === selectedChat ? 'active' : ''}`
+        )
+      );
+    });
+    if (!s.conversations.length) {
+      convList.append(el('p', 'xs subtle', 'No chats yet.'));
+    }
+    convSection.append(convList);
+
+    const primaryNav = el('nav', 'drawer-nav');
+    primaryNav.setAttribute('aria-label', 'Primary navigation');
+    const mkDrawerNavBtn = (target: View, label: string, count = 0, tone = 'purple') => {
+      const b = button('', () => navigate(target), `nav-item ${view === target ? 'active' : ''}`, label);
+      b.append(icon(viewIcons[target], 18), el('span', 'nav-label', label));
+      if (count > 0) {
+        const c = badge(String(count), tone);
+        c.setAttribute('aria-hidden', 'true');
+        b.append(c);
       }
+      if (view === target) b.setAttribute('aria-current', 'page');
+      return b;
+    };
+    add(
+      primaryNav,
+      mkDrawerNavBtn('Accounts', 'Accounts'),
+      mkDrawerNavBtn('Replies', 'Pending Drafts', draftCount, 'purple'),
+      mkDrawerNavBtn('Settings', 'AI & Settings')
+    );
+
+    const legacyDetails = el('details', 'drawer-legacy');
+    const legacySummary = el('summary', 'drawer-legacy-summary');
+    add(legacySummary, el('span', '', 'Workspace Views'), icon('chevron', 14, 'drawer-legacy-chevron'));
+    const legacyList = el('div', 'drawer-legacy-list');
+    legacyDrawerViews.forEach(v => {
+      legacyList.append(mkDrawerNavBtn(v, v, v === 'Tasks' ? reviewCount : 0, 'amber'));
     });
-    const sheet = el('div', 'mobile-more-sheet');
-    sheet.setAttribute('role', 'menu');
-    sheet.setAttribute('aria-label', 'More workspace views');
-    sheet.append(el('div', 'sheet-handle'));
-    mobileMoreViews.forEach(entry => {
-      const item = button('', () => navigate(entry.view), `sheet-item ${view === entry.view ? 'active' : ''}`, entry.view);
-      add(item, icon(viewIcons[entry.view], 18), el('span', '', entry.view), el('span', 'sheet-item-sub', entry.hint));
-      sheet.append(item);
-    });
-    backdrop.append(sheet);
+    add(legacyDetails, legacySummary, legacyList);
+
+    const drawerEnd = el('div', 'drawer-end');
+    const ownerRow = el('div', 'sidebar-owner-row');
+    const ownerMeta = el('div', 'owner-meta');
+    const ownerStatus = el('span', 'owner-status');
+    add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
+    add(ownerMeta, el('div', 'owner-copy', s.app.owner), ownerStatus);
+    add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
+    const syncDrawerBtn = button('', () => {
+      closeDrawer(false);
+      triggerSync();
+    }, 'sidebar-theme-btn', 'Sync now');
+    add(syncDrawerBtn, icon('sync', 14), el('span', '', 'Sync now'));
+    add(drawerEnd, ownerRow, syncDrawerBtn);
+
+    add(drawer, dHead, newChatDrawerBtn, convSection, primaryNav, legacyDetails, drawerEnd);
+    backdrop.append(drawer);
     shell.append(backdrop);
   }
 
@@ -1805,7 +1904,108 @@ function renderToolTrace(trace: ToolTraceLike): HTMLElement {
   return details;
 }
 
-function renderPendingActionCard(action: PendingActionLike): HTMLElement {
+function getAllowedConnectionIds(conv: Conversation | undefined, s: UiState): string[] {
+  const activeIds = s.accounts
+    .filter(a => a.status === 'active' && !a.paused)
+    .map(a => a.id);
+  const activeSet = new Set(activeIds);
+  if (conv && Object.prototype.hasOwnProperty.call(chatAccountOverrides, conv.id)) {
+    return chatAccountOverrides[conv.id].filter(id => activeSet.has(id));
+  }
+  if (conv && Array.isArray(conv.allowedConnectionIds)) {
+    return conv.allowedConnectionIds.filter(id => activeSet.has(id));
+  }
+  return activeIds;
+}
+
+function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
+  if (action.kind === 'calendar_event_saved') {
+    const card = el('div', 'action-card calendar-action-card');
+    const head = el('div', 'approval-head');
+    const tile = el('div', 'cat-tile sm calendar-action-icon');
+    tile.append(icon('calendar', 15));
+    const headCopy = el('div', 'approval-head-copy');
+    const verb = action.action === 'created' ? 'Created' : 'Updated';
+    add(
+      headCopy,
+      el('p', 'eyebrow', 'Google Calendar'),
+      el('h4', 'approval-title', action.summary || 'Calendar event')
+    );
+    add(head, tile, headCopy, badge(verb, action.action === 'created' ? 'teal' : 'blue'));
+
+    const meta = el('div', 'approval-meta');
+    const calRow = el('div', 'approval-row');
+    add(
+      calRow,
+      el('span', 'approval-label', 'Calendar'),
+      el('span', 'approval-val break', action.calendarSummary || calendarName(action.connectionId, action.calendarId))
+    );
+    const timeRow = el('div', 'approval-row');
+    add(
+      timeRow,
+      el('span', 'approval-label', 'Time'),
+      el('span', 'approval-val break', formatEventWindow(action.start, action.end, action.timeZone))
+    );
+    add(meta, calRow, timeRow);
+    add(card, head, meta);
+
+    const viewLink = externalActionLink('View in Calendar', action.htmlLink, 'button secondary action-link');
+    if (viewLink) {
+      const foot = el('div', 'approval-foot action-card-foot');
+      foot.append(viewLink);
+      card.append(foot);
+    }
+
+    const toastKey = `${action.eventId}:${action.action}`;
+    if (action.eventId && !toastedCalendarEvents.has(toastKey)) {
+      toastedCalendarEvents.add(toastKey);
+      queueMicrotask(() => {
+        showToast(`${verb} event: ${action.summary || 'Calendar event'}`);
+      });
+    }
+    return card;
+  }
+
+  if (action.kind === 'classroom_turn_in_link') {
+    const card = el('div', 'action-card classroom-action-card');
+    const head = el('div', 'approval-head');
+    const tile = el('div', 'cat-tile sm assignment');
+    tile.append(icon('cap', 15));
+    const headCopy = el('div', 'approval-head-copy');
+    add(
+      headCopy,
+      el('p', 'eyebrow', action.courseName || 'Google Classroom'),
+      el('h4', 'approval-title', action.title || 'Assignment')
+    );
+    const badges = el('div', 'action-badges');
+    const stateSpec =
+      action.submissionState === 'CREATED'
+        ? { text: 'Attached · Not turned in', tone: 'amber' }
+        : action.submissionState === 'NEW'
+          ? { text: 'Missing', tone: 'red' }
+          : { text: 'Reclaimed', tone: 'purple' };
+    badges.append(badge(stateSpec.text, stateSpec.tone));
+    if (action.late) badges.append(badge('Late', 'coral'));
+    add(head, tile, headCopy, badges);
+    card.append(head);
+
+    if (action.dueText) {
+      card.append(el('p', 'xs muted', `Due: ${action.dueText}`));
+    }
+    const foot = el('div', 'approval-foot action-card-foot');
+    const turnInLink = externalActionLink('Open Assignment to Turn In', action.url, 'button primary action-link');
+    add(
+      foot,
+      el('span', 'xs subtle', 'Read-only tracking — OrbitDesk never submits coursework.'),
+      turnInLink
+    );
+    card.append(foot);
+    return card;
+  }
+
+  // confirm_send_draft
+  const draft = state?.drafts.find(d => d.id === action.draftId);
+  const isSent = draft?.status === 'sent';
   const card = el('div', 'approval-card');
   const head = el('div', 'approval-head');
   const tile = el('div', 'cat-tile sm approval-icon');
@@ -1816,7 +2016,12 @@ function renderPendingActionCard(action: PendingActionLike): HTMLElement {
     el('p', 'eyebrow amber', 'Human approval required'),
     el('h4', 'approval-title', 'Reply draft ready for review')
   );
-  add(head, tile, headCopy, badge(`v${action.version} · Not sent`, 'amber'));
+  add(
+    head,
+    tile,
+    headCopy,
+    badge(isSent ? 'Sent' : `v${draft?.version ?? action.version} · Not sent`, isSent ? 'teal' : 'amber')
+  );
 
   const meta = el('div', 'approval-meta');
   const toRow = el('div', 'approval-row');
@@ -1825,20 +2030,51 @@ function renderPendingActionCard(action: PendingActionLike): HTMLElement {
   add(subjRow, el('span', 'approval-label', 'Subject'), el('span', 'approval-val break', action.subject || '(No subject)'));
   add(meta, toRow, subjRow);
 
-  const preview = el('p', 'approval-preview prewrap', action.bodyPreview || 'Empty draft body — open Replies to review before sending.');
+  const preview = el('p', 'approval-preview prewrap', action.bodyPreview || 'Empty draft body — review before sending.');
 
   const foot = el('div', 'approval-foot');
-  const reviewBtn = button(
+  const actionButtons = el('div', 'approval-actions');
+  const gmailDraftLink = externalActionLink('Open in Gmail Drafts', action.gmailDraftUrl || draft?.gmailDraftUrl, 'button secondary action-link');
+  if (gmailDraftLink) actionButtons.append(gmailDraftLink);
+
+  const approveBtn = button(
     '',
+    () => {
+      const latestDraft = state?.drafts.find(d => d.id === action.draftId);
+      if (!latestDraft) {
+        showError('Draft not found in workspace. Open Pending Drafts to refresh.');
+        return;
+      }
+      if (['sent', 'pending', 'unknown'].includes(latestDraft.status)) {
+        showError(`This draft is already ${latestDraft.status}.`);
+        return;
+      }
+      if (latestDraft.importedUnreviewed) {
+        showError('This imported draft must be reviewed in Pending Drafts before sending.');
+        return;
+      }
+      if (!latestDraft.body.trim()) {
+        showError('Draft body is empty. Open Pending Drafts to complete it before sending.');
+        return;
+      }
+      confirmReply(latestDraft);
+    },
+    'button primary',
+    'Approve & Send'
+  );
+  add(approveBtn, icon('shield', 14), el('span', '', 'Approve & Send'));
+  approveBtn.disabled = Boolean(isSent);
+  actionButtons.append(approveBtn);
+
+  const editLink = button(
+    'Edit in Pending Drafts',
     () => {
       selectedDraft = action.draftId;
       navigate('Replies');
     },
-    'button primary',
-    'Review & send'
+    'text-button'
   );
-  add(reviewBtn, icon('shield', 14), el('span', '', 'Review & send'));
-  add(foot, el('span', 'xs subtle', 'Opens Replies. Nothing is sent until you authorize the exact saved version.'), reviewBtn);
+  add(foot, editLink, actionButtons);
 
   add(card, head, meta, preview, foot);
   return card;
@@ -1846,15 +2082,22 @@ function renderPendingActionCard(action: PendingActionLike): HTMLElement {
 
 function submitAgentRun(text: string, onDone?: () => void) {
   const trimmed = text.trim();
-  if (!trimmed || !selectedChat || agentRunning) return;
+  if (!trimmed || !selectedChat || agentRunning || !state) return;
+  const convId = selectedChat;
+  const activeConv = state.conversations.find(c => c.id === convId);
+  const allowedConnectionIds = getAllowedConnectionIds(activeConv, state);
   agentRunning = true;
   agentPendingText = trimmed;
   render();
   // Reset running flag right before perform's single final render to avoid double-render flash.
   perform(
     'agent.run',
-    { conversationId: selectedChat, text: trimmed },
+    { conversationId: convId, text: trimmed, allowedConnectionIds },
     () => {
+      const updatedConv = state?.conversations.find(c => c.id === convId);
+      if (updatedConv && Array.isArray(updatedConv.allowedConnectionIds)) {
+        delete chatAccountOverrides[convId];
+      }
       agentRunning = false;
       agentPendingText = '';
       onDone?.();
@@ -1873,57 +2116,16 @@ function chat(host: HTMLElement) {
   const ai = getAiStatus(s);
   const aiCfg = getAiSettings(s);
   const statusInfo = agentStatusSummary(s);
-  const showSetupBanner = s.app.mode === 'live' && !isAiLiveConfigured(s);
+  const hasConfiguredProvider = Boolean(ai && Array.isArray(ai.configuredProviders) && ai.configuredProviders.length > 0);
+  const showActivateBanner = hasConfiguredProvider && (!s.settings.aiEnabled || !s.settings.aiConsent);
+  const showSetupBanner = s.app.mode === 'live' && !hasConfiguredProvider && !isAiLiveConfigured(s);
 
   if (!s.conversations.find(c => c.id === selectedChat)) selectedChat = s.conversations[0]?.id || '';
   const activeConversation = s.conversations.find(c => c.id === selectedChat);
 
-  const grid = el('div', 'chat-grid');
-  const side = panel('Conversations', 'Saved across your devices.');
-  side.append(
-    button(
-      'New conversation',
-      () => {
-        const d = modal('New conversation');
-        const f = el('form', 'form-stack');
-        const title = field('Conversation title', 'text', '', true);
-        const acts = el('div', 'modal-actions');
-        add(
-          acts,
-          button('Cancel', () => d.close(), 'button secondary'),
-          formSubmit(f, 'Create conversation', () =>
-            perform('conversation.create', { title: title.input.value.trim() }, value => {
-              selectedChat = (value as { id?: string } | undefined)?.id || '';
-              d.close();
-            })
-          )
-        );
-        add(f, title.wrap, acts);
-        d.append(f);
-        title.input.focus();
-      },
-      'button secondary full'
-    )
-  );
-  const cList = el('div', 'list-stack');
-  s.conversations.forEach(c =>
-    cList.append(
-      button(
-        c.title,
-        () => {
-          selectedChat = c.id;
-          render();
-        },
-        `conversation ${c.id === selectedChat ? 'active' : ''}`
-      )
-    )
-  );
-  side.append(cList);
+  const main = el('section', 'chat-shell');
 
-  const main = panel();
-  main.classList.add('chat-panel');
-
-  // Sleek AI Agent header bar + active provider/model pill
+  // Minimal agent context header + active provider/model pill
   const agentHead = el('div', 'agent-header');
   const headLeft = el('div', 'agent-header-left');
   const botTile = el('div', 'cat-tile sm agent-tile');
@@ -1931,8 +2133,8 @@ function chat(host: HTMLElement) {
   const headCopy = el('div', 'agent-header-copy');
   add(
     headCopy,
-    el('p', 'eyebrow', 'OrbitDesk AI Agent'),
-    el('h2', 'agent-conv-title', activeConversation?.title || 'Your saved space')
+    el('p', 'eyebrow', 'OrbitDesk Agent'),
+    el('h2', 'agent-conv-title', activeConversation?.title || 'New chat')
   );
   add(headLeft, botTile, headCopy);
 
@@ -1942,8 +2144,33 @@ function chat(host: HTMLElement) {
   add(agentHead, headLeft, statusPill);
   main.append(agentHead);
 
-  // BYOK Setup Banner in live mode when unconfigured
-  if (showSetupBanner) {
+  // 1-Tap AI Activation Banner when a provider key is already configured
+  if (showActivateBanner) {
+    const activateBanner = el('div', 'ai-activate-banner');
+    activateBanner.dataset.testid = 'ai-activate-banner';
+    const bTile = el('div', 'cat-tile sm agent-tile');
+    bTile.append(icon('spark', 15));
+    const bCopy = el('div', 'ai-setup-copy');
+    add(
+      bCopy,
+      el('strong', 'ai-activate-title', 'AI key ready to activate'),
+      el('p', 'xs muted', 'Turn on OrbitDesk Agent with consent to send selected context to your configured provider.')
+    );
+    const enableBtn = button(
+      'Enable OrbitDesk Agent',
+      () =>
+        perform(
+          'settings.save',
+          { settings: { ...s.settings, aiEnabled: true, aiConsent: true } },
+          undefined,
+          'OrbitDesk Agent enabled.'
+        ),
+      'button primary'
+    );
+    add(activateBanner, bTile, bCopy, enableBtn);
+    main.append(activateBanner);
+  } else if (showSetupBanner) {
+    // BYOK Setup Banner in live mode when unconfigured
     const setupBanner = el('div', 'ai-setup-banner');
     const bTile = el('div', 'cat-tile sm key-tile');
     bTile.append(icon('key', 15));
@@ -1958,7 +2185,7 @@ function chat(host: HTMLElement) {
     main.append(setupBanner);
   }
 
-  const messages = el('div', 'messages');
+  const messages = el('div', 'messages chat-messages');
   const items = s.messages.filter(m => m.conversationId === selectedChat) as MessageWithAgent[];
   if (!items.length && !agentRunning) {
     const intro = el('div', 'agent-empty');
@@ -1993,9 +2220,7 @@ function chat(host: HTMLElement) {
     if (m.pendingActions?.length) {
       const actWrap = el('div', 'approval-list');
       m.pendingActions.forEach(act => {
-        if (act.kind === 'confirm_send_draft') {
-          actWrap.append(renderPendingActionCard(act));
-        }
+        actWrap.append(renderPendingActionCard(act));
       });
       bubble.append(actWrap);
     }
@@ -2021,9 +2246,11 @@ function chat(host: HTMLElement) {
 
   main.append(messages);
 
+  const dock = el('div', 'chat-composer-dock');
   if (selectedChat) {
-    const agentUnavailable = s.app.mode === 'live' && !isAiLiveConfigured(s);
-    // Starter prompt chips (available when starting or chatting)
+    const agentUnavailable = (s.app.mode === 'live' && !isAiLiveConfigured(s)) || (s.app.mode === 'live' && showActivateBanner);
+
+    // Starter prompt chips
     const starters = el('div', 'starter-chips');
     starters.setAttribute('aria-label', 'Starter prompts');
     AGENT_STARTER_PROMPTS.forEach(prompt => {
@@ -2031,7 +2258,7 @@ function chat(host: HTMLElement) {
         '',
         () => {
           if (agentUnavailable) {
-            jumpToAiSettings();
+            if (!showActivateBanner) jumpToAiSettings();
             return;
           }
           submitAgentRun(prompt);
@@ -2043,7 +2270,41 @@ function chat(host: HTMLElement) {
       chip.disabled = agentRunning || agentUnavailable;
       starters.append(chip);
     });
-    main.append(starters);
+    dock.append(starters);
+
+    // Per-chat Account Access Chips bar above composer
+    const accessBar = el('div', 'account-access-bar');
+    accessBar.dataset.testid = 'account-access-bar';
+    accessBar.setAttribute('role', 'group');
+    accessBar.setAttribute('aria-label', 'Account access for this chat');
+    const activeAccounts = s.accounts.filter(a => a.status === 'active' && !a.paused);
+    const allowedIds = new Set(getAllowedConnectionIds(activeConversation, s));
+    accessBar.append(el('span', 'access-bar-label', 'Accounts'));
+    activeAccounts.forEach(a => {
+      const enabled = allowedIds.has(a.id);
+      const chip = button(
+        '',
+        () => {
+          const cur = getAllowedConnectionIds(activeConversation, s);
+          const next = cur.includes(a.id) ? cur.filter(id => id !== a.id) : [...cur, a.id];
+          if (activeConversation) {
+            chatAccountOverrides[activeConversation.id] = next;
+          }
+          render();
+        },
+        `access-chip ${enabled ? 'active' : 'off'}`
+      );
+      chip.setAttribute('aria-pressed', String(enabled));
+      chip.title = `${a.email} (${enabled ? 'allowed in this chat' : 'excluded from this chat'})`;
+      add(chip, el('span', `access-dot ${enabled ? 'on' : ''}`), el('span', 'access-chip-text', a.email));
+      accessBar.append(chip);
+    });
+    if (!activeAccounts.length) {
+      accessBar.append(el('span', 'xs subtle', 'No active accounts'));
+    }
+    const addAccChip = button('+ Add', () => navigate('Accounts'), 'access-chip add-chip');
+    accessBar.append(addAccChip);
+    dock.append(accessBar);
 
     const form = el('form', 'chat-compose');
     const text = area('Message', '', 2, 'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…');
@@ -2086,7 +2347,11 @@ function chat(host: HTMLElement) {
       () => {
         if (!text.input.value.trim()) return;
         if (agentUnavailable) {
-          showError('Configure a BYOK API key in Settings → AI Agent Configuration to run live AI, or tap Save message.');
+          showError(
+            showActivateBanner
+              ? 'Tap Enable OrbitDesk Agent above to activate the agent, or tap Save message.'
+              : 'Configure a BYOK API key in Settings → AI Agent Configuration to run live AI, or tap Save message.'
+          );
           return;
         }
         submitAgentRun(text.input.value, () => {
@@ -2105,14 +2370,16 @@ function chat(host: HTMLElement) {
     const aiHintText = s.app.mode === 'demo'
       ? 'Demo simulation mode: tool traces and draft cards use sample data only. No live Google or AI API calls.'
       : isAiLiveConfigured(s)
-        ? `Using ${providerLabel(ai?.provider || aiCfg.aiProvider)} (${tierLabel(ai?.tier || aiCfg.aiBillingTier)}). Replies always require your review in Replies.`
+        ? `Using ${providerLabel(ai?.provider || aiCfg.aiProvider)} (${tierLabel(ai?.tier || aiCfg.aiBillingTier)}). Replies always require your explicit confirmation.`
         : 'AI is unconfigured. Save message still keeps private notes across devices; set your API key to enable live agent runs.';
     const aiHint = el('p', 'xs subtle chat-hint', aiHintText);
-    add(main, form, aiHint);
+    add(dock, form, aiHint);
+  } else {
+    dock.append(button('+ New chat', openNewConversationDialog, 'button primary'));
   }
 
-  add(grid, side, main);
-  host.append(grid);
+  main.append(dock);
+  host.append(main);
   queueMicrotask(() => {
     messages.scrollTop = messages.scrollHeight;
   });
@@ -3529,11 +3796,19 @@ function settings(host: HTMLElement) {
 }
 
 window.addEventListener('hashchange', () => {
-  const next = location.hash.slice(1) as View;
-  if (views.includes(next) && next !== view) {
+  const raw = location.hash.slice(1) as View;
+  const next: View = views.includes(raw) ? raw : 'Chat';
+  if (next !== view) {
     view = next;
-    mobileMoreOpen = false;
+    drawerOpen = false;
     render();
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && drawerOpen && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    closeDrawer(true);
   }
 });
 

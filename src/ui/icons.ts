@@ -37,7 +37,9 @@ export type IconName =
   | 'contacts'
   | 'slides'
   | 'sun'
-  | 'moon';
+  | 'moon'
+  | 'menu'
+  | 'external';
 
 interface PathSpec {
   d: string;
@@ -173,6 +175,12 @@ const ICON_PATHS: Record<IconName, PathSpec[]> = {
   ],
   moon: [
     { d: 'M15.4 12.1A5.8 5.8 0 0 1 7.9 4.6A6.2 6.2 0 1 0 15.4 12.1Z', linejoin: 'round' },
+  ],
+  menu: [
+    { d: 'M3 5.5H17M3 10H17M3 14.5H17', strokeWidth: '1.8', linecap: 'round' },
+  ],
+  external: [
+    { d: 'M11.5 3.5H16.5V8.5M16.5 3.5L9.5 10.5M14.5 11.2V15.2C14.5 16 13.9 16.6 13.1 16.6H4.8C4 16.6 3.4 16 3.4 15.2V6.9C3.4 6.1 4 5.5 4.8 5.5H8.8', strokeWidth: '1.6', linecap: 'round', linejoin: 'round' },
   ],
 };
 

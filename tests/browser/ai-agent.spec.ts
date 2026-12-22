@@ -169,12 +169,31 @@ class AgentMockRpc {
 }
 
 async function openView(page: Page, view: string) {
-  await page.getByRole('button', { name: view, exact: true }).click();
+  if (view === 'Chat') {
+    await page.getByRole('button', { name: 'OrbitDesk', exact: true }).click();
+    return;
+  }
+  const drawerLabels: Record<string, string> = {
+    Replies: 'Pending Drafts',
+    Settings: 'AI & Settings',
+  };
+  const legacyViews = new Set(['Dashboard', 'Tasks', 'Routing', 'Activity']);
+  await page.getByRole('button', { name: 'Open menu', exact: true }).click();
+  const drawer = page.getByTestId('chat-drawer');
+  if (legacyViews.has(view)) {
+    await drawer.locator('details', { hasText: 'Workspace Views' }).locator('summary').click();
+  }
+  await drawer.getByRole('button', { name: drawerLabels[view] ?? view, exact: true }).click();
 }
 
 test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ page, context }) => {
   test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock agent.run fixture for UI contract verification');
   const rpc = new AgentMockRpc(true, 'live');
+  rpc.state.drafts[0] = {
+    ...rpc.state.drafts[0],
+    body: 'Thanks for checking in — the prototype is on track and ready for review.',
+    userContent: 'The prototype is on track and ready for review.',
+  };
   await rpc.attach(context);
 
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -189,6 +208,7 @@ test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ 
   await expect.poll(() => rpc.commands.find(c => c.type === 'agent.run')?.payload).toEqual({
     conversationId: 'chat-1',
     text: 'Summarize my Classroom & Gmail',
+    allowedConnectionIds: ['personal'],
   });
 
   // Collapsible tool traces render cleanly without raw JSON dump by default
@@ -205,16 +225,19 @@ test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ 
   await page.locator('.trace-card').first().locator('summary').click();
   await expect(page.locator('.trace-args').first()).toContainText('"limit": 10');
 
-  // Human approval reply card renders recipient, subject, body preview, and Review & send navigates to Replies
+  // Human approval reply card renders recipient, subject, body preview, and Approve & Send opens inline modal in Chat
   const card = page.locator('.approval-card');
   await expect(card).toContainText('colleague@example.test');
   await expect(card).toContainText('Re: Project catch-up');
   await expect(card).toContainText('prototype is on track');
-  await card.getByRole('button', { name: 'Review & send', exact: true }).click();
+  await card.getByRole('button', { name: 'Approve & Send', exact: true }).click();
 
-  // Navigates to Replies and NEVER calls draft.send automatically
-  await expect(page.getByRole('heading', { name: 'Replies', exact: true })).toBeVisible();
-  await expect(page.getByLabel('Recipients')).toHaveValue('colleague@example.test');
+  // Opens exact-version confirmation dialog inside Chat and NEVER calls draft.send automatically
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('colleague@example.test');
+  await expect(dialog).toContainText('prototype is on track');
+  await expect(dialog.getByRole('button', { name: 'Send this exact reply', exact: true })).toBeDisabled();
   expect(rpc.commands.filter(c => c.type === 'draft.send')).toHaveLength(0);
 });
 
@@ -337,11 +360,10 @@ test('mobileUniversalByokSettingsAndChatHeaderRenderWithoutOverflow', async ({ p
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Chat', exact: true }).click();
+  await openView(page, 'Chat');
   await expect(page.getByTestId('agent-status-pill')).toContainText('Claude · claude-sonnet-5-5 · BYOK pay-as-you-go');
 
-  await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openView(page, 'Settings');
   await expect(page.locator('#ai-provider-card')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

@@ -55,7 +55,15 @@ class DemoRpc {
    await route.fulfill({json:{ok:true,state:this.state,value}});
   });}
 }
-async function open(page:Page,view:string){await page.getByRole('button',{name:view,exact:true}).click();}
+async function open(page:Page,view:string){
+ if(view==='Chat'){await page.getByRole('button',{name:'OrbitDesk',exact:true}).click();return;}
+ const drawerLabels:Record<string,string>={Replies:'Pending Drafts',Settings:'AI & Settings'};
+ const legacyViews=new Set(['Dashboard','Tasks','Routing','Activity']);
+ await page.getByRole('button',{name:'Open menu',exact:true}).click();
+ const drawer=page.getByTestId('chat-drawer');
+ if(legacyViews.has(view)){await drawer.locator('details',{hasText:'Workspace Views'}).locator('summary').click();}
+ await drawer.getByRole('button',{name:drawerLabels[view]??view,exact:true}).click();
+}
 
 test('phoneConversationContinuesOnLaptop',async({browser})=>{
  const rpc=new DemoRpc(); const phone=await browser.newContext({viewport:{width:390,height:844}});const laptop=await browser.newContext();await rpc.attach(phone);await rpc.attach(laptop);

@@ -34,7 +34,21 @@ class WorkspaceAppsMockRpc {
 }
 
 async function openView(page: Page, view: string) {
-  await page.getByRole('button', { name: view, exact: true }).click();
+  if (view === 'Chat') {
+    await page.getByRole('button', { name: 'OrbitDesk', exact: true }).click();
+    return;
+  }
+  const drawerLabels: Record<string, string> = {
+    Replies: 'Pending Drafts',
+    Settings: 'AI & Settings',
+  };
+  const legacyViews = new Set(['Dashboard', 'Tasks', 'Routing', 'Activity']);
+  await page.getByRole('button', { name: 'Open menu', exact: true }).click();
+  const drawer = page.getByTestId('chat-drawer');
+  if (legacyViews.has(view)) {
+    await drawer.locator('details', { hasText: 'Workspace Views' }).locator('summary').click();
+  }
+  await drawer.getByRole('button', { name: drawerLabels[view] ?? view, exact: true }).click();
 }
 
 test('desktopWorkspacePickerRendersAll9AppsPresetsAndWriteWarning', async ({ page, context }) => {
@@ -136,8 +150,7 @@ test('mobileWorkspacePickerRendersCleanlyWithoutOverflow', async ({ page, contex
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+  await openView(page, 'Accounts');
 
   await page.getByRole('button', { name: 'Apps & access', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
