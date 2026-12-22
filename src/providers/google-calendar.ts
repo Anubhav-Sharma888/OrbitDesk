@@ -2,7 +2,7 @@ import {AppError,type Destination,type CalendarView} from '../shared/contracts.j
 import type {GoogleTransport} from './transport.js';
 export interface CalendarTime {date?:string;dateTime?:string;timeZone?:string}
 export interface CalendarOwnership {orbitdesk:'v1';taskId:string;routeKey:string}
-export interface CalendarEvent {id:string;etag:string;summary?:string;description?:string;start:CalendarTime;end:CalendarTime;status?:string;extendedProperties?:{private?:Record<string,string>};attendees?:unknown[];conferenceData?:unknown;recurrence?:unknown[];recurringEventId?:string}
+export interface CalendarEvent {id:string;etag:string;summary?:string;description?:string;htmlLink?:string;start:CalendarTime;end:CalendarTime;status?:string;extendedProperties?:{private?:Record<string,string>};attendees?:unknown[];conferenceData?:unknown;recurrence?:unknown[];recurringEventId?:string}
 export interface ManagedCalendarEvent extends Omit<CalendarEvent,'etag'> {summary:string;description:string;extendedProperties:{private:CalendarOwnership & Record<string,string>}}
 export interface CalendarPort {listCalendars(connectionId:string):CalendarView[];get(destination:Destination,eventId:string):CalendarEvent|null;insert(destination:Destination,event:ManagedCalendarEvent):CalendarEvent;update(destination:Destination,event:ManagedCalendarEvent,etag:string):CalendarEvent;delete(destination:Destination,eventId:string,etag:string,ownership:CalendarOwnership):void;restore(destination:Destination,event:ManagedCalendarEvent,etag:string):CalendarEvent}
 function record(value:unknown):Record<string,unknown> {if(!value||typeof value!=='object'||Array.isArray(value))throw new AppError('MALFORMED_PROVIDER','Google returned invalid calendar data');return value as Record<string,unknown>}
@@ -12,12 +12,19 @@ export function assertCalendarOwnership(event:CalendarEvent,ownership:CalendarOw
  if((event.attendees?.length??0)>0||event.conferenceData!=null||event.recurrence?.length||event.recurringEventId)throw new AppError('UNSUPPORTED_EVENT','This calendar event has guests, conferencing or recurrence and needs manual review');
  if(!event.etag||/[\r\n]/.test(event.etag))throw new AppError('MALFORMED_PROVIDER','Google did not supply an event version');
 }
+export function safeHttpsLink(value:unknown):string|undefined {
+ if(typeof value!=='string')return undefined;
+ const trimmed=value.trim();
+ if(!trimmed||trimmed.length>2048||!/^https:\/\//i.test(trimmed)||/[\r\n\0]/.test(trimmed))return undefined;
+ try{const parsed=new URL(trimmed);if(parsed.protocol!=='https:'||!parsed.hostname)return undefined;return trimmed}catch{return undefined}
+}
 function parseEvent(value:unknown):CalendarEvent {
  const item=record(value);
  if(typeof item.id!=='string'||typeof item.etag!=='string')throw new AppError('MALFORMED_PROVIDER','Google returned an invalid calendar event');
- if(item.status==='cancelled')return {id:item.id,etag:item.etag,status:'cancelled',start:{},end:{},...(item.extendedProperties?{extendedProperties:item.extendedProperties as CalendarEvent['extendedProperties']}:{}),...(Array.isArray(item.attendees)?{attendees:item.attendees}:{}),...(item.conferenceData!=null?{conferenceData:item.conferenceData}:{}),...(Array.isArray(item.recurrence)?{recurrence:item.recurrence}:{}),...(typeof item.recurringEventId==='string'?{recurringEventId:item.recurringEventId}:{})};
+ const htmlLink=safeHttpsLink(item.htmlLink);
+ if(item.status==='cancelled')return {id:item.id,etag:item.etag,status:'cancelled',start:{},end:{},...(htmlLink?{htmlLink}:{}),...(item.extendedProperties?{extendedProperties:item.extendedProperties as CalendarEvent['extendedProperties']}:{}),...(Array.isArray(item.attendees)?{attendees:item.attendees}:{}),...(item.conferenceData!=null?{conferenceData:item.conferenceData}:{}),...(Array.isArray(item.recurrence)?{recurrence:item.recurrence}:{}),...(typeof item.recurringEventId==='string'?{recurringEventId:item.recurringEventId}:{})};
  const start=record(item.start),end=record(item.end);
- return {id:item.id,etag:item.etag,start:start as CalendarTime,end:end as CalendarTime,...(typeof item.summary==='string'?{summary:item.summary}:{}),...(typeof item.description==='string'?{description:item.description}:{}),...(item.extendedProperties?{extendedProperties:item.extendedProperties as CalendarEvent['extendedProperties']}:{}),...(Array.isArray(item.attendees)?{attendees:item.attendees}:{}),...(item.conferenceData!=null?{conferenceData:item.conferenceData}:{}),...(Array.isArray(item.recurrence)?{recurrence:item.recurrence}:{}),...(typeof item.recurringEventId==='string'?{recurringEventId:item.recurringEventId}:{})};
+ return {id:item.id,etag:item.etag,start:start as CalendarTime,end:end as CalendarTime,...(typeof item.summary==='string'?{summary:item.summary}:{}),...(typeof item.description==='string'?{description:item.description}:{}),...(htmlLink?{htmlLink}:{}),...(item.extendedProperties?{extendedProperties:item.extendedProperties as CalendarEvent['extendedProperties']}:{}),...(Array.isArray(item.attendees)?{attendees:item.attendees}:{}),...(item.conferenceData!=null?{conferenceData:item.conferenceData}:{}),...(Array.isArray(item.recurrence)?{recurrence:item.recurrence}:{}),...(typeof item.recurringEventId==='string'?{recurringEventId:item.recurringEventId}:{})};
 }
 function eventPath(destination:Destination,eventId?:string):string {
  if(!destination.connectionId||!destination.calendarId||/[\r\n\0]/.test(destination.connectionId+destination.calendarId))throw new AppError('INVALID_ROUTE','Choose an explicit calendar destination');

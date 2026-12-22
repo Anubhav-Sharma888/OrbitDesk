@@ -18,7 +18,9 @@ import {
 } from '../ai/provider.js';
 import {
  assertCalendarOwnership,
+ safeHttpsLink,
  type CalendarEvent,
+ type CalendarTime,
  type ManagedCalendarEvent
 } from '../providers/google-calendar.js';
 import { AppError, type CalendarView, type Clock, type SourceItem } from '../shared/contracts.js';
@@ -703,6 +705,217 @@ export async function syncClassroomAsync(options: {
  return { items: perCourseItems.flat() };
 }
 
+export interface ClassroomMaterial {
+ kind: 'driveFile' | 'link' | 'form' | 'youtubeVideo';
+ title: string;
+ url?: string;
+ id?: string;
+}
+
+export interface LiveClassroomItem {
+ connectionId: string;
+ courseId: string;
+ courseName: string;
+ courseworkId: string;
+ title: string;
+ description: string;
+ due?: { kind: 'unknown' } | { kind: 'date'; date: string } | { kind: 'instant'; at: string; zone: string };
+ materials: ClassroomMaterial[];
+ submissionState?: 'NEW' | 'CREATED' | 'TURNED_IN' | 'RETURNED' | 'RECLAIMED_BY_STUDENT';
+ late?: boolean;
+ url: string;
+}
+
+const CLASSROOM_SUBMISSION_STATES = new Set<
+ 'NEW' | 'CREATED' | 'TURNED_IN' | 'RETURNED' | 'RECLAIMED_BY_STUDENT'
+>(['NEW', 'CREATED', 'TURNED_IN', 'RETURNED', 'RECLAIMED_BY_STUDENT']);
+
+function extractClassroomMaterials(raw: unknown): ClassroomMaterial[] {
+ if (!Array.isArray(raw)) return [];
+ const out: ClassroomMaterial[] = [];
+ for (const entry of raw.slice(0, 50)) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+  const item = entry as Record<string, unknown>;
+  if (item.driveFile && typeof item.driveFile === 'object' && !Array.isArray(item.driveFile)) {
+   const shared = item.driveFile as Record<string, unknown>;
+   const file =
+    shared.driveFile && typeof shared.driveFile === 'object' && !Array.isArray(shared.driveFile)
+     ? (shared.driveFile as Record<string, unknown>)
+     : undefined;
+   if (!file) continue;
+   const url = safeHttpsLink(file.alternateLink);
+   const id = typeof file.id === 'string' && file.id ? file.id.slice(0, 500) : undefined;
+   const title = typeof file.title === 'string' && file.title.trim() ? file.title.trim().slice(0, 500) : 'Drive file';
+   out.push({ kind: 'driveFile', title, ...(id ? { id } : {}), ...(url ? { url } : {}) });
+  } else if (item.link && typeof item.link === 'object' && !Array.isArray(item.link)) {
+   const link = item.link as Record<string, unknown>;
+   const url = safeHttpsLink(link.url);
+   const title = typeof link.title === 'string' && link.title.trim() ? link.title.trim().slice(0, 500) : url ?? 'Link';
+   out.push({ kind: 'link', title, ...(url ? { url } : {}) });
+  } else if (item.form && typeof item.form === 'object' && !Array.isArray(item.form)) {
+   const form = item.form as Record<string, unknown>;
+   const url = safeHttpsLink(form.formUrl);
+   const title = typeof form.title === 'string' && form.title.trim() ? form.title.trim().slice(0, 500) : 'Form';
+   out.push({ kind: 'form', title, ...(url ? { url } : {}) });
+  } else if (item.youtubeVideo && typeof item.youtubeVideo === 'object' && !Array.isArray(item.youtubeVideo)) {
+   const video = item.youtubeVideo as Record<string, unknown>;
+   const url = safeHttpsLink(video.alternateLink);
+   const id = typeof video.id === 'string' && video.id ? video.id.slice(0, 500) : undefined;
+   const title =
+    typeof video.title === 'string' && video.title.trim() ? video.title.trim().slice(0, 500) : 'YouTube video';
+   out.push({ kind: 'youtubeVideo', title, ...(id ? { id } : {}), ...(url ? { url } : {}) });
+  }
+ }
+ return out;
+}
+
+// Strictly read-only full-context Classroom query (GET only; never mutates coursework or submissions).
+export async function listClassroomLiveAsync(options: {
+ accessToken: string;
+ connectionId: string;
+ maxCourses?: number;
+ maxCourseworkPerCourse?: number;
+ courseQuery?: string;
+ fetchImpl?: typeof fetch;
+}): Promise<LiveClassroomItem[]> {
+ sourceConnectionId(options.connectionId);
+ const maxCourses = Math.max(1, Math.min(Math.floor(options.maxCourses ?? 10), 25));
+ const maxWork = Math.max(1, Math.min(Math.floor(options.maxCourseworkPerCourse ?? 15), 50));
+ const courseQuery = options.courseQuery?.trim().toLowerCase() ?? '';
+ const maxPages = 3;
+
+ const seenCourses = new Set<string>();
+ const courses: { id: string; name: string }[] = [];
+ let coursePageToken: string | undefined;
+ for (let page = 0; page < maxPages && courses.length < maxCourses; page++) {
+  const pageSize = courseQuery ? 100 : Math.max(1, Math.min(maxCourses - courses.length, 100));
+  const coursesUrl =
+   `https://classroom.googleapis.com/v1/courses?studentId=me&courseStates=ACTIVE&pageSize=${pageSize}` +
+   (coursePageToken ? `&pageToken=${encodeURIComponent(coursePageToken)}` : '');
+  const coursesData = await googleGetJson(
+   coursesUrl,
+   options.accessToken,
+   'classroom.googleapis.com',
+   options.fetchImpl
+  );
+  const rawCourses = Array.isArray(coursesData.courses) ? coursesData.courses : [];
+  for (const raw of rawCourses) {
+   if (courses.length >= maxCourses) break;
+   const c = asObject(raw);
+   if (c.courseState !== undefined && c.courseState !== 'ACTIVE') continue;
+   const cid = providerId(String(c.id ?? ''));
+   if (seenCourses.has(cid)) continue;
+   const courseName = typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 500) : cid;
+   if (courseQuery && !courseName.toLowerCase().includes(courseQuery)) continue;
+   seenCourses.add(cid);
+   courses.push({ id: cid, name: courseName });
+  }
+  const next =
+   typeof coursesData.nextPageToken === 'string' && coursesData.nextPageToken
+    ? coursesData.nextPageToken
+    : undefined;
+  if (!next || next === coursePageToken) break;
+  coursePageToken = next;
+ }
+
+ const perCourse = await runBounded(courses, 4, async course => {
+  const published: Record<string, unknown>[] = [];
+  const seenWork = new Set<string>();
+  let workPageToken: string | undefined;
+  for (let page = 0; page < maxPages && published.length < maxWork; page++) {
+   const pageSize = Math.max(1, Math.min(maxWork - published.length, 100));
+   const workUrl =
+    `https://classroom.googleapis.com/v1/courses/${course.id}/courseWork?courseWorkStates=PUBLISHED&pageSize=${pageSize}` +
+    (workPageToken ? `&pageToken=${encodeURIComponent(workPageToken)}` : '');
+   const workData = await googleGetJson(
+    workUrl,
+    options.accessToken,
+    'classroom.googleapis.com',
+    options.fetchImpl
+   );
+   const rawWork = Array.isArray(workData.courseWork) ? workData.courseWork : [];
+   for (const raw of rawWork) {
+    if (published.length >= maxWork) break;
+    const w = asObject(raw);
+    if (w.state !== 'PUBLISHED') continue;
+    const wid = providerId(String(w.id ?? ''));
+    if (!seenWork.has(wid)) {
+     seenWork.add(wid);
+     published.push(w);
+    }
+   }
+   const next =
+    typeof workData.nextPageToken === 'string' && workData.nextPageToken
+     ? workData.nextPageToken
+     : undefined;
+   if (!next || next === workPageToken) break;
+   workPageToken = next;
+  }
+
+  const submissionByWorkId = new Map<
+   string,
+   { state?: LiveClassroomItem['submissionState']; late?: boolean }
+  >();
+  if (published.length > 0) {
+   try {
+    const subData = await googleGetJson(
+     `https://classroom.googleapis.com/v1/courses/${course.id}/courseWork/-/studentSubmissions?userId=me&pageSize=100`,
+     options.accessToken,
+     'classroom.googleapis.com',
+     options.fetchImpl
+    );
+    const subs = Array.isArray(subData.studentSubmissions) ? subData.studentSubmissions : [];
+    for (const rawSub of subs) {
+     const sub = asObject(rawSub);
+     const cwId = typeof sub.courseWorkId === 'string' ? sub.courseWorkId : '';
+     if (!cwId) continue;
+     const stateRaw = typeof sub.state === 'string' ? sub.state : undefined;
+     const state =
+      stateRaw &&
+      CLASSROOM_SUBMISSION_STATES.has(stateRaw as NonNullable<LiveClassroomItem['submissionState']>)
+       ? (stateRaw as NonNullable<LiveClassroomItem['submissionState']>)
+       : undefined;
+     const late = typeof sub.late === 'boolean' ? sub.late : undefined;
+     if (state !== undefined || late !== undefined) {
+      submissionByWorkId.set(cwId, {
+       ...(state !== undefined ? { state } : {}),
+       ...(late !== undefined ? { late } : {})
+      });
+     }
+    }
+   } catch (error) {
+    if (error instanceof AppError && error.code === 'REAUTH_REQUIRED') throw error;
+   }
+  }
+
+  return published.map((w): LiveClassroomItem => {
+   const id = providerId(String(w.id ?? ''));
+   if (w.courseId !== undefined && w.courseId !== course.id) {
+    throw new AppError('INVALID_PROVIDER_RESPONSE', 'Classroom returned coursework from another course');
+   }
+   if (typeof w.title !== 'string' || !w.title) {
+    throw new AppError('INVALID_PROVIDER_RESPONSE', 'Classroom returned coursework without a title');
+   }
+   const submission = submissionByWorkId.get(id);
+   return {
+    connectionId: options.connectionId,
+    courseId: course.id,
+    courseName: course.name,
+    courseworkId: id,
+    title: w.title.slice(0, 3000),
+    description: typeof w.description === 'string' ? w.description.slice(0, 8000) : '',
+    due: classroomDue(w.dueDate, w.dueTime),
+    materials: extractClassroomMaterials(w.materials),
+    ...(submission?.state ? { submissionState: submission.state } : {}),
+    ...(submission?.late !== undefined ? { late: submission.late } : {}),
+    url: safeHttpsLink(w.alternateLink) ?? ''
+   };
+  });
+ });
+
+ return perCourse.flat();
+}
+
 export async function listCalendarsAsync(options: {
  connectionId: string;
  accessToken: string;
@@ -753,6 +966,7 @@ function parseCalendarEvent(value: unknown): CalendarEvent {
  }
  const start = item.status === 'cancelled' ? {} : asObject(item.start, 'MALFORMED_PROVIDER');
  const end = item.status === 'cancelled' ? {} : asObject(item.end, 'MALFORMED_PROVIDER');
+ const htmlLink = safeHttpsLink(item.htmlLink);
  return {
   id: item.id,
   etag: item.etag,
@@ -761,6 +975,7 @@ function parseCalendarEvent(value: unknown): CalendarEvent {
   ...(typeof item.status === 'string' ? { status: item.status } : {}),
   ...(typeof item.summary === 'string' ? { summary: item.summary } : {}),
   ...(typeof item.description === 'string' ? { description: item.description } : {}),
+  ...(htmlLink ? { htmlLink } : {}),
   ...(item.extendedProperties
    ? { extendedProperties: item.extendedProperties as CalendarEvent['extendedProperties'] }
    : {}),
@@ -883,6 +1098,189 @@ export async function upsertCalendarEventAsync(options: {
   throw new AppError('NETWORK_UNCERTAIN', 'Google did not confirm the requested managed event ID');
  }
  assertCalendarOwnership(saved, body.extendedProperties.private);
+ return saved;
+}
+
+function sanitizeCalendarTime(value: unknown, field: string): CalendarTime {
+ if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  throw new AppError('INVALID_EVENT', `Invalid calendar event ${field} time`);
+ }
+ const raw = value as Record<string, unknown>;
+ const out: CalendarTime = {};
+ if (raw.date !== undefined) {
+  if (typeof raw.date !== 'string' || !raw.date.trim()) {
+   throw new AppError('INVALID_EVENT', `Invalid calendar event ${field}.date`);
+  }
+  out.date = raw.date;
+ }
+ if (raw.dateTime !== undefined) {
+  if (typeof raw.dateTime !== 'string' || !raw.dateTime.trim()) {
+   throw new AppError('INVALID_EVENT', `Invalid calendar event ${field}.dateTime`);
+  }
+  out.dateTime = raw.dateTime;
+ }
+ if (raw.timeZone !== undefined) {
+  if (typeof raw.timeZone !== 'string' || !raw.timeZone.trim()) {
+   throw new AppError('INVALID_EVENT', `Invalid calendar event ${field}.timeZone`);
+  }
+  out.timeZone = raw.timeZone;
+ }
+ if (!out.date && !out.dateTime) {
+  throw new AppError('INVALID_EVENT', `Calendar event ${field} requires date or dateTime`);
+ }
+ return out;
+}
+
+export async function listCalendarEventsLiveAsync(options: {
+ accessToken: string;
+ connectionId: string;
+ calendarId: string;
+ timeMin?: string;
+ timeMax?: string;
+ query?: string;
+ limit?: number;
+ fetchImpl?: typeof fetch;
+}): Promise<CalendarEvent[]> {
+ if (!options.connectionId || !options.calendarId || /[\r\n\0]/.test(options.connectionId + options.calendarId)) {
+  throw new AppError('INVALID_ROUTE', 'Choose an explicit calendar destination');
+ }
+ const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 25), 100));
+ const params = new URLSearchParams({
+  singleEvents: 'true',
+  orderBy: 'startTime',
+  maxResults: String(limit)
+ });
+ if (options.timeMin?.trim()) params.set('timeMin', options.timeMin.trim());
+ if (options.timeMax?.trim()) params.set('timeMax', options.timeMax.trim());
+ if (options.query?.trim()) params.set('q', options.query.trim());
+
+ const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(options.calendarId)}/events?${params.toString()}`;
+ const data = await googleGetJson(url, options.accessToken, 'www.googleapis.com', options.fetchImpl);
+ if (data.items !== undefined && !Array.isArray(data.items)) {
+  throw new AppError('MALFORMED_PROVIDER', 'Google returned an invalid calendar event list');
+ }
+ return ((data.items as unknown[]) ?? []).map(parseCalendarEvent);
+}
+
+// Direct patch for user-owned manual events (no extendedProperties overwrite).
+// Still strictly rejects unwritable calendars, guests/conferencing/recurrence, and stale etags.
+export async function patchCalendarEventLiveAsync(options: {
+ accessToken: string;
+ connectionId: string;
+ calendarId: string;
+ eventId: string;
+ etag?: string;
+ patch: {
+  summary?: string;
+  description?: string;
+  start?: CalendarTime;
+  end?: CalendarTime;
+ };
+ fetchImpl?: typeof fetch;
+}): Promise<CalendarEvent> {
+ if (!options.connectionId || !options.calendarId || /[\r\n\0]/.test(options.connectionId + options.calendarId)) {
+  throw new AppError('INVALID_ROUTE', 'Choose an explicit calendar destination');
+ }
+ if (!options.eventId || !/^[A-Za-z0-9_-]{1,1024}$/.test(options.eventId)) {
+  throw new AppError('INVALID_EVENT', 'Invalid calendar event ID');
+ }
+
+ const body: {
+  summary?: string;
+  description?: string;
+  start?: CalendarTime;
+  end?: CalendarTime;
+ } = {};
+ if (options.patch.summary !== undefined) {
+  if (typeof options.patch.summary !== 'string') {
+   throw new AppError('INVALID_EVENT', 'Invalid calendar event summary');
+  }
+  body.summary = options.patch.summary;
+ }
+ if (options.patch.description !== undefined) {
+  if (typeof options.patch.description !== 'string') {
+   throw new AppError('INVALID_EVENT', 'Invalid calendar event description');
+  }
+  body.description = options.patch.description;
+ }
+ if (options.patch.start !== undefined) {
+  body.start = sanitizeCalendarTime(options.patch.start, 'start');
+ }
+ if (options.patch.end !== undefined) {
+  body.end = sanitizeCalendarTime(options.patch.end, 'end');
+ }
+ if (Object.keys(body).length === 0) {
+  throw new AppError('INVALID_EVENT', 'Provide at least one calendar field to update');
+ }
+
+ // Strictly verify target calendar exists and grants writable access BEFORE mutating.
+ const calendars = await listCalendarsAsync({
+  connectionId: options.connectionId,
+  accessToken: options.accessToken,
+  fetchImpl: options.fetchImpl
+ });
+ const target = calendars.find(c => c.id === options.calendarId);
+ if (!target?.writable || !['owner', 'writer'].includes(target.accessRole)) {
+  throw new AppError('CALENDAR_UNWRITABLE', 'The selected calendar does not grant supported write access');
+ }
+
+ const basePath = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(options.calendarId)}/events`;
+ const eventUrl = `${basePath}/${encodeURIComponent(options.eventId)}`;
+ const existing = parseCalendarEvent(
+  await googleGetJson(eventUrl, options.accessToken, 'www.googleapis.com', options.fetchImpl)
+ );
+ if (existing.id !== options.eventId) {
+  throw new AppError('MALFORMED_PROVIDER', 'Google returned a different calendar event');
+ }
+ if (
+  (existing.attendees?.length ?? 0) > 0 ||
+  existing.conferenceData != null ||
+  (existing.recurrence?.length ?? 0) > 0 ||
+  existing.recurringEventId
+ ) {
+  throw new AppError(
+   'UNSUPPORTED_EVENT',
+   'This calendar event has guests, conferencing or recurrence and needs manual review'
+  );
+ }
+ if (!existing.etag || /[\r\n]/.test(existing.etag)) {
+  throw new AppError('MALFORMED_PROVIDER', 'Google did not supply an event version');
+ }
+ if (options.etag !== undefined && existing.etag !== options.etag) {
+  throw new AppError('REMOTE_CONFLICT', 'The calendar event changed elsewhere');
+ }
+
+ const response = await edgeFetch(
+  `${eventUrl}?sendUpdates=none`,
+  {
+   method: 'PATCH',
+   headers: {
+    Authorization: `Bearer ${options.accessToken}`,
+    'Content-Type': 'application/json',
+    'If-Match': headerSafe(existing.etag, 'If-Match')
+   },
+   body: JSON.stringify(body)
+  },
+  options.fetchImpl,
+  'www.googleapis.com'
+ );
+ if (response.status === 429) {
+  throw new AppError(
+   'PROVIDER_RATE_LIMITED',
+   'Google Calendar rate limit reached; retry shortly',
+   parseRetryAfter(headersToRecord(response.headers))
+  );
+ }
+ if (response.status === 404 || response.status === 409 || response.status === 412) {
+  throw new AppError('REMOTE_CONFLICT', 'The calendar event changed elsewhere');
+ }
+ if (response.status !== 200 && response.status !== 201) {
+  throw new AppError('PROVIDER_UNAVAILABLE', 'Google Calendar write failed');
+ }
+ const saved = parseCalendarEvent(await readJsonSafe(response));
+ if (saved.id !== options.eventId) {
+  throw new AppError('NETWORK_UNCERTAIN', 'Google did not confirm the requested event');
+ }
  return saved;
 }
 
