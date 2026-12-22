@@ -24,6 +24,13 @@ import {
 import { AppError, type CalendarView, type Clock, type SourceItem } from '../shared/contracts.js';
 import { providerId, sourceConnectionId } from '../tasks/correlate.js';
 import { classroomDue } from '../tasks/deadlines.js';
+import {
+ MAX_RAW_ATTACHMENT_BYTES,
+ decodeAttachmentPayload,
+ extractAttachmentManifest,
+ type DecodedAttachmentResult,
+ type GmailAttachmentMeta
+} from './attachments.js';
 import { base64UrlDecode, base64UrlEncode } from './d1-store.js';
 
 const textEncoder = new TextEncoder();
@@ -168,9 +175,9 @@ function foldWords(prefix: string, tokens: string[], limit = 998): string {
  return lines.join('\r\n');
 }
 
-function encodeMimeSubject(subject: string): string {
+function encodeMimeSubject(subject: string, forceReplyPrefix = true): string {
  const safe = headerSafe(subject, 'subject');
- const prefixed = /^re:/i.test(safe.trim()) ? safe : `Re: ${safe}`;
+ const prefixed = forceReplyPrefix && !/^re:/i.test(safe.trim()) ? `Re: ${safe}` : safe;
  const bytes = textEncoder.encode(prefixed);
  const chunks: string[] = [];
  let offset = 0;
@@ -879,6 +886,319 @@ export async function upsertCalendarEventAsync(options: {
  return saved;
 }
 
+// ---------- Live Full-Context Gmail Helpers, Attachments & Real Gmail Drafts ----------
+
+export interface LiveGmailMessageSummary {
+ connectionId: string;
+ accountEmail: string;
+ messageId: string;
+ threadId: string;
+ from: string;
+ subject: string;
+ date: string;
+ snippet: string;
+ internalDateMs: number;
+ attachments: GmailAttachmentMeta[];
+}
+
+export interface LiveGmailMessageFull extends LiveGmailMessageSummary {
+ to: string;
+ cc: string;
+ rfcMessageId: string;
+ references: string;
+ body: string;
+}
+
+function getHeaderValue(payload: Record<string, unknown>, name: string): string {
+ const headers = Array.isArray(payload.headers) ? payload.headers : [];
+ const lower = name.toLowerCase();
+ for (const raw of headers) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+  const h = raw as Record<string, unknown>;
+  if (String(h.name ?? '').toLowerCase() === lower && typeof h.value === 'string') {
+   return h.value.slice(0, 2000);
+  }
+ }
+ return '';
+}
+
+function parseInternalDateMs(raw: unknown): number {
+ if (typeof raw === 'string' && /^\d{1,16}$/.test(raw)) {
+  const num = Number(raw);
+  if (Number.isFinite(num)) return num;
+ }
+ return 0;
+}
+
+function safeAttachmentId(raw: string): string {
+ const trimmed = String(raw ?? '').trim();
+ if (!trimmed || trimmed.length > 1024 || !/^[A-Za-z0-9_=-]+$/.test(trimmed)) {
+  throw new AppError('INVALID_INPUT', 'Invalid Gmail attachment identifier');
+ }
+ return trimmed;
+}
+
+export async function listGmailMessagesLiveAsync(options: {
+ accessToken: string;
+ connectionId: string;
+ accountEmail: string;
+ q?: string;
+ limit?: number;
+ format?: 'metadata' | 'full';
+ fetchImpl?: typeof fetch;
+}): Promise<LiveGmailMessageSummary[]> {
+ sourceConnectionId(options.connectionId);
+ const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 10), 50));
+ const format = options.format ?? 'full';
+ const q = options.q?.trim();
+ const listUrl =
+  `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${limit}` +
+  (q ? `&q=${encodeURIComponent(q)}` : '');
+ const listData = await googleGetJson(listUrl, options.accessToken, 'gmail.googleapis.com', options.fetchImpl);
+ const rawMessages = Array.isArray(listData.messages) ? listData.messages : [];
+ const seenIds = new Set<string>();
+ const messageIds: string[] = [];
+ for (const raw of rawMessages) {
+  if (messageIds.length >= limit) break;
+  const id = providerId(String(asObject(raw).id ?? ''));
+  if (!seenIds.has(id)) {
+   seenIds.add(id);
+   messageIds.push(id);
+  }
+ }
+
+ const summaries = await runBounded(messageIds, 6, async id => {
+  const msgUrl =
+   format === 'metadata'
+    ? `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`
+    : `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`;
+  const data = await googleGetJson(msgUrl, options.accessToken, 'gmail.googleapis.com', options.fetchImpl);
+  if (data.id !== id) {
+   throw new AppError('INVALID_PROVIDER_RESPONSE', 'Google returned a different message');
+  }
+  const payload = data.payload === undefined ? {} : asObject(data.payload);
+  return {
+   connectionId: options.connectionId,
+   accountEmail: options.accountEmail,
+   messageId: id,
+   threadId: typeof data.threadId === 'string' && data.threadId ? providerId(data.threadId) : id,
+   from: getHeaderValue(payload, 'from'),
+   subject: getHeaderValue(payload, 'subject') || '(No subject)',
+   date: getHeaderValue(payload, 'date'),
+   snippet: typeof data.snippet === 'string' ? data.snippet.slice(0, 1000) : '',
+   internalDateMs: parseInternalDateMs(data.internalDate),
+   attachments: extractAttachmentManifest(payload)
+  };
+ });
+
+ summaries.sort((a, b) => b.internalDateMs - a.internalDateMs);
+ return summaries;
+}
+
+export async function readGmailMessageLiveAsync(options: {
+ accessToken: string;
+ connectionId: string;
+ accountEmail: string;
+ messageId: string;
+ fetchImpl?: typeof fetch;
+}): Promise<LiveGmailMessageFull> {
+ sourceConnectionId(options.connectionId);
+ const id = providerId(options.messageId);
+ const data = await googleGetJson(
+  `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`,
+  options.accessToken,
+  'gmail.googleapis.com',
+  options.fetchImpl
+ );
+ if (data.id !== id) {
+  throw new AppError('INVALID_PROVIDER_RESPONSE', 'Google returned a different message');
+ }
+ const payload = data.payload === undefined ? {} : asObject(data.payload);
+ return {
+  connectionId: options.connectionId,
+  accountEmail: options.accountEmail,
+  messageId: id,
+  threadId: typeof data.threadId === 'string' && data.threadId ? providerId(data.threadId) : id,
+  from: getHeaderValue(payload, 'from'),
+  to: getHeaderValue(payload, 'to'),
+  cc: getHeaderValue(payload, 'cc'),
+  subject: getHeaderValue(payload, 'subject') || '(No subject)',
+  date: getHeaderValue(payload, 'date'),
+  snippet: typeof data.snippet === 'string' ? data.snippet.slice(0, 1000) : '',
+  internalDateMs: parseInternalDateMs(data.internalDate),
+  rfcMessageId: getHeaderValue(payload, 'message-id'),
+  references: getHeaderValue(payload, 'references'),
+  body: extractMimeText(payload),
+  attachments: extractAttachmentManifest(payload)
+ };
+}
+
+export async function readGmailAttachmentAsync(options: {
+ accessToken: string;
+ messageId: string;
+ attachmentId: string;
+ mimeType: string;
+ filename: string;
+ multimodalSupported: boolean;
+ fetchImpl?: typeof fetch;
+}): Promise<DecodedAttachmentResult> {
+ const messageId = providerId(options.messageId);
+ const attachmentId = safeAttachmentId(options.attachmentId);
+ const data = await googleGetJson(
+  `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+  options.accessToken,
+  'gmail.googleapis.com',
+  options.fetchImpl
+ );
+ if (typeof data.size === 'number' && data.size > MAX_RAW_ATTACHMENT_BYTES) {
+  throw new AppError('ATTACHMENT_TOO_LARGE', 'Attachment exceeds the 2 MB limit');
+ }
+ if (typeof data.data !== 'string') {
+  throw new AppError('INVALID_PROVIDER_RESPONSE', 'Google returned invalid attachment data');
+ }
+ return decodeAttachmentPayload({
+  base64UrlData: data.data,
+  mimeType: options.mimeType,
+  filename: options.filename,
+  multimodalSupported: options.multimodalSupported
+ });
+}
+
+export async function createGmailDraftAsync(options: {
+ accessToken: string;
+ to: string[];
+ subject: string;
+ body: string;
+ threadId?: string;
+ inReplyTo?: string;
+ references?: string;
+ fetchImpl?: typeof fetch;
+}): Promise<{ gmailDraftId: string; threadId?: string; gmailDraftUrl: string }> {
+ if (!Array.isArray(options.to) || options.to.length === 0) {
+  throw new AppError('INVALID_INPUT', 'At least one draft recipient is required');
+ }
+ const cleanTo = options.to.map(addr => headerSafe(addr.trim(), 'recipient')).filter(Boolean);
+ if (cleanTo.length === 0) {
+  throw new AppError('INVALID_INPUT', 'At least one draft recipient is required');
+ }
+ const threadId = options.threadId ? providerId(options.threadId) : undefined;
+ const isReply = Boolean(threadId || options.inReplyTo?.trim());
+ const lines: string[] = [
+  foldWords('To: ', cleanTo.map((addr, i) => (i < cleanTo.length - 1 ? `${addr},` : addr)), 998),
+  encodeMimeSubject(options.subject, isReply)
+ ];
+ if (options.inReplyTo?.trim()) {
+  lines.push(`In-Reply-To: ${headerSafe(options.inReplyTo.trim(), 'In-Reply-To')}`);
+ }
+ if (options.references?.trim()) {
+  const refTokens = headerSafe(options.references.trim(), 'References').split(/\s+/).filter(Boolean);
+  if (refTokens.length > 0) lines.push(foldWords('References: ', refTokens, 998));
+ }
+ lines.push('MIME-Version: 1.0');
+ lines.push('Content-Type: text/plain; charset=UTF-8');
+ lines.push('Content-Transfer-Encoding: base64');
+ const base64Body = encodeBase64Utf8(options.body).replace(/(.{76})/g, '$1\r\n').replace(/\r\n$/, '');
+ const rawMime = `${lines.join('\r\n')}\r\n\r\n${base64Body}`;
+
+ const messagePayload: Record<string, unknown> = { raw: encodeBase64UrlUtf8(rawMime) };
+ if (threadId) messagePayload.threadId = threadId;
+
+ const data = await googleWriteJson(
+  'https://gmail.googleapis.com/gmail/v1/users/me/drafts',
+  'POST',
+  options.accessToken,
+  'gmail.googleapis.com',
+  { message: messagePayload },
+  options.fetchImpl
+ );
+ const gmailDraftId = typeof data.id === 'string' && data.id ? data.id : '';
+ if (!gmailDraftId) {
+  throw new AppError('INVALID_PROVIDER_RESPONSE', 'Gmail did not return a draft ID');
+ }
+ const msg =
+  data.message && typeof data.message === 'object' && !Array.isArray(data.message)
+   ? (data.message as Record<string, unknown>)
+   : undefined;
+ const returnedThreadId = typeof msg?.threadId === 'string' && msg.threadId ? msg.threadId : threadId;
+ return {
+  gmailDraftId,
+  ...(returnedThreadId ? { threadId: returnedThreadId } : {}),
+  gmailDraftUrl: `https://mail.google.com/mail/u/0/#drafts?compose=${encodeURIComponent(gmailDraftId)}`
+ };
+}
+
+export async function getGmailDraftAsync(options: {
+ accessToken: string;
+ gmailDraftId: string;
+ fetchImpl?: typeof fetch;
+}): Promise<{ gmailDraftId: string; to: string[]; subject: string; body: string } | null> {
+ const draftId = safeResourceId(options.gmailDraftId, 'draft');
+ let data: Record<string, unknown>;
+ try {
+  data = await googleGetJson(
+   `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${encodeURIComponent(draftId)}?format=full`,
+   options.accessToken,
+   'gmail.googleapis.com',
+   options.fetchImpl
+  );
+ } catch (error) {
+  if (error instanceof AppError && error.code === 'NOT_FOUND') return null;
+  throw error;
+ }
+ const msg =
+  data.message && typeof data.message === 'object' && !Array.isArray(data.message)
+   ? (data.message as Record<string, unknown>)
+   : {};
+ const payload =
+  msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
+   ? (msg.payload as Record<string, unknown>)
+   : {};
+ const to = getHeaderValue(payload, 'to')
+  .split(',')
+  .map(addr => addr.trim())
+  .filter(Boolean);
+ const subject = getHeaderValue(payload, 'subject');
+ const body = extractMimeText(payload);
+ return {
+  gmailDraftId: typeof data.id === 'string' && data.id ? data.id : draftId,
+  to,
+  subject,
+  body
+ };
+}
+
+export async function deleteGmailDraftAsync(options: {
+ accessToken: string;
+ gmailDraftId: string;
+ fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+ const draftId = safeResourceId(options.gmailDraftId, 'draft');
+ const response = await edgeFetch(
+  `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${encodeURIComponent(draftId)}`,
+  {
+   method: 'DELETE',
+   headers: { Authorization: `Bearer ${options.accessToken}` }
+  },
+  options.fetchImpl,
+  'gmail.googleapis.com'
+ );
+ if (response.status === 404) return false;
+ if (response.status === 429) {
+  throw new AppError(
+   'PROVIDER_RATE_LIMITED',
+   'Google rate limit reached; retry shortly',
+   parseRetryAfter(headersToRecord(response.headers))
+  );
+ }
+ if (response.status === 401 || response.status === 403) {
+  throw new AppError('REAUTH_REQUIRED', 'Google rejected access for this account');
+ }
+ if (response.status !== 200 && response.status !== 204) {
+  throw new AppError('PROVIDER_UNAVAILABLE', 'Gmail draft delete failed');
+ }
+ return true;
+}
+
 // Explicit human-approved send route ONLY — never expose this helper to MCP or AI agent tools.
 export async function sendGmailReplyAsync(options: {
  accessToken: string;
@@ -945,6 +1265,7 @@ export async function sendGmailReplyAsync(options: {
 interface GeminiPart {
  text?: unknown;
  thought?: unknown;
+ inlineData?: { mimeType: string; data: string };
  functionCall?: { id?: unknown; name?: unknown; args?: unknown };
  functionResponse?: { id?: string; name: string; response: Record<string, unknown> };
 }
@@ -973,7 +1294,13 @@ export async function callGeminiAsync(options: {
    continue;
   }
   if (message.role === 'user') {
-   contents.push({ role: 'user', parts: [{ text: message.content }] });
+   const parts: GeminiPart[] = [];
+   if (message.content) parts.push({ text: message.content });
+   for (const att of message.attachments ?? []) {
+    parts.push({ inlineData: { mimeType: att.mimeType, data: att.base64Data } });
+   }
+   if (parts.length === 0) parts.push({ text: '' });
+   contents.push({ role: 'user', parts });
    continue;
   }
   if (message.role === 'assistant') {
@@ -1129,7 +1456,7 @@ export async function callUniversalAiAsync(options: {
  return result;
 }
 
-async function callUniversalAiSingleKeyAsync(options: {
+export async function callUniversalAiSingleKeyAsync(options: {
  provider: AiProviderId;
  apiKey: string;
  model?: string;
@@ -1175,11 +1502,29 @@ async function callUniversalAiSingleKeyAsync(options: {
     continue;
    }
    if (message.role === 'user') {
+    const blocks: Record<string, unknown>[] = [];
+    if (message.content) blocks.push({ type: 'text', text: message.content });
+    for (const att of message.attachments ?? []) {
+     if (att.mimeType === 'application/pdf') {
+      blocks.push({
+       type: 'document',
+       source: { type: 'base64', media_type: 'application/pdf', data: att.base64Data }
+      });
+     } else if (att.mimeType.startsWith('image/')) {
+      blocks.push({
+       type: 'image',
+       source: { type: 'base64', media_type: att.mimeType, data: att.base64Data }
+      });
+     } else {
+      blocks.push({ type: 'text', text: `[Attachment omitted: ${att.filename} (${att.mimeType})]` });
+     }
+    }
+    if (blocks.length === 0) blocks.push({ type: 'text', text: '' });
     const prev = apiMessages[apiMessages.length - 1];
     if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
-     prev.content.push({ type: 'text', text: message.content });
+     prev.content.push(...blocks);
     } else {
-     apiMessages.push({ role: 'user', content: [{ type: 'text', text: message.content }] });
+     apiMessages.push({ role: 'user', content: blocks });
     }
     continue;
    }
@@ -1306,6 +1651,24 @@ async function callUniversalAiSingleKeyAsync(options: {
      }));
     }
     return entry;
+   }
+   if (message.role === 'user' && message.attachments && message.attachments.length > 0) {
+    const parts: Record<string, unknown>[] = [];
+    if (message.content) parts.push({ type: 'text', text: message.content });
+    for (const att of message.attachments) {
+     if (att.mimeType.startsWith('image/')) {
+      parts.push({
+       type: 'image_url',
+       image_url: { url: `data:${att.mimeType};base64,${att.base64Data}` }
+      });
+     } else {
+      parts.push({
+       type: 'text',
+       text: `[PDF/binary attachment not supported inline by this OpenAI-compatible provider: ${att.filename} (${att.mimeType})]`
+      });
+     }
+    }
+    return { role: 'user', content: parts };
    }
    return { role: message.role, content: message.content };
   }),
