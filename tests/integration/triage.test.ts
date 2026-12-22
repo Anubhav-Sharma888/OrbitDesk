@@ -66,6 +66,31 @@ it('ignoresNonActionableGeneralEmails',()=>{
  expect(res).toBeNull();
 });
 
+it('ignoresNewslettersAndDigestsContainingGenericTestOrAssessmentWords',()=>{
+ expect(
+  classifyItem(
+   '1 phrase is killing your resume opening',
+   'Naukri Minis: Put your resume opening to the test with recruiters. Unsubscribe or manage preferences anytime.'
+  )
+ ).toBeNull();
+ expect(
+  classifyItem(
+   'Mailbox Summary Digest — December 22, 2026 — Evening Edition (18:00 IST)',
+   'Executive Snapshot: 11 new emails including a quiz app promo and general test notifications.'
+  )
+ ).toBeNull();
+ expect(
+  classifyItem(
+   'A lamp, a protest site and a warning label: November at the Court | The Margin Note, Edition VII',
+   'The Margin Note — Edition VII. A Newsletter on constitutional proportionality test and assessment.'
+  )
+ ).toBeNull();
+ // Real academic tests/assessments still classify as exam
+ expect(
+  classifyItem('ECE 204 Class Test 2', 'Scheduled in Room 302 on Friday.')
+ ).toMatchObject({ category: 'exam', confidence: 'clear' });
+});
+
 it('prioritizesOwnerDefinedKeywordMemoryRules',()=>{
  const rules:CategoryRule[]=[
   {id:'rule-1',category:'exam',phrase:'quizlet check',createdAt:clock.iso()}
