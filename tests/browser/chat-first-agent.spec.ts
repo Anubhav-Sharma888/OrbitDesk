@@ -236,9 +236,9 @@ test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
   const banner = page.getByTestId('ai-activate-banner');
   await expect(banner).toBeVisible();
   await expect(page.getByText('Bring Your Own API Key', { exact: true })).toHaveCount(0);
-  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(63, 72, 80)');
+  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(90, 87, 80)');
   await page.getByTestId('theme-toggle').click();
-  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(191, 199, 210)');
+  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(168, 164, 155)');
   await page.getByTestId('theme-toggle').click();
 
   await banner.getByRole('button', { name: 'Enable OrbitDesk Agent', exact: true }).click();

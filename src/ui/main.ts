@@ -388,7 +388,7 @@ function applyTheme(mode: ThemeMode) {
     // storage may be unavailable in sandboxed iframes
   }
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', mode === 'dark' ? '#101418' : '#F7F9FF');
+  if (meta) meta.setAttribute('content', mode === 'dark' ? '#111110' : '#FAF9F7');
 }
 function themeToggleBtn(cls = 'icon-button theme-toggle'): HTMLButtonElement {
   const isDark = getTheme() === 'dark';
@@ -2074,7 +2074,7 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
       }
       confirmReply(latestDraft);
     },
-    'button primary',
+    'button accent-send',
     'Approve & Send'
   );
   add(approveBtn, icon('shield', 14), el('span', '', 'Approve & Send'));
@@ -2203,14 +2203,14 @@ function chat(host: HTMLElement) {
   const messages = el('div', 'messages chat-messages');
   const items = s.messages.filter(m => m.conversationId === selectedChat) as MessageWithAgent[];
   if (!items.length && !agentRunning) {
+    const hour = new Date().getHours();
+    const greetWord = hour < 12 ? 'Good morning.' : hour < 17 ? 'Good afternoon.' : 'Good evening.';
     const intro = el('div', 'agent-empty');
-    const sym = el('div', 'empty-symbol');
-    sym.append(icon('spark', 20));
     add(
       intro,
-      sym,
-      el('h3', '', 'Ask OrbitDesk to inspect & organize'),
-      el('p', 'muted', 'Summarize Classroom & Gmail, check what needs review, add deadlines to writable calendars, or draft replies for your approval.')
+      el('p', 'eyebrow quiet-date', new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })),
+      el('h3', 'quiet-greeting', greetWord),
+      el('p', 'muted', 'Ask across your emails, Classroom assignments, and Calendar — drafts always wait for your approval.')
     );
     messages.append(intro);
   }
@@ -2295,7 +2295,7 @@ function chat(host: HTMLElement) {
     const activeAccounts = s.accounts.filter(a => a.status === 'active' && !a.paused);
     const allowedIds = new Set(getAllowedConnectionIds(activeConversation, s));
     accessBar.append(el('span', 'access-bar-label', 'Accounts'));
-    activeAccounts.forEach(a => {
+    activeAccounts.forEach((a, idx) => {
       const enabled = allowedIds.has(a.id);
       const chip = button(
         '',
@@ -2309,6 +2309,7 @@ function chat(host: HTMLElement) {
         },
         `access-chip ${enabled ? 'active' : 'off'}`
       );
+      chip.dataset.acctIdx = String(idx % 6);
       chip.setAttribute('aria-pressed', String(enabled));
       chip.title = `${a.email} (${enabled ? 'allowed in this chat' : 'excluded from this chat'})`;
       add(chip, el('span', `access-dot ${enabled ? 'on' : ''}`), el('span', 'access-chip-text', a.email));
@@ -2625,7 +2626,7 @@ function confirmReply(draft: ReplyDraft) {
       d.close();
       perform('draft.send', { id: exact.id, version: exact.version, instruction: 'send' }, undefined, 'Send request processed. Check the saved status below.');
     },
-    'button primary'
+    'button accent-send'
   );
   send.disabled = true;
   authorize.input.addEventListener('change', () => {

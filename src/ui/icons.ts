@@ -221,15 +221,15 @@ export function orbitMark(size = 24): SVGSVGElement {
   const svg = svgEl('svg', {
     width: String(size),
     height: String(size),
-    viewBox: '0 0 32 32',
+    viewBox: '0 0 24 24',
     fill: 'none',
     'aria-hidden': 'true',
     focusable: 'false',
     class: 'orbit-svg',
   });
-  svg.appendChild(svgEl('circle', { cx: '16', cy: '16', r: '8', stroke: 'currentColor', 'stroke-width': '2.4' }));
-  svg.appendChild(svgEl('ellipse', { cx: '16', cy: '16', rx: '13', ry: '5', transform: 'rotate(-28 16 16)', stroke: 'currentColor', 'stroke-width': '1.8' }));
-  svg.appendChild(svgEl('circle', { cx: '24', cy: '11', r: '3', fill: 'currentColor' }));
+  svg.appendChild(svgEl('circle', { cx: '12', cy: '12', r: '8.5', stroke: 'currentColor', 'stroke-width': '1.6' }));
+  svg.appendChild(svgEl('circle', { cx: '12', cy: '12', r: '3', fill: 'currentColor' }));
+  svg.appendChild(svgEl('circle', { cx: '18.2', cy: '6.2', r: '1.8', fill: 'currentColor' }));
   return svg;
 }
 
@@ -238,7 +238,6 @@ export function momentumRing(percent: number, size = 84): SVGSVGElement {
   const r = 34;
   const c = 2 * Math.PI * r;
   const offset = c * (1 - clamped / 100);
-  const gradId = `mom-grad-${size}`;
   const svg = svgEl('svg', {
     width: String(size),
     height: String(size),
@@ -247,20 +246,13 @@ export function momentumRing(percent: number, size = 84): SVGSVGElement {
     'aria-hidden': 'true',
     class: 'momentum-ring-svg',
   });
-  const defs = svgEl('defs', {});
-  const lg = svgEl('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '84', y2: '84', gradientUnits: 'userSpaceOnUse' });
-  lg.appendChild(svgEl('stop', { offset: '0%', 'stop-color': 'var(--primary)' }));
-  lg.appendChild(svgEl('stop', { offset: '55%', 'stop-color': 'var(--secondary)' }));
-  lg.appendChild(svgEl('stop', { offset: '100%', 'stop-color': 'var(--info)' }));
-  defs.appendChild(lg);
-  svg.appendChild(defs);
-  svg.appendChild(svgEl('circle', { cx: '42', cy: '42', r: String(r), stroke: 'var(--surface-container-high)', 'stroke-width': '8' }));
+  svg.appendChild(svgEl('circle', { cx: '42', cy: '42', r: String(r), stroke: 'var(--border)', 'stroke-width': '6' }));
   svg.appendChild(svgEl('circle', {
     cx: '42',
     cy: '42',
     r: String(r),
-    stroke: `url(#${gradId})`,
-    'stroke-width': '8',
+    stroke: 'var(--primary)',
+    'stroke-width': '6',
     'stroke-linecap': 'round',
     'stroke-dasharray': String(c),
     'stroke-dashoffset': String(offset),
