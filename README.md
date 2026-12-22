@@ -2,42 +2,95 @@
 
 # OrbitDesk
 
-**Your unified, privacy-first command center for 9 Google Workspace apps, a BYOK Gemini AI Agent, and universal Remote MCP.**
+**Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v2.0.0--stitch--edge-006194?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases)
-[![Tests](https://img.shields.io/badge/tests-262%20unit%20%7C%2025%20browser-006A61?style=flat-square)](#verification--benchmarks)
+[![Release](https://img.shields.io/badge/release-v2.1.1--live--ready-006194?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases)
+[![Tests](https://img.shields.io/badge/tests-316%20unit%20%7C%2035%20browser-006A61?style=flat-square)](#verification--benchmarks)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-B90538?style=flat-square)](#supported-google-workspace-apps)
+[![AI](https://img.shields.io/badge/BYOK%20AI-11%20providers%20%2B%20failover-6366F1?style=flat-square)](#chat-first-live-agent)
 [![MCP](https://img.shields.io/badge/MCP-32%20live%20tools%20(OAuth%202.1)-0284C7?style=flat-square)](#remote-mcp--ai-clients)
 [![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-0D9488?style=flat-square)](docs/deploy-cloudflare-free.md)
 
-[User Guide](docs/user-guide.md) · [Screenshots](#screenshots) · [Download Mobile App](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md) · [AI Agent Design](docs/ai-agent-design.md) · [Design System](DESIGN.md)
+[Chat-First Agent](#chat-first-live-agent) · [UI/UX & Screenshots](#uiux--screenshots) · [User Guide](docs/user-guide.md) · [Download Android APK](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md) · [Design Spec](docs/superpowers/specs/2026-12-22-chat-first-live-agent-design.md)
 
 </div>
 
 ---
 
-OrbitDesk brings **personal, work, and student/edu Google accounts** into one fast, joyful workspace powered by the **Google Stitch Luminous Command Center** design system (**Crisp Sky & Coral** daylight-first + full **Dark Mode**), a fail-closed **BYOK Gemini AI Agent**, **32 live Remote MCP tools** (for **Antigravity, Gemini CLI, Claude, and ChatGPT**), and **dual hosting**:
+OrbitDesk opens straight to a clean **Chat-First Live Agent** (like Gemini, Claude, ChatGPT, or Grok) wired directly to your **personal, work, and student/edu Google accounts**. Toggle which accounts the agent is allowed to touch right above the chat box, ask anything in plain English, and let it fetch **real-time full context**—full email bodies, readable attachments, live Classroom assignments & materials, and live Calendar events—while keeping every irreversible action strictly under your control.
+
+**Dual Hosting Options:**
 - **₹0 Edge Platform** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Approach B, unlimited users, **₹0 CASA cost**) and **hosted 100-user betas** (Approach C Phase 1).
 - **Google Apps Script Host** — Gates 0–5 live-verified on **Version 7** ([`v1.0.0-gate5-verified`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v1.0.0-gate5-verified)).
 
-> **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human approval), Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal OrbitDesk storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **Microsoft/Outlook** & **WhatsApp** are intentionally excluded.
+> **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation on the exact saved version), Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal OrbitDesk storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **Microsoft/Outlook** & **WhatsApp** are intentionally excluded.
 
 ---
 
-## Screenshots
+## Chat-First Live Agent
 
-### Dashboard — Light Mode (*Crisp Sky & Coral* default) & Dark Mode
+Everything happens in one focused, decluttered conversation screen across Desktop Web, PWA, and Android 16:
+
+- **Per-Chat Account Access Chips:** Interactive pills above the composer let you toggle each connected Google account ON/OFF per chat (scales smoothly to **4, 5, or 10+ accounts**). Selection persists per conversation in D1 and is enforced **fail-closed** across every live tool, the 6 Workspace app tools, `list_calendars`, `list_tasks`, `preview_route`, and `search_messages`. Paused or disconnected accounts are blocked automatically.
+- **1-Tap AI Activation Banner:** When a BYOK key is already configured on your Worker (e.g., `GEMINI_API_KEY`), Chat shows a clean one-tap activation & consent card right in the workspace instead of burying setup in Settings.
+- **Real-Time Full-Context Gmail + Attachments:**
+  - `gmail_list_live` & `gmail_read_live` fetch full decoded email bodies (up to **16 KB**, plain-text preferred with HTML-stripped fallback) and attachment manifests on demand.
+  - `gmail_read_attachment` decodes UTF-8 text attachments (`text/*`, JSON, CSV, XML, ICS, Markdown, up to **24 KB**), extracts readable text from **`.docx`** archives using pure Web `DecompressionStream`, and forwards small **PDF/image** attachments (`<= 1.5 MB`) inline to multimodal providers (**Gemini**, **Anthropic**, **OpenAI**)—with a streaming **2 MB** pre-parse byte cap protecting Cloudflare's 128 MB RAM.
+- **Real Gmail Drafts — Never Auto-Send:**
+  - `gmail_create_draft` creates both OrbitDesk D1 drafts and real **Gmail Drafts** (`gmail.compose`) for replies and standalone new emails. Existing `gmail.send`-only tokens continue working gracefully via D1-only drafts until reconnected.
+  - Every draft surfaces an inline **Approve & Send** card with an optional **Open in Gmail Drafts** link. Clicking **Approve & Send** opens the **full-body confirmation modal inside Chat** requiring *"I authorize this exact message"* before sending.
+  - Before sending, OrbitDesk checks `DRAFT_DIVERGED` if the draft was edited externally in Gmail, sends the exact locked D1 snapshot, and best-effort deletes the synced Gmail draft afterward so no duplicate remains.
+- **Live Google Classroom (Read-Only) + 1-Tap Turn-In Links:**
+  - `classroom_list_live` fetches live courses, full descriptions (up to **8 KB**), attached materials (Drive files, links, Forms, YouTube), `submissionState`, and `late` flags.
+  - Un-submitted coursework (`NEW`, `CREATED` with file attached, or `RECLAIMED_BY_STUDENT`) renders an inline card with a **1-tap "Open Assignment to Turn In"** link (Google's Classroom API blocks third-party `turnIn` calls on teacher-created assignments).
+- **Direct Live Google Calendar Read & Write:**
+  - `calendar_list_events_live` reads upcoming events across allowed accounts.
+  - `calendar_upsert_event_live` creates new OrbitDesk-tagged events (`orbitdesk: 'v1'`) **and** edits/reschedules existing manually created events via `patchCalendarEventLiveAsync` (restricted to `writable === true` calendars, `If-Match: etag` conflict checks, no guests/conferencing/recurrence, preserving existing `extendedProperties`). Automated background sync remains strictly locked to OrbitDesk-managed events.
+  - Every create/update renders an inline **Calendar Updated** card (`View in Calendar`) plus a subtle in-app toast notification.
+- **Universal 11-Provider BYOK AI + Multi-Key Failover:** Supports **Gemini**, **OpenAI**, **Anthropic (Claude)**, **Groq**, **OpenRouter**, **DeepSeek**, **Mistral**, **xAI (Grok)**, **Together AI**, **Fireworks AI**, and SSRF-guarded **Custom HTTPS** OpenAI-compatible endpoints—with comma-separated key pools (`*_API_KEYS`) and `AI_FALLBACK_PROVIDERS` automatic `429` failover.
+- **Cloudflare Free-Tier Subrequest Budget:** Enforces `MAX_AGENT_SUBREQUESTS = 35` per agent turn (below Cloudflare's 50-subrequest free cap) with per-invocation token caching and parallel bounded multi-account merging so 4–5+ connected accounts work smoothly for **₹0**.
+
+---
+
+## UI/UX & Screenshots
+
+The new **Chat-First** shell keeps the **Google Stitch Luminous Command Center** tokens (**Crisp Sky & Coral** daylight-first Light Mode + full **Dark Mode**, `Outfit` / `Hanken Grotesk` / `Red Hat Mono`, `tabular-nums`, Android 16 safe-area insets) while removing the cluttered 8-tab landing screen:
+
+```text
+┌──────────────────────────────────────────────────────────┐
+│ [☰]  OrbitDesk                         [+ New] [◐] [⚙]  │  ← Slim top bar
+├──────────────────────────────────────────────────────────┤
+│   [User message bubble]                                  │
+│   [Assistant message]                                    │
+│     • Collapsible tool trace pills                       │
+│     • Inline Action Cards:                               │
+│       - Draft ready: [Open in Gmail] [Approve & Send]    │
+│       - Calendar updated: [View in Calendar] (+ toast)   │
+│       - Classroom pending: [Open Assignment to Turn In]  │
+│   (1-tap AI Activation Banner when key ready & disabled) │
+├──────────────────────────────────────────────────────────┤
+│ Access: [✓ personal1@...] [✓ bmu.edu.in] [+ Add]         │  ← Account chips
+│ ┌──────────────────────────────────────────────┬──────┐  │
+│ │ Ask OrbitDesk anything...                    │ Send │  │  ← Composer
+│ └──────────────────────────────────────────────┴──────┘  │
+└──────────────────────────────────────────────────────────┘
+```
+
+- **Slide-out Drawer (`[☰]`):** `+ New chat`, recent conversations, top-level utility links (**Accounts**, **Pending Drafts** with badge count, **AI & Settings**), and a collapsed **Workspace Views** section (`Dashboard`, `Tasks`, `Routing`, `Activity`) keeping all secondary views one tap away without cluttering Chat.
+- **Zero-`innerHTML` Rendering & Strict URL Safety:** Every card, trace, markdown element, and link builds via DOM nodes (`createElement` / `textContent`), rejecting non-`https://` and embedded-userinfo URLs on both server and client.
+
+### Workspace Views (Light & Dark Themes)
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/dashboard-light.png" alt="OrbitDesk Dashboard Light Mode" /><br /><sub><b>Dashboard (Light)</b> — Living Orbit Hub, 7-day strip, momentum ring, 9-app quick-access strip</sub></td>
+    <td width="50%"><img src="docs/screenshots/dashboard-light.png" alt="OrbitDesk Dashboard Light Mode" /><br /><sub><b>Dashboard (Light)</b> — Living Orbit Hub, 7-day strip, momentum ring, 9-app quick-access strip (in drawer → Workspace Views)</sub></td>
     <td width="50%"><img src="docs/screenshots/dashboard-dark.png" alt="OrbitDesk Dashboard Dark Mode" /><br /><sub><b>Dashboard (Dark)</b> — one-click theme toggle matching Stitch dark tokens</sub></td>
   </tr>
 </table>
 
-### BYOK AI Agent Chat & 9-App Selective Permission Picker
+### AI Agent Chat & 9-App Selective Permission Picker
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ai-agent-chat.png" alt="OrbitDesk AI Agent Chat" /><br /><sub><b>AI Agent Chat</b> — collapsible tool traces &amp; human-approval reply card (<code>v1 · Not sent</code>)</sub></td>
+    <td width="50%"><img src="docs/screenshots/ai-agent-chat.png" alt="OrbitDesk AI Agent Chat" /><br /><sub><b>AI Agent Chat (previous layout)</b> — collapsible tool traces &amp; human-approval reply card (now expanded to full Chat-First home screen)</sub></td>
     <td width="50%"><img src="docs/screenshots/workspace-9app-picker.png" alt="OrbitDesk 9-App Permission Picker" /><br /><sub><b>Accounts → Apps &amp; access</b> — 3×3 selective permission grid, 4 presets, write-access warning</sub></td>
   </tr>
 </table>
@@ -45,8 +98,8 @@ OrbitDesk brings **personal, work, and student/edu Google accounts** into one fa
 ### BYOK Settings & Mobile Experience (`390×844`)
 <table>
   <tr>
-    <td width="68%"><img src="docs/screenshots/settings-byok-ai.png" alt="OrbitDesk BYOK AI Provider Settings" /><br /><sub><b>Settings → AI Agent Configuration</b> — Gemini / Groq, billing tier gate, copyable Script Property names (zero raw key inputs)</sub></td>
-    <td width="32%"><img src="docs/screenshots/mobile-dashboard.png" alt="OrbitDesk Mobile Dashboard" /><br /><sub><b>Mobile Dashboard</b> — floating glass bottom dock, zero horizontal overflow</sub></td>
+    <td width="68%"><img src="docs/screenshots/settings-byok-ai.png" alt="OrbitDesk BYOK AI Provider Settings" /><br /><sub><b>Settings → AI Agent Configuration</b> — 11 providers, billing tier gate, copyable secret names (zero raw key inputs)</sub></td>
+    <td width="32%"><img src="docs/screenshots/mobile-dashboard.png" alt="OrbitDesk Mobile Dashboard" /><br /><sub><b>Mobile View</b> — responsive safe-area layout, zero horizontal overflow</sub></td>
   </tr>
 </table>
 
@@ -58,9 +111,9 @@ Every capability is **strictly opt-in** per connected account using presets (`Pe
 
 | App | Supported Access | OAuth Scopes | Safety Rule |
 | :--- | :--- | :--- | :--- |
-| **Gmail** | `Off` · `Read` · `Read & Send*` | `gmail.readonly`, `gmail.send` | `*`Sending always requires explicit human confirmation in Replies |
-| **Google Calendar** | `Off` · `List` · `Read` · `Read & Write` | `calendar.calendarlist.readonly`, `calendar.events.readonly`, `calendar.events` | Writes allowed **only** on authorized writable calendars |
-| **Google Classroom** | `Off` · `Read only` | `classroom.courses.readonly`, `classroom.coursework.me.readonly` | Strictly read-only personal tracking (never submits coursework) |
+| **Gmail** | `Off` · `Read` · `Read & Draft/Send*` | `gmail.readonly`, `gmail.compose` (legacy `gmail.send` accepted) | `*`Agent can create real Gmail Drafts; sending always requires explicit human confirmation |
+| **Google Calendar** | `Off` · `List` · `Read` · `Read & Write` | `calendar.calendarlist.readonly`, `calendar.events.readonly`, `calendar.events` | Writes allowed **only** on authorized writable calendars; no guests/conferencing/recurrence |
+| **Google Classroom** | `Off` · `Read only` | `classroom.courses.readonly`, `classroom.coursework.me.readonly` | Strictly read-only tracking + 1-tap Turn-In links (never submits coursework) |
 | **Google Tasks** | `Off` · `Read` · `Read & Write` | `tasks.readonly`, `tasks` | Lists, creates, and completes tasks |
 | **Google Drive** | `Off` · `Read only` | `drive.readonly` | Strictly read-only file search & metadata |
 | **Google Docs** | `Off` · `Read` · `Read & Write` | `documents.readonly`, `documents` | Reads flattened headings/tables; creates new docs |
@@ -68,33 +121,23 @@ Every capability is **strictly opt-in** per connected account using presets (`Pe
 | **Google Contacts** | `Off` · `Read only` | `contacts.readonly` | Strictly read-only People lookup |
 | **Google Slides** | `Off` · `Read only` | `presentations.readonly` | Strictly read-only slide text, tables, and speaker notes |
 
-> **Why Google Chat isn’t included:** Google Chat’s REST API rejects personal `@gmail.com` accounts (Workspace orgs only). **Microsoft/Outlook** and **WhatsApp** remain out of scope.
-
----
-
-## Key Features
-
-- **Unified Multi-Account Command Center:** Connect personal, work, and institute/edu accounts (verified live with BMU Google Workspace `bmu.edu.in`) with selective per-account permissions.
-- **Luminous Command Center UI ([DESIGN.md](DESIGN.md)):** Generated in Google Stitch — `Outfit` / `Hanken Grotesk` / `Red Hat Mono`, `tabular-nums`, Daylight-first Light + Dark mode toggle, Living Orbit Hub, interactive 7-day strip, live momentum ring, and floating glass mobile dock.
-- **BYOK Gemini AI Agent ([docs/ai-agent-design.md](docs/ai-agent-design.md)):** Supports **Google AI Studio Gemini** (`gemini-3.8-flash` default, plus `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) via header-only `x-goog-api-key` and **Groq**. Fail-closed consent + explicit free/PAYG billing gate (zero silent paid fallback), 12 safe tools, untrusted-data prompt-injection boundary, collapsible tool traces, and `confirm_send_draft` approval cards.
-- **32 Live Remote MCP Tools + OAuth 2.1 (`src/mcp/remote.ts`, `src/edge/oauth21.ts`):** Streamable HTTP `/mcp` with RFC 9728/8414 metadata, RFC 7591 dynamic client registration, mandatory `S256` PKCE, refresh-token rotation with reuse revocation, SHA-256-hashed D1 tokens, and **zero `send_email` tool**. Works across **Antigravity**, **Gemini CLI**, **Claude**, and **ChatGPT**.
-- **Local Stdio MCP + Antigravity Plugin (`plugins/orbitdesk/`):** Zero-dependency `demo` and offline read-only `export` snapshot server (`npm run mcp`) with 13 tools and `orbitdesk_plan_connection` for all 9 apps.
-- **AES-256-GCM Secret Vault & Sub-2ms Edge D1 Storage:** Per-tenant `tenantId\0key` AAD-bound Web Crypto encryption in `tenant_secrets`, dirty-only `db.batch()` flushes, and `Server-Timing` telemetry on every RPC and MCP call.
+> **Roadmap / Exclusions:** **Zoho Mail** (OAuth 2.0 REST read/draft) is planned as **Phase 2**. Google Chat’s REST API rejects personal `@gmail.com` accounts. **Microsoft/Outlook** and **WhatsApp** remain out of scope.
 
 ---
 
 ## Architecture & Speed
 
-Moving the runtime from **Google Apps Script + Google Sheets** to **Cloudflare Workers + D1 SQLite** eliminates cold-start and full-sheet lock overhead — delivering a massive real-world speedup for **₹0** without needing a Rust rewrite:
+Moving the runtime from **Google Apps Script + Google Sheets** to **Cloudflare Workers + D1 SQLite** eliminates cold-start and full-sheet lock overhead — delivering fast real-time agent performance for **₹0**:
 
 | Metric | Legacy Apps Script + Sheets | Cloudflare Workers + D1 (`dist/edge/worker.mjs`) |
 | :--- | :--- | :--- |
-| Bundle size | `Code.gs` 1.07 MB + `Index.html` 188 KB | **874.2 KiB raw / 204.7 KiB gzipped** |
+| Bundle size | `Code.gs` 1.07 MB + `Index.html` 188 KB | **1000.7 KiB raw / 236.6 KiB gzipped** |
+| Worker startup time | N/A | **48 ms** (live Cloudflare deploy) |
 | `POST /api/rpc` `task.create` | ~1.5–3.5 s (lock + full sheet) | **1.63 ms** local (`d1-load 0.12 ms`, `app 0.44 ms`, `d1-flush 0.17 ms`)* |
 | `POST /api/rpc` `state.get` | ~1.0–2.5 s | **1.19 ms** local* |
 | `POST /mcp` `orbitdesk_list_tasks` | N/A | **0.42–0.70 ms** local* |
 | Multi-tenant isolation | Single owner only | Per-tenant SQLite PK + AES-256-GCM AAD |
-| Cost (self-hosted, unlimited users) | ₹0 | **₹0** (Cloudflare free tier + BYO GCP + Gemini free tier) |
+| Cost (self-hosted, unlimited users) | ₹0 | **₹0** (Cloudflare free tier + BYO GCP + free-tier AI keys) |
 
 *\*Local `InMemoryD1Database` micro-benchmark; real Cloudflare D1 adds ~1–5 ms SQLite RTT, still orders of magnitude faster than Sheets.*
 
@@ -119,6 +162,8 @@ Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) to deplo
 - **`self_hosted` (Approach B):** Unlimited public users running their own free Worker + GCP project (**₹0 CASA cost**, fails closed if `OWNER_EMAIL` is unset).
 - **`beta_multi_tenant` (Approach C Phase 1):** One hosted instance for up to `100` GCP test users.
 
+> **Tip for existing Gmail accounts:** Reconnect an existing Gmail account once from **Accounts** to grant `gmail.compose` so Chat-created drafts sync straight into Gmail's **Drafts** folder.
+
 ### 3. Legacy Google Apps Script Deployment
 
 See [docs/setup.md](docs/setup.md) and [Gate 5 live record](docs/gate5-record.md). Built outputs live in `dist/apps-script/{Code.gs,Index.html,appsscript.json}`.
@@ -129,9 +174,9 @@ See [docs/setup.md](docs/setup.md) and [Gate 5 live record](docs/gate5-record.md
 
 Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live `/mcp` URL (`https://<your-worker>.workers.dev/mcp` or `http://127.0.0.1:8787/mcp`). Full copy-paste configs are in [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md#connecting-ai-clients).
 
-- **Read/plan/task/routing/draft tools (21 core):** `orbitdesk_workspace_summary`, `orbitdesk_list_accounts`, `orbitdesk_plan_connection`, `orbitdesk_list_tasks`, `orbitdesk_get_task`, `orbitdesk_create_task`, `orbitdesk_update_task`, `orbitdesk_complete_task`, `orbitdesk_categorize_task`, `orbitdesk_list_sources`, `orbitdesk_list_calendars`, `orbitdesk_add_to_calendar`, `orbitdesk_list_drafts`, `orbitdesk_create_reply_draft`, `orbitdesk_list_routes`, `orbitdesk_preview_route`, `orbitdesk_save_route`, `orbitdesk_list_activity`, `orbitdesk_sync_now`, `orbitdesk_run_agent`, `orbitdesk_update_settings`.
-- **Google Workspace tools (11 new):** `orbitdesk_list_google_tasklists`, `orbitdesk_list_google_tasks`, `orbitdesk_create_google_task`, `orbitdesk_complete_google_task`, `orbitdesk_search_drive`, `orbitdesk_read_doc`, `orbitdesk_create_doc`, `orbitdesk_read_sheet`, `orbitdesk_append_sheet_row`, `orbitdesk_search_contacts`, `orbitdesk_read_slides`.
-- **Intentionally absent:** `send_email` / `draft.send` (human approval required inside OrbitDesk Replies).
+- **Core tools (21):** `orbitdesk_workspace_summary`, `orbitdesk_list_accounts`, `orbitdesk_plan_connection`, `orbitdesk_list_tasks`, `orbitdesk_get_task`, `orbitdesk_create_task`, `orbitdesk_update_task`, `orbitdesk_complete_task`, `orbitdesk_categorize_task`, `orbitdesk_list_sources`, `orbitdesk_list_calendars`, `orbitdesk_add_to_calendar`, `orbitdesk_list_drafts`, `orbitdesk_create_reply_draft`, `orbitdesk_list_routes`, `orbitdesk_preview_route`, `orbitdesk_save_route`, `orbitdesk_list_activity`, `orbitdesk_sync_now`, `orbitdesk_run_agent`, `orbitdesk_update_settings`.
+- **Google Workspace tools (11):** `orbitdesk_list_google_tasklists`, `orbitdesk_list_google_tasks`, `orbitdesk_create_google_task`, `orbitdesk_complete_google_task`, `orbitdesk_search_drive`, `orbitdesk_read_doc`, `orbitdesk_create_doc`, `orbitdesk_read_sheet`, `orbitdesk_append_sheet_row`, `orbitdesk_search_contacts`, `orbitdesk_read_slides`.
+- **Intentionally absent:** `send_email` / `draft.send` (human approval required inside OrbitDesk).
 
 ---
 
@@ -139,9 +184,9 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK (GitHub Release download):**
-   - Download the latest `OrbitDesk-android-debug.apk` from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases) (built automatically on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
-   - Launches straight into the **OrbitDesk Stitch Mobile UI** (works offline in sample mode) and includes a **Server URL** dialog (`⋮` / gear icon) to connect to your live **Cloudflare Workers** or **Apps Script** HTTPS URL (`usesCleartextTraffic="false"`).
+1. **Android APK (`v2.1.1-live-ready`, GitHub Release download):**
+   - Download `OrbitDesk-android-debug.apk` from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases) (built automatically on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+   - Supports Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, and automatically loads the latest **Chat-First Live Agent** UI from your deployed Cloudflare Worker HTTPS URL (`usesCleartextTraffic="false"`).
 2. **Installable PWA (Android Chrome & iOS Safari):**
    - Open your deployed Cloudflare Worker URL on your phone and tap **Add to Home Screen / Install OrbitDesk** — powered by `/manifest.webmanifest`, `/sw.js`, and `/icon.svg`.
 
@@ -151,10 +196,10 @@ OrbitDesk offers **two ways** to run cleanly on your phone:
 
 ```sh
 npm run typecheck    # 0 errors
-npm test             # 27/27 files, 262/262 passed
+npm test             # 33/33 files, 316/316 passed
 npm run build        # Apps Script + web bundle (0 secret/edge/demo leaks)
-npm run build:edge   # Cloudflare Workers + Node edge server (874.2 KiB / 204.7 KiB gz)
-npm run test:browser # 25/25 Playwright tests passed in 13.6s (6 workers)
+npm run build:edge   # Cloudflare Workers + Node edge server (1000.7 KiB / 236.6 KiB gz)
+npm run test:browser # 35/35 Playwright tests passed in 34.6s (6 workers)
 ```
 
 ---
@@ -163,9 +208,11 @@ npm run test:browser # 25/25 Playwright tests passed in 13.6s (6 workers)
 
 | Document | Contents |
 | :--- | :--- |
+| [docs/superpowers/specs/2026-12-22-chat-first-live-agent-design.md](docs/superpowers/specs/2026-12-22-chat-first-live-agent-design.md) | Chat-First Live Agent design spec (Approach A, live tools, safety invariants) |
+| [docs/superpowers/plans/2026-12-22-chat-first-live-agent.md](docs/superpowers/plans/2026-12-22-chat-first-live-agent.md) | Full 6-task TDD implementation plan |
 | [docs/user-guide.md](docs/user-guide.md) | Complete step-by-step end-user handbook (setup, 9 apps, AI agent, MCP, mobile, FAQ) |
 | [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) | ₹0 Cloudflare Workers + D1 setup (Approach B & C Phase 1) + client MCP configs |
-| [docs/ai-agent-design.md](docs/ai-agent-design.md) | BYOK Gemini/Groq architecture, prompt-injection boundaries, safety rules |
+| [docs/ai-agent-design.md](docs/ai-agent-design.md) | BYOK AI architecture, prompt-injection boundaries, safety rules |
 | [docs/multi-account-and-mcp.md](docs/multi-account-and-mcp.md) | Multi-account OAuth guide, edu accounts, local stdio MCP & Antigravity plugin |
 | [docs/setup.md](docs/setup.md) | Google Cloud OAuth & Apps Script Properties setup |
 | [DESIGN.md](DESIGN.md) | Google Stitch **Luminous Command Center** design system tokens |
@@ -175,8 +222,8 @@ npm run test:browser # 25/25 Playwright tests passed in 13.6s (6 workers)
 
 ## Privacy, Security & Scope
 
-- **No committed credentials** — API keys & OAuth tokens stay strictly in encrypted D1 `tenant_secrets` (AES-256-GCM) or restricted Apps Script Properties.
+- **No committed credentials** — API keys & OAuth tokens stay strictly in encrypted D1 `tenant_secrets` (AES-256-GCM) or restricted Apps Script Properties; local `wrangler.toml` with live `database_id` is never committed.
 - **No silent billing or paid fallback** — free-tier AI requires explicit confirmation; managed PAYG is roadmap-only.
-- **No autonomous sends** — sending real email always requires explicit owner confirmation matching the exact recipient, subject, body, and version.
-- **Zero `innerHTML`** — all rich assistant markdown and UI elements render safely via DOM nodes (`createElement` / `createTextNode`).
+- **No autonomous sends** — sending real email always requires explicit owner confirmation matching the exact recipient, subject, body, and version (with `DRAFT_DIVERGED` protection against external Gmail edits).
+- **Zero `innerHTML` & strict URL sanitization** — all assistant markdown, cards, and UI elements render safely via DOM nodes (`createElement` / `textContent`), rejecting non-`https://` and embedded-userinfo URLs.
 - **Excluded providers** — Microsoft/Outlook and WhatsApp are out of scope.
