@@ -661,6 +661,7 @@ function safeHttpsUrl(raw?: string): string | undefined {
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'https:') return undefined;
+    if (parsed.username || parsed.password) return undefined;
     return parsed.href;
   } catch {
     return undefined;
@@ -2150,7 +2151,7 @@ function chat(host: HTMLElement) {
     activateBanner.dataset.testid = 'ai-activate-banner';
     const bTile = el('div', 'cat-tile sm agent-tile');
     bTile.append(icon('spark', 15));
-    const bCopy = el('div', 'ai-setup-copy');
+    const bCopy = el('div', 'ai-activate-copy');
     add(
       bCopy,
       el('strong', 'ai-activate-title', 'AI key ready to activate'),

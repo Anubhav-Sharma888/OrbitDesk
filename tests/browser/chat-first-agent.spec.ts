@@ -236,6 +236,10 @@ test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
   const banner = page.getByTestId('ai-activate-banner');
   await expect(banner).toBeVisible();
   await expect(page.getByText('Bring Your Own API Key', { exact: true })).toHaveCount(0);
+  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(63, 72, 80)');
+  await page.getByTestId('theme-toggle').click();
+  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(191, 199, 210)');
+  await page.getByTestId('theme-toggle').click();
 
   await banner.getByRole('button', { name: 'Enable OrbitDesk Agent', exact: true }).click();
   await expect
@@ -323,6 +327,32 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
             htmlLink: 'https://calendar.google.com/calendar/event?eid=xyz',
           },
           {
+            kind: 'calendar_event_saved',
+            connectionId: 'personal',
+            calendarId: 'primary',
+            calendarSummary: 'Personal calendar',
+            eventId: 'evt-3',
+            summary: 'Insecure http event',
+            start: '2026-12-24T07:00:00.000Z',
+            end: '2026-12-24T08:00:00.000Z',
+            timeZone: 'Asia/Kolkata',
+            action: 'created',
+            htmlLink: 'http://calendar.google.com/calendar/event?eid=insecure',
+          },
+          {
+            kind: 'calendar_event_saved',
+            connectionId: 'personal',
+            calendarId: 'primary',
+            calendarSummary: 'Personal calendar',
+            eventId: 'evt-4',
+            summary: 'Userinfo spoof event',
+            start: '2026-12-24T09:00:00.000Z',
+            end: '2026-12-24T10:00:00.000Z',
+            timeZone: 'Asia/Kolkata',
+            action: 'created',
+            htmlLink: 'https://calendar.google.com@evil.example/phish',
+          },
+          {
             kind: 'classroom_turn_in_link',
             connectionId: 'personal',
             courseName: 'Circuits 101',
@@ -361,6 +391,8 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
   expect(await page.evaluate(() => (window as any).xssHit)).toBeUndefined();
   expect(await page.locator('img[src="x"]').count()).toBe(0);
   expect(await page.locator('a[href^="javascript:"]').count()).toBe(0);
+  expect(await page.locator('a[href^="http://"]').count()).toBe(0);
+  expect(await page.locator('a[href*="evil.example"]').count()).toBe(0);
   await expect(page.getByText(`Parsed attachment notes-${xssImg}.pdf`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Lab update ${xssScript}`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Submit lab ${xssImg}`, { exact: true })).toBeVisible();
@@ -371,8 +403,8 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
   await expect(gmailLink).toHaveAttribute('href', 'https://mail.google.com/mail/#drafts?compose=abc');
   await expect(gmailLink).toHaveAttribute('rel', 'noopener noreferrer');
 
-  // Calendar cards: Created + Updated, toast fires, javascript: rejected, https:// rendered
-  await expect(page.getByText('Created', { exact: true })).toBeVisible();
+  // Calendar cards: Created + Updated, toast fires, javascript:/http:/userinfo rejected, https:// rendered
+  await expect(page.getByText('Created', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('Updated', { exact: true })).toBeVisible();
   const calLinks = page.getByRole('link', { name: 'View in Calendar', exact: true });
   await expect(calLinks).toHaveCount(1);

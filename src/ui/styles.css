@@ -1343,7 +1343,9 @@ a:hover { text-decoration: underline; }
   background: var(--primary-soft);
   flex-wrap: wrap;
 }
+.ai-activate-copy { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }
 .ai-activate-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.ai-activate-copy p { margin: 0; color: var(--muted); }
 
 /* Inline Action Cards (Calendar & Classroom) */
 .action-card {
@@ -1493,7 +1495,7 @@ a:hover { text-decoration: underline; }
 }
 .ai-setup-copy { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }
 .ai-setup-title { font-size: 13px; font-weight: 700; color: var(--warn-fg); }
-.ai-setup-copy p { margin: 0; color: var(--warn-fg); opacity: 0.9; }
+.ai-setup-banner .ai-setup-copy p { margin: 0; color: var(--warn-fg); opacity: 0.9; }
 
 /* Agent Empty State & Starter Chips */
 .agent-empty { text-align: center; padding: 28px 18px; margin: auto; max-width: 460px; }
