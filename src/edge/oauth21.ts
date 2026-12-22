@@ -40,6 +40,8 @@ export const ACCESS_TOKEN_TTL_SECONDS = 3600;
 export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600;
 export const SESSION_TTL_SECONDS = 7 * 24 * 3600;
 export const SESSION_COOKIE_NAME = 'orbitdesk_session';
+export const CSRF_COOKIE_NAME = 'orbitdesk_csrf';
+const CSRF_TTL_SECONDS = 15 * 60;
 
 const textEncoder = new TextEncoder();
 
@@ -147,7 +149,7 @@ function htmlResponse(html: string, status = 200, extraHeaders: Record<string, s
    'Cache-Control': 'no-store',
    'X-Content-Type-Options': 'nosniff',
    'X-Frame-Options': 'DENY',
-   'Referrer-Policy': 'no-referrer',
+   'Referrer-Policy': 'same-origin',
    ...extraHeaders
   }
  });
@@ -196,13 +198,51 @@ export function isSameOriginPost(request: Request, env: EdgeEnv): boolean {
  if (!origin) {
   return true;
  }
+ if (origin.toLowerCase() === 'null') {
+  return false;
+ }
  try {
   const reqOrigin = new URL(origin).origin;
   const expectedOrigin = new URL(normalizedBaseUrl(env)).origin;
-  return reqOrigin === expectedOrigin;
+  if (reqOrigin === expectedOrigin) return true;
+  return reqOrigin === new URL(request.url).origin;
  } catch {
   return false;
  }
+}
+
+function csrfCookie(token: string, baseUrl: string): string {
+ const secure = baseUrl.startsWith('https://') ? '; Secure' : '';
+ return `${CSRF_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/oauth; Max-Age=${CSRF_TTL_SECONDS}${secure}`;
+}
+
+function verifyFormCsrf(request: Request, env: EdgeEnv, formToken: string | undefined): boolean {
+ const cookies = parseCookieHeader(request.headers.get('cookie'));
+ const cookieToken = (cookies[CSRF_COOKIE_NAME] ?? '').trim();
+ const submitted = (formToken ?? '').trim();
+ const origin = (request.headers.get('origin') ?? '').trim().toLowerCase();
+ const hasValidDoubleSubmit =
+  cookieToken.length >= 16 &&
+  submitted.length >= 16 &&
+  timingSafeEqual(cookieToken, submitted);
+
+ // Reject explicit third-party origins unconditionally even if a token was forwarded.
+ if (origin && origin !== 'null') {
+  try {
+   const reqOrigin = new URL(origin).origin;
+   const expectedOrigin = new URL(normalizedBaseUrl(env)).origin;
+   const requestOrigin = new URL(request.url).origin;
+   if (reqOrigin !== expectedOrigin && reqOrigin !== requestOrigin) return false;
+   return true;
+  } catch {
+   return false;
+  }
+ }
+
+ // For `Origin: null` (Android Chrome Custom Tabs / strict privacy browsers) or
+ // missing Origin, accept when double-submit CSRF cookie+field match OR same-origin fetch header.
+ if (hasValidDoubleSubmit) return true;
+ return isSameOriginPost(request, env);
 }
 
 export function isValidRedirectUri(raw: string): boolean {
@@ -434,8 +474,11 @@ function renderConsentPage(params: {
  codeChallengeMethod: string;
  state: string;
  resource: string;
+ baseUrl: string;
+ csrfToken?: string;
  error?: string;
 }): Response {
+ const csrfToken = params.csrfToken ?? randomToken(24);
  const modeLabel =
   params.mode === 'beta_multi_tenant' ? 'Beta multi-tenant (up to 100 users)' : 'Self-hosted owner workspace';
  const scopeItems = parseScopes(params.scope)
@@ -486,6 +529,7 @@ function renderConsentPage(params: {
     ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
     <ul>${scopeItems}</ul>
     <form method="post" action="/oauth/authorize">
+      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
       <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
       <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
       <input type="hidden" name="scope" value="${escapeHtml(params.scope)}" />
@@ -559,7 +603,7 @@ function renderConsentPage(params: {
   </main>
 </body>
 </html>`;
- return htmlResponse(html);
+ return htmlResponse(html, 200, { 'Set-Cookie': csrfCookie(csrfToken, params.baseUrl) });
 }
 
 function renderSimplePage(title: string, message: string, status = 200): Response {
@@ -742,15 +786,16 @@ async function handleAuthorizeGet(url: URL, env: EdgeEnv): Promise<Response> {
   codeChallenge,
   codeChallengeMethod,
   state,
-  resource
+  resource,
+  baseUrl: normalizedBaseUrl(env)
  });
 }
 
 async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
- if (!isSameOriginPost(request, env)) {
+ const params = await parseBodyParams(request);
+ if (!verifyFormCsrf(request, env, params.csrf_token)) {
   return renderSimplePage('Cross-site request blocked', 'Please submit authorization from OrbitDesk directly.', 403);
  }
- const params = await parseBodyParams(request);
  const clientId = params.client_id ?? '';
  const redirectUri = params.redirect_uri ?? '';
  const scopeRaw = params.scope ?? SUPPORTED_SCOPES.join(' ');
@@ -790,6 +835,8 @@ async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number
    codeChallengeMethod,
    state,
    resource,
+   baseUrl: normalizedBaseUrl(env),
+   csrfToken: params.csrf_token || undefined,
    error: 'Select at least one Google Workspace app to continue.'
   });
  }
@@ -892,7 +939,8 @@ export async function createLinkAuthUrl(
  return { authUrl, pendingId: stateHash.slice(0, 16) };
 }
 
-function renderWebLoginPage(error?: string): Response {
+function renderWebLoginPage(baseUrl: string, error?: string, existingCsrf?: string): Response {
+ const csrfToken = existingCsrf ?? randomToken(24);
  const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -921,6 +969,7 @@ function renderWebLoginPage(error?: string): Response {
     <p>Choose which Google Workspace apps to connect on this sign-in. You can connect additional accounts later inside <strong>Accounts</strong>.</p>
     ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
     <form method="post" action="/oauth/login">
+      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
       <fieldset>
         <legend>Google Workspace apps (all 9 available)</legend>
         <div class="grid">
@@ -942,24 +991,24 @@ function renderWebLoginPage(error?: string): Response {
   </main>
 </body>
 </html>`;
- return htmlResponse(html);
+ return htmlResponse(html, 200, { 'Set-Cookie': csrfCookie(csrfToken, baseUrl) });
 }
 
 async function handleWebLoginGet(url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
  if (url.searchParams.get('direct') === '1') {
   return startWebLoginRedirect(env, [...ALL_LOGIN_CAPABILITIES], nowMs);
  }
- return renderWebLoginPage();
+ return renderWebLoginPage(normalizedBaseUrl(env));
 }
 
 async function handleWebLoginPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
- if (!isSameOriginPost(request, env)) {
+ const params = await parseBodyParams(request);
+ if (!verifyFormCsrf(request, env, params.csrf_token)) {
   return renderSimplePage('Cross-site request blocked', 'Please start sign-in from OrbitDesk directly.', 403);
  }
- const params = await parseBodyParams(request);
  const caps = capabilitiesFromForm(params);
  if (caps.length === 0) {
-  return renderWebLoginPage('Select at least one Google Workspace app to continue.');
+  return renderWebLoginPage(normalizedBaseUrl(env), 'Select at least one Google Workspace app to continue.', params.csrf_token || undefined);
  }
  return startWebLoginRedirect(env, caps, nowMs);
 }

@@ -348,4 +348,69 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(((await discRes.json()) as any).ok).toBe(true);
   expect(revokedToken).toContain('token=rt-g_1');
  });
+
+ it('allows Origin: null consent POST with matching CSRF cookie+field and still blocks bad CSRF or evil Origin', async () => {
+  const { env } = await setupEnv();
+  const challenge = await computeS256Challenge('verifier_android_csrf_test_1234567890_abcdefghijkl');
+  const getRes = await handleEdgeRequest(
+   new Request(
+    `${BASE_URL}/oauth/authorize?client_id=orbitdesk-android&redirect_uri=${encodeURIComponent('orbitdesk://auth')}&response_type=code&scope=${encodeURIComponent('orbitdesk:read orbitdesk:write orbitdesk:sync')}&state=st-csrf&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`
+   ),
+   env
+  );
+  expect(getRes.status).toBe(200);
+  expect(getRes.headers.get('referrer-policy')).toBe('same-origin');
+  const setCookie = getRes.headers.get('set-cookie') ?? '';
+  const csrfCookiePair = setCookie.split(';')[0];
+  expect(csrfCookiePair).toMatch(/^orbitdesk_csrf=/);
+  const html = await getRes.text();
+  const match = html.match(/name="csrf_token" value="([^"]+)"/);
+  expect(match?.[1]).toBeTruthy();
+  const csrfToken = match![1];
+
+  const baseForm = {
+   client_id: 'orbitdesk-android',
+   redirect_uri: 'orbitdesk://auth',
+   scope: 'orbitdesk:read orbitdesk:write orbitdesk:sync',
+   code_challenge: challenge,
+   code_challenge_method: 'S256',
+   state: 'st-csrf',
+   decision: 'approve',
+   cap_gmail_read: '1'
+  };
+
+  // Origin: null WITH valid double-submit CSRF cookie+field -> ALLOWED (302 to Google)
+  const okRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/oauth/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'null', Cookie: csrfCookiePair },
+    body: new URLSearchParams({ ...baseForm, csrf_token: csrfToken }).toString()
+   }),
+   env
+  );
+  expect(okRes.status).toBe(302);
+  expect(okRes.headers.get('location')).toContain('accounts.google.com');
+
+  // Origin: null WITHOUT CSRF token -> BLOCKED (403)
+  const noCsrf = await handleEdgeRequest(
+   new Request(`${BASE_URL}/oauth/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'null' },
+    body: new URLSearchParams(baseForm).toString()
+   }),
+   env
+  );
+  expect(noCsrf.status).toBe(403);
+
+  // Explicit third-party Origin -> BLOCKED (403) even with valid CSRF cookie+field
+  const evilRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/oauth/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://evil.example', Cookie: csrfCookiePair },
+    body: new URLSearchParams({ ...baseForm, csrf_token: csrfToken }).toString()
+   }),
+   env
+  );
+  expect(evilRes.status).toBe(403);
+ });
 });
