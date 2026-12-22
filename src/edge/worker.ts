@@ -2,6 +2,7 @@ import {
   AppError,
   type Activity,
   type AiBillingTier,
+  type AiKeyPoolEntryMeta,
   type AiProviderId,
   type AiProviderStatusItem,
   type AiStatus,
@@ -18,6 +19,7 @@ import {
   type Ids,
   type ReplyDraft,
   type RpcResponse,
+  type ScheduledRoutine,
   type Settings,
   type SourceItem,
   type Task,
@@ -77,6 +79,22 @@ import {
   isSameOriginPost,
   type OAuthHandlerOptions,
 } from './oauth21.js';
+import {
+  loadTenantAiKeyMap,
+  removeTenantAiKey,
+  saveTenantAiKey,
+  scrubSecretList,
+  type StoredTenantAiKeyRecord,
+} from './ai-keys.js';
+import {
+  ROUTINES_KIND,
+  deleteRoutine,
+  isRoutineDue,
+  listRoutines,
+  localDateKeyAndClock,
+  recordRoutineOutcome,
+  saveRoutine,
+} from './routines.js';
 import { REMOTE_TOOLS, handleRemoteMcp } from '../mcp/remote.js';
 import type { EdgeEnv, GoogleGrantRecord, TenantContext } from './types.js';
 
@@ -227,8 +245,40 @@ function resolveEnvProviderKey(env: EdgeEnv, id: AiProviderId): ResolvedEnvProvi
   return { id, apiKeys, baseUrl, modelProp, tierProp, freePlanConfirmed, paygConfirmed };
 }
 
-function scrubKey(text: string, env: EdgeEnv): string {
-  let out = text;
+type TenantAiKeyMap = Partial<Record<AiProviderId, StoredTenantAiKeyRecord>>;
+
+interface ResolvedEffectiveProvider extends ResolvedEnvProvider {
+  source: 'user_vault' | 'server_env' | 'none';
+  updatedAt?: string;
+}
+
+function resolveEffectiveProvider(
+  env: EdgeEnv,
+  id: AiProviderId,
+  tenantAiKeys?: TenantAiKeyMap
+): ResolvedEffectiveProvider {
+  const vaultRecord = tenantAiKeys?.[id];
+  if (vaultRecord && vaultRecord.apiKeys.length > 0) {
+    return {
+      id,
+      apiKeys: vaultRecord.apiKeys,
+      baseUrl: vaultRecord.baseUrl,
+      modelProp: vaultRecord.model,
+      tierProp: vaultRecord.tier,
+      freePlanConfirmed: vaultRecord.freePlanConfirmed,
+      paygConfirmed: vaultRecord.paygConfirmed,
+      source: 'user_vault',
+      updatedAt: vaultRecord.updatedAt,
+    };
+  }
+  const envInfo = resolveEnvProviderKey(env, id);
+  return {
+    ...envInfo,
+    source: envInfo.apiKeys.length > 0 ? 'server_env' : 'none',
+  };
+}
+
+function scrubKey(text: string, env: EdgeEnv, tenantAiKeys?: TenantAiKeyMap): string {
   const secretKeys = new Set<string>([
     env.GOOGLE_CLIENT_SECRET,
     env.ORBITDESK_MASTER_KEY,
@@ -237,20 +287,52 @@ function scrubKey(text: string, env: EdgeEnv): string {
     for (const k of resolveEnvProviderKey(env, id).apiKeys) {
       if (k.length >= 6) secretKeys.add(k);
     }
+    const vaultKeys = tenantAiKeys?.[id]?.apiKeys;
+    if (vaultKeys) {
+      for (const k of vaultKeys) {
+        if (k.length >= 6) secretKeys.add(k);
+      }
+    }
   }
-  for (const s of secretKeys) {
-    out = out.split(s).join('[redacted]');
-  }
-  return out;
+  return scrubSecretList(text, secretKeys);
 }
 
-function buildAiStatus(env: EdgeEnv, settings: Settings): AiStatus {
+function buildAiKeyMeta(env: EdgeEnv, tenantAiKeys?: TenantAiKeyMap): AiKeyPoolEntryMeta[] {
+  return PROVIDER_IDS.map(id => {
+    const meta = PROVIDER_CATALOG[id];
+    const info = resolveEffectiveProvider(env, id, tenantAiKeys);
+    const tier: AiBillingTier =
+      info.tierProp === 'byok_payg'
+        ? 'byok_payg'
+        : info.tierProp === 'free'
+          ? 'free'
+          : meta.supportsFreeTier
+            ? 'free'
+            : 'byok_payg';
+    const tierConfirmed = tier === 'byok_payg' ? info.paygConfirmed : info.freePlanConfirmed;
+    const configured = Boolean(info.apiKeys.length > 0 && (id !== 'custom' || info.baseUrl) && tierConfirmed);
+    return {
+      provider: id,
+      configured,
+      keyCount: info.apiKeys.length,
+      tier,
+      ...(info.modelProp ? { model: info.modelProp } : {}),
+      baseUrlConfigured: Boolean(info.baseUrl),
+      source: info.source,
+      freePlanConfirmed: info.freePlanConfirmed,
+      paygConfirmed: info.paygConfirmed,
+      ...(info.updatedAt ? { updatedAt: info.updatedAt } : {}),
+    };
+  });
+}
+
+function buildAiStatus(env: EdgeEnv, settings: Settings, tenantAiKeys?: TenantAiKeyMap): AiStatus {
   const configuredProviders: AiProviderId[] = [];
   const providers: AiProviderStatusItem[] = [];
-  const customBaseUrl = safeCustomBaseUrl(envGet(env, 'AI_BASE_URL'));
+  const customInfo = resolveEffectiveProvider(env, 'custom', tenantAiKeys);
   for (const id of PROVIDER_IDS) {
     const meta = PROVIDER_CATALOG[id];
-    const info = resolveEnvProviderKey(env, id);
+    const info = resolveEffectiveProvider(env, id, tenantAiKeys);
     const tier: AiBillingTier =
       info.tierProp === 'byok_payg'
         ? 'byok_payg'
@@ -280,7 +362,7 @@ function buildAiStatus(env: EdgeEnv, settings: Settings): AiStatus {
       ? envProvider
       : configuredProviders[0] ?? 'gemini';
   const meta = PROVIDER_CATALOG[provider];
-  const activeInfo = resolveEnvProviderKey(env, provider);
+  const activeInfo = resolveEffectiveProvider(env, provider, tenantAiKeys);
   const model =
     (settings.aiModel && AI_MODEL_PATTERN.test(settings.aiModel) ? settings.aiModel : undefined) ||
     activeInfo.modelProp ||
@@ -310,7 +392,7 @@ function buildAiStatus(env: EdgeEnv, settings: Settings): AiStatus {
     configuredProviders,
     managedPaygAvailable: false,
     providers,
-    customBaseUrlConfigured: Boolean(customBaseUrl),
+    customBaseUrlConfigured: Boolean(customInfo.baseUrl),
   };
 }
 
@@ -321,16 +403,17 @@ async function callWorkerAiWithFailover(
   messages: AiMessage[],
   tools: AiToolDefinition[],
   options: EdgeWorkerOptions,
-  maxOutputTokens = 2048
+  maxOutputTokens = 2048,
+  tenantAiKeys?: TenantAiKeyMap
 ): Promise<AiTurnResponse> {
   const tier = aiStatus.tier;
-  const primaryInfo = resolveEnvProviderKey(env, aiStatus.provider);
+  const primaryInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys);
   const primaryConfirmed = tier === 'byok_payg' ? primaryInfo.paygConfirmed : primaryInfo.freePlanConfirmed;
   if (primaryInfo.apiKeys.length === 0 || (aiStatus.provider === 'custom' && !primaryInfo.baseUrl)) {
     const keyProp = PROVIDER_CATALOG[aiStatus.provider].keyProperty;
     throw new AppError(
       'AI_NOT_CONFIGURED',
-      `Configure ${keyProp}${aiStatus.provider === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} in Worker secrets to run the live edge AI.`
+      `Save a key in Settings (Encrypted Vault) or configure ${keyProp}${aiStatus.provider === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} in Worker secrets to run the live edge AI.`
     );
   }
   if (!primaryConfirmed) {
@@ -338,8 +421,8 @@ async function callWorkerAiWithFailover(
     throw new AppError(
       'AI_DISABLED',
       tier === 'byok_payg'
-        ? `Set ${prefix}_PAYG_CONFIRMED=true in Worker secrets to confirm personal BYOK pay-as-you-go billing.`
-        : `Set ${prefix}_FREE_PLAN_CONFIRMED=true in Worker secrets to confirm an eligible free plan.`
+        ? `Confirm personal BYOK pay-as-you-go billing in Settings or set ${prefix}_PAYG_CONFIRMED=true in Worker secrets.`
+        : `Confirm an eligible free plan in Settings or set ${prefix}_FREE_PLAN_CONFIRMED=true in Worker secrets.`
     );
   }
 
@@ -352,7 +435,7 @@ async function callWorkerAiWithFailover(
     { id: aiStatus.provider, info: primaryInfo, model: aiStatus.model },
     ...fallbackIds
       .map(id => {
-        const info = resolveEnvProviderKey(env, id);
+        const info = resolveEffectiveProvider(env, id, tenantAiKeys);
         return { id, info, model: info.modelProp ?? PROVIDER_CATALOG[id].defaultModel };
       })
       // NEVER silently fall back from free to byok_payg without matching explicit confirmation!
@@ -405,7 +488,14 @@ function readSettingsFromStore(store: EdgeD1Store): Settings {
   };
 }
 
-function makeAppService(store: EdgeD1Store, tenant: TenantContext, env: EdgeEnv, clock: Clock, ids: Ids): AppService {
+function makeAppService(
+  store: EdgeD1Store,
+  tenant: TenantContext,
+  env: EdgeEnv,
+  clock: Clock,
+  ids: Ids,
+  tenantAiKeys?: TenantAiKeyMap
+): AppService {
   return new AppService({
     owner: tenant.email,
     store,
@@ -414,11 +504,16 @@ function makeAppService(store: EdgeD1Store, tenant: TenantContext, env: EdgeEnv,
     codec: edgeCodec,
     http: disabledSyncHttp,
     mode: 'live',
-    aiStatus: (settings) => buildAiStatus(env, settings),
+    aiStatus: (settings) => buildAiStatus(env, settings, tenantAiKeys),
   });
 }
 
-function mergeEdgeConnectionsIntoState(state: UiState | undefined, store: EdgeD1Store, env: EdgeEnv): UiState | undefined {
+function mergeEdgeConnectionsIntoState(
+  state: UiState | undefined,
+  store: EdgeD1Store,
+  env: EdgeEnv,
+  tenantAiKeys?: TenantAiKeyMap
+): UiState | undefined {
   if (!state) return undefined;
   const edgeAccounts = store.list<ConnectionView>('edge_connections').map(r => r.data);
   const seen = new Set(state.accounts.map(a => a.id));
@@ -430,10 +525,12 @@ function mergeEdgeConnectionsIntoState(state: UiState | undefined, store: EdgeD1
     }
   }
   const settings = readSettingsFromStore(store);
-  const ai = buildAiStatus(env, settings);
+  const ai = buildAiStatus(env, settings, tenantAiKeys);
   return {
     ...state,
     accounts: merged,
+    routines: listRoutines(store),
+    aiKeyMeta: buildAiKeyMeta(env, tenantAiKeys),
     app: {
       ...state.app,
       mode: 'live',
@@ -443,10 +540,17 @@ function mergeEdgeConnectionsIntoState(state: UiState | undefined, store: EdgeD1
   };
 }
 
-function projectState(store: EdgeD1Store, tenant: TenantContext, env: EdgeEnv, clock: Clock, ids: Ids): UiState | undefined {
-  const svc = makeAppService(store, tenant, env, clock, ids);
+function projectState(
+  store: EdgeD1Store,
+  tenant: TenantContext,
+  env: EdgeEnv,
+  clock: Clock,
+  ids: Ids,
+  tenantAiKeys?: TenantAiKeyMap
+): UiState | undefined {
+  const svc = makeAppService(store, tenant, env, clock, ids, tenantAiKeys);
   const resp = svc.handle({ kind: 'user', email: tenant.email }, { type: 'state.get', requestId: `state_${ids.next()}`, payload: {} });
-  return resp.ok ? mergeEdgeConnectionsIntoState(resp.state, store, env) : undefined;
+  return resp.ok ? mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys) : undefined;
 }
 
 function addActivity(store: EdgeD1Store, clock: Clock, ids: Ids, entry: Omit<Activity, 'id' | 'at'>): void {
@@ -918,7 +1022,8 @@ async function runEdgeAgentCommand(
   payload: Record<string, unknown>,
   clock: Clock,
   ids: Ids,
-  options: EdgeWorkerOptions
+  options: EdgeWorkerOptions,
+  tenantAiKeys?: TenantAiKeyMap
 ): Promise<{
   message: ChatMessage;
   assistantMessage: ChatMessage;
@@ -935,23 +1040,26 @@ async function runEdgeAgentCommand(
   }
 
   const settings = readSettingsFromStore(store);
-  const aiStatus = buildAiStatus(env, settings);
+  const aiStatus = buildAiStatus(env, settings, tenantAiKeys);
   if (!settings.aiEnabled || !settings.aiConsent) {
     throw new AppError('AI_DISABLED', 'Enable AI Agent and data-processing consent in Settings first.');
   }
   // Fail closed BEFORE appending user message if provider key or billing confirmation is missing.
-  const activeInfo = resolveEnvProviderKey(env, aiStatus.provider);
+  const activeInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys);
   const activeConfirmed = aiStatus.tier === 'byok_payg' ? activeInfo.paygConfirmed : activeInfo.freePlanConfirmed;
   if (activeInfo.apiKeys.length === 0 || (aiStatus.provider === 'custom' && !activeInfo.baseUrl)) {
-    throw new AppError('AI_NOT_CONFIGURED', `Configure ${PROVIDER_CATALOG[aiStatus.provider].keyProperty} in Worker secrets to run the live edge agent.`);
+    throw new AppError(
+      'AI_NOT_CONFIGURED',
+      `Save a key in Settings (Encrypted Vault) or configure ${PROVIDER_CATALOG[aiStatus.provider].keyProperty} in Worker secrets to run the live edge agent.`
+    );
   }
   if (!activeConfirmed) {
     const prefix = aiStatus.provider === 'custom' ? 'AI' : aiStatus.provider.toUpperCase();
     throw new AppError(
       'AI_DISABLED',
       aiStatus.tier === 'byok_payg'
-        ? `Set ${prefix}_PAYG_CONFIRMED=true in Worker secrets to confirm BYOK pay-as-you-go billing.`
-        : `Set ${prefix}_FREE_PLAN_CONFIRMED=true in Worker secrets to confirm an eligible free plan.`
+        ? `Confirm personal BYOK pay-as-you-go billing in Settings or set ${prefix}_PAYG_CONFIRMED=true in Worker secrets.`
+        : `Confirm an eligible free plan in Settings or set ${prefix}_FREE_PLAN_CONFIRMED=true in Worker secrets.`
     );
   }
 
@@ -1151,7 +1259,8 @@ async function runEdgeAgentCommand(
         history,
         EDGE_AGENT_TOOLS,
         budgetedLlmOptions,
-        2048
+        2048,
+        tenantAiKeys
       );
     } catch (err) {
       if (round > 0 && err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
@@ -1248,7 +1357,7 @@ async function runEdgeAgentCommand(
                   accountsDeferred.push(acc.email);
                   return [];
                 }
-                const msg = scrubKey(err instanceof Error ? err.message : 'Gmail list failed', env);
+                const msg = scrubKey(err instanceof Error ? err.message : 'Gmail list failed', env, tenantAiKeys);
                 errors.push({ connectionId: acc.id, email: acc.email, error: msg });
                 return [];
               }
@@ -1513,7 +1622,7 @@ async function runEdgeAgentCommand(
                   accountsDeferred.push(acc.email);
                   return [];
                 }
-                const msg = scrubKey(err instanceof Error ? err.message : 'Classroom list failed', env);
+                const msg = scrubKey(err instanceof Error ? err.message : 'Classroom list failed', env, tenantAiKeys);
                 errors.push({ connectionId: acc.id, email: acc.email, error: msg });
                 return [];
               }
@@ -1799,7 +1908,7 @@ async function runEdgeAgentCommand(
         }
       } catch (err) {
         status = 'error';
-        const msg = scrubKey(err instanceof Error ? err.message : 'Tool failed', env);
+        const msg = scrubKey(err instanceof Error ? err.message : 'Tool failed', env, tenantAiKeys);
         summary = msg;
         result = { error: msg };
       }
@@ -1825,7 +1934,7 @@ async function runEdgeAgentCommand(
     id: ids.next(),
     conversationId,
     role: 'assistant',
-    text: scrubKey(finalText, env),
+    text: scrubKey(finalText, env, tenantAiKeys),
     version: 1,
     createdAt: clock.iso(),
     toolTraces,
@@ -1849,6 +1958,43 @@ async function runEdgeAgentCommand(
     maxRoundsReached,
   };
 }
+
+function ensureRoutineConversation(
+  store: EdgeD1Store,
+  clock: Clock,
+  ids: Ids,
+  routine: ScheduledRoutine
+): string {
+  if (routine.conversationId) {
+    const existing = store.get<Conversation>('conversations', routine.conversationId);
+    if (existing) return existing.id;
+  }
+  const conversationId = ids.next();
+  const nowIso = clock.iso();
+  store.put<Conversation>(
+    'conversations',
+    conversationId,
+    {
+      id: conversationId,
+      title: `Routine: ${routine.title}`.slice(0, 80),
+      version: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ...(routine.allowedConnectionIds ? { allowedConnectionIds: routine.allowedConnectionIds } : {}),
+    },
+    null
+  );
+  return conversationId;
+}
+
+const SESSION_ONLY_RPC_COMMANDS = new Set([
+  'draft.send',
+  'ai.key.save',
+  'ai.key.remove',
+  'routine.save',
+  'routine.delete',
+  'routine.runNow',
+]);
 
 async function handleApiRpc(
   request: Request,
@@ -1904,14 +2050,17 @@ async function handleApiRpc(
         : {},
   };
 
-  // Explicit human-only boundary: MCP / Bearer tokens may NEVER send email via /api/rpc.
-  if (command.type === 'draft.send' && auth.source !== 'cookie') {
+  // Explicit human-only boundary: MCP / Bearer tokens may NEVER send email, mutate BYOK keys, or manage/run routines via /api/rpc.
+  if (SESSION_ONLY_RPC_COMMANDS.has(command.type) && auth.source !== 'cookie') {
     return jsonResp(
       {
         ok: false,
         error: {
           code: 'FORBIDDEN',
-          message: 'Email sending requires an authenticated browser session and explicit confirmation at POST /api/drafts/send.',
+          message:
+            command.type === 'draft.send'
+              ? 'Email sending requires an authenticated browser session and explicit confirmation at POST /api/drafts/send.'
+              : `${command.type} requires an authenticated browser session.`,
         },
       },
       403
@@ -1922,6 +2071,13 @@ async function handleApiRpc(
   const loadMs = store.metrics().loadMs;
   const appStart = performance.now();
 
+  let vault: EdgeSecretVault | null = null;
+  let tenantAiKeys: TenantAiKeyMap = {};
+  if (env.ORBITDESK_MASTER_KEY?.trim()) {
+    vault = new EdgeSecretVault(env.DB, auth.tenant.tenantId, env.ORBITDESK_MASTER_KEY, clock);
+    tenantAiKeys = await loadTenantAiKeyMap(vault);
+  }
+
   let rpcResult: RpcResponse;
   try {
     if (command.type === 'sync.now') {
@@ -1929,14 +2085,130 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids)!,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
+    } else if (command.type === 'ai.key.save') {
+      const activeVault = vault ?? new EdgeSecretVault(env.DB, auth.tenant.tenantId, env.ORBITDESK_MASTER_KEY, clock);
+      const res = await saveTenantAiKey(activeVault, command.payload, clock.iso());
+      tenantAiKeys = await loadTenantAiKeyMap(activeVault);
+      addActivity(store, clock, ids, {
+        kind: 'ai.key.save',
+        status: 'success',
+        message: `Saved ${res.keyCount} key(s) for ${PROVIDER_CATALOG[res.provider].label}.`,
+      });
+      rpcResult = {
+        ok: true,
+        value: res,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+      };
+    } else if (command.type === 'ai.key.remove') {
+      const rawProvider = typeof command.payload.provider === 'string' ? command.payload.provider.trim().toLowerCase() : '';
+      if (!isAiProviderId(rawProvider)) {
+        throw new AppError('INVALID_INPUT', 'Select a valid AI provider to remove.');
+      }
+      const activeVault = vault ?? new EdgeSecretVault(env.DB, auth.tenant.tenantId, env.ORBITDESK_MASTER_KEY, clock);
+      await removeTenantAiKey(activeVault, rawProvider);
+      tenantAiKeys = await loadTenantAiKeyMap(activeVault);
+      addActivity(store, clock, ids, {
+        kind: 'ai.key.remove',
+        status: 'success',
+        message: `Removed saved key(s) for ${PROVIDER_CATALOG[rawProvider].label}.`,
+      });
+      rpcResult = {
+        ok: true,
+        value: { provider: rawProvider, removed: true },
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+      };
+    } else if (command.type === 'routine.save') {
+      const saved = saveRoutine(store, clock, ids, command.payload, readSettingsFromStore(store).timeZone);
+      addActivity(store, clock, ids, {
+        kind: 'routine.save',
+        status: 'success',
+        message: `Saved routine "${saved.title}" (${saved.frequency} at ${saved.timeOfDay} ${saved.timeZone}).`,
+      });
+      rpcResult = {
+        ok: true,
+        value: saved,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+      };
+    } else if (command.type === 'routine.delete') {
+      const id = typeof command.payload.id === 'string' ? command.payload.id.trim() : '';
+      if (!id) throw new AppError('INVALID_INPUT', 'Routine id is required.');
+      const expectedVersion =
+        typeof command.payload.version === 'number' && Number.isInteger(command.payload.version)
+          ? command.payload.version
+          : undefined;
+      deleteRoutine(store, id, expectedVersion);
+      addActivity(store, clock, ids, {
+        kind: 'routine.delete',
+        status: 'success',
+        message: 'Deleted scheduled routine.',
+      });
+      rpcResult = {
+        ok: true,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+      };
+    } else if (command.type === 'routine.runNow') {
+      const id = typeof command.payload.id === 'string' ? command.payload.id.trim() : '';
+      if (!id) throw new AppError('INVALID_INPUT', 'Routine id is required.');
+      const row = store.get<ScheduledRoutine>(ROUTINES_KIND, id);
+      if (!row) throw new AppError('NOT_FOUND', 'Scheduled routine not found.');
+      const routine: ScheduledRoutine = { ...row.data, id: row.id, version: row.version, updatedAt: row.updatedAt };
+      const conversationId = ensureRoutineConversation(store, clock, ids, routine);
+      const dateKey = localDateKeyAndClock(clock.now(), routine.timeZone).dateKey;
+      try {
+        const res = await runEdgeAgentCommand(
+          env,
+          store,
+          auth.tenant,
+          {
+            conversationId,
+            text: routine.prompt,
+            ...(routine.allowedConnectionIds ? { allowedConnectionIds: routine.allowedConnectionIds } : {}),
+          },
+          clock,
+          ids,
+          options,
+          tenantAiKeys
+        );
+        const summary = scrubKey(res.assistantMessage.text, env, tenantAiKeys).slice(0, 280);
+        const updated = recordRoutineOutcome(store, clock, routine.id, {
+          dateKey,
+          status: 'success',
+          summary,
+          conversationId,
+        });
+        addActivity(store, clock, ids, {
+          kind: 'routine.run',
+          status: 'success',
+          message: `Ran routine "${routine.title}".`,
+        });
+        rpcResult = {
+          ok: true,
+          value: { routine: updated, message: res.assistantMessage },
+          state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        };
+      } catch (err) {
+        const errMsg = scrubKey(err instanceof Error ? err.message : 'Routine execution failed.', env, tenantAiKeys).slice(0, 280);
+        recordRoutineOutcome(store, clock, routine.id, {
+          dateKey,
+          status: 'error',
+          summary: errMsg,
+          conversationId,
+        });
+        addActivity(store, clock, ids, {
+          kind: 'routine.run',
+          status: 'error',
+          message: `Routine "${routine.title}" failed: ${errMsg}`,
+        });
+        throw err;
+      }
     } else if (command.type === 'agent.run') {
-      const value = await runEdgeAgentCommand(env, store, auth.tenant, command.payload, clock, ids, options);
+      const value = await runEdgeAgentCommand(env, store, auth.tenant, command.payload, clock, ids, options, tenantAiKeys);
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids)!,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else if (command.type === 'draft.send') {
       // Browser-session draft.send forwards to the exact human-confirmed send handler.
@@ -1952,7 +2224,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: sendOutcome,
-        state: projectState(store, auth.tenant, env, clock, ids)!,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else if (command.type === 'account.connect' || command.type === 'background.connect') {
       const caps = Array.isArray(command.payload.capabilities)
@@ -1968,11 +2240,11 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: { authUrl: linked.authUrl, authorizationUrl: linked.authUrl, pendingId: linked.pendingId },
-        state: projectState(store, auth.tenant, env, clock, ids)!,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else if (command.type === 'draft.rephrase') {
       const settings = readSettingsFromStore(store);
-      const aiStatus = buildAiStatus(env, settings);
+      const aiStatus = buildAiStatus(env, settings, tenantAiKeys);
       if (!settings.aiEnabled || !settings.aiConsent) {
         throw new AppError('AI_DISABLED', 'Enable AI and explicit data-processing consent in Settings first.');
       }
@@ -1999,7 +2271,8 @@ async function handleApiRpc(
         ],
         [],
         options,
-        1200
+        1200,
+        tenantAiKeys
       );
       let rawJson: unknown;
       try {
@@ -2011,7 +2284,7 @@ async function handleApiRpc(
       const parsed = proposalSchema.safeParse(rawJson);
       if (!parsed.success) throw new AppError('INVALID_AI_PROPOSAL', 'AI returned an invalid rephrase proposal.');
       addActivity(store, clock, ids, { kind: 'draft.rephrase', status: 'success', message: 'AI rephrase proposed.' });
-      rpcResult = { ok: true, value: parsed.data, state: projectState(store, auth.tenant, env, clock, ids)! };
+      rpcResult = { ok: true, value: parsed.data, state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)! };
     } else if (command.type === 'task.addToCalendar') {
       const taskId = String(command.payload.id ?? '');
       const dest = command.payload.destination as { connectionId?: string; calendarId?: string } | undefined;
@@ -2076,21 +2349,21 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: { task: updated, event },
-        state: projectState(store, auth.tenant, env, clock, ids)!,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else if (command.type === 'account.disconnect') {
       const connId = String(command.payload.id ?? '');
       const row = store.get<ConnectionView>('edge_connections', connId);
       if (!row) throw new AppError('NO_CONNECTION', 'Account connection not found.');
-      const vault = new EdgeSecretVault(env.DB, auth.tenant.tenantId, env.ORBITDESK_MASTER_KEY);
-      const prior = await vault.getJson<{ refreshToken?: string; accessToken?: string }>(`grant:${connId}`);
+      const activeVault = vault ?? new EdgeSecretVault(env.DB, auth.tenant.tenantId, env.ORBITDESK_MASTER_KEY, clock);
+      const prior = await activeVault.getJson<{ refreshToken?: string; accessToken?: string }>(`grant:${connId}`);
       if (prior?.refreshToken) {
         await revokeGoogleTokenAsync(prior.refreshToken, options.fetchImpl);
       } else if (prior?.accessToken) {
         await revokeGoogleTokenAsync(prior.accessToken, options.fetchImpl);
       }
       store.put('edge_connections', connId, { ...row.data, status: 'disconnected', paused: true }, row.version);
-      await vault.remove(`grant:${connId}`);
+      await activeVault.remove(`grant:${connId}`);
       addActivity(store, clock, ids, {
         kind: 'account.disconnect',
         status: 'success',
@@ -2098,7 +2371,7 @@ async function handleApiRpc(
       });
       rpcResult = {
         ok: true,
-        state: projectState(store, auth.tenant, env, clock, ids)!,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else if (command.type === 'account.pause') {
       const connId = String(command.payload.id ?? '');
@@ -2108,22 +2381,22 @@ async function handleApiRpc(
       store.put('edge_connections', connId, { ...row.data, paused }, row.version);
       rpcResult = {
         ok: true,
-        state: projectState(store, auth.tenant, env, clock, ids)!,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else {
-      const svc = makeAppService(store, auth.tenant, env, clock, ids);
+      const svc = makeAppService(store, auth.tenant, env, clock, ids, tenantAiKeys);
       const resp = svc.handle({ kind: 'user', email: auth.tenant.email }, command);
       rpcResult = resp.ok
-        ? { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env)! }
-        : { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env) };
+        ? { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys)! }
+        : { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys) };
     }
   } catch (err) {
     const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
-    const message = scrubKey(err instanceof Error ? err.message : 'Workspace request failed.', env);
+    const message = scrubKey(err instanceof Error ? err.message : 'Workspace request failed.', env, tenantAiKeys);
     rpcResult = {
       ok: false,
       error: { code, message },
-      state: projectState(store, auth.tenant, env, clock, ids),
+      state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys),
     };
   }
 
@@ -2501,9 +2774,9 @@ export async function handleEdgeScheduled(
     MAX_CRON_TENANTS,
     Math.max(1, Number.parseInt(env.MAX_BETA_TENANTS ?? '', 10) || MAX_CRON_TENANTS)
   );
-  const rows = await env.DB.prepare('SELECT tenant_id FROM tenants ORDER BY last_seen_at DESC LIMIT ?')
+  const rows = await env.DB.prepare('SELECT tenant_id, email FROM tenants ORDER BY last_seen_at DESC LIMIT ?')
     .bind(limit)
-    .all<{ tenant_id: string }>();
+    .all<{ tenant_id: string; email?: string }>();
 
   let checkedTenants = 0;
   let syncedTenants = 0;
@@ -2511,16 +2784,97 @@ export async function handleEdgeScheduled(
 
   for (const row of rows.results ?? []) {
     checkedTenants++;
+    let tenantAiKeys: TenantAiKeyMap = {};
     try {
       const store = await EdgeD1Store.load(env.DB, row.tenant_id, clock);
       const settings = readSettingsFromStore(store);
       if (!settings.automationEnabled) continue;
       const result = await syncTenantAsync(env, row.tenant_id, store, clock, ids, options);
       warnings.push(...result.warnings);
+
+      // Load tenant encrypted BYOK AI keys (zero cost when no ai_keys:* rows exist).
+      if (env.ORBITDESK_MASTER_KEY?.trim()) {
+        try {
+          const vault = new EdgeSecretVault(env.DB, row.tenant_id, env.ORBITDESK_MASTER_KEY, clock);
+          tenantAiKeys = await loadTenantAiKeyMap(vault);
+        } catch (err) {
+          warnings.push(scrubKey(err instanceof Error ? err.message : 'Failed to load tenant AI keys', env));
+        }
+      }
+
+      // Execute at most 1 due scheduled routine per tenant per cron tick (protects subrequest budget).
+      // Strictly NO autonomous draft.send — routines only run the existing read/draft/writable-calendar agent tools.
+      const dueRoutines = listRoutines(store).filter(r => isRoutineDue(r, clock.now()));
+      if (dueRoutines.length > 0) {
+        const routine = dueRoutines[0];
+        const dateKey = localDateKeyAndClock(clock.now(), routine.timeZone).dateKey;
+        const aiStatus = buildAiStatus(env, settings, tenantAiKeys);
+        if (!aiStatus.configured) {
+          recordRoutineOutcome(store, clock, routine.id, {
+            dateKey,
+            status: 'skipped',
+            summary: 'AI is not enabled or no confirmed API key is configured. Enable AI and save a key in Settings.',
+          });
+          addActivity(store, clock, ids, {
+            kind: 'routine.run',
+            status: 'unknown',
+            message: `Skipped routine "${routine.title}" (AI not configured).`,
+          });
+        } else {
+          const conversationId = ensureRoutineConversation(store, clock, ids, routine);
+          const tenantCtx: TenantContext = {
+            tenantId: row.tenant_id,
+            email: row.email || env.OWNER_EMAIL || 'owner@local',
+            scopes: [],
+          };
+          try {
+            const agentRes = await runEdgeAgentCommand(
+              env,
+              store,
+              tenantCtx,
+              {
+                conversationId,
+                text: routine.prompt,
+                ...(routine.allowedConnectionIds ? { allowedConnectionIds: routine.allowedConnectionIds } : {}),
+              },
+              clock,
+              ids,
+              options,
+              tenantAiKeys
+            );
+            recordRoutineOutcome(store, clock, routine.id, {
+              dateKey,
+              status: 'success',
+              summary: scrubKey(agentRes.assistantMessage.text, env, tenantAiKeys).slice(0, 280),
+              conversationId,
+            });
+            addActivity(store, clock, ids, {
+              kind: 'routine.run',
+              status: 'success',
+              message: `Ran scheduled routine "${routine.title}".`,
+            });
+          } catch (err) {
+            const errMsg = scrubKey(err instanceof Error ? err.message : 'Scheduled routine failed.', env, tenantAiKeys).slice(0, 280);
+            recordRoutineOutcome(store, clock, routine.id, {
+              dateKey,
+              status: 'error',
+              summary: errMsg,
+              conversationId,
+            });
+            addActivity(store, clock, ids, {
+              kind: 'routine.run',
+              status: 'error',
+              message: `Scheduled routine "${routine.title}" failed: ${errMsg}`,
+            });
+            warnings.push(`Routine "${routine.title}": ${errMsg}`);
+          }
+        }
+      }
+
       if (store.isDirty()) await store.flush();
       syncedTenants++;
     } catch (err) {
-      warnings.push(scrubKey(err instanceof Error ? err.message : 'Scheduled sync error', env));
+      warnings.push(scrubKey(err instanceof Error ? err.message : 'Scheduled sync error', env, tenantAiKeys));
     }
   }
 

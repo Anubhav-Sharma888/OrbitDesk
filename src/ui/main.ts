@@ -1,4 +1,19 @@
-import type { AgentPendingAction, Capability, Category, ChatMessage, Conversation, Due, ReplyDraft, RoutingRule, Settings, Task, UiState } from '../shared/contracts';
+import type {
+  AgentPendingAction,
+  AiKeyPoolEntryMeta,
+  Capability,
+  Category,
+  ChatMessage,
+  Conversation,
+  Due,
+  ReplyDraft,
+  RoutineFrequency,
+  RoutingRule,
+  ScheduledRoutine,
+  Settings,
+  Task,
+  UiState,
+} from '../shared/contracts';
 import { icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call, getNativeBridge, safeUuid } from './rpc-client.js';
 
@@ -322,13 +337,14 @@ const reminderScheduleText: Partial<Record<Category, string>> = {
   meeting: '2 meeting reminders (8:00 PM IST evening before & 8:00 AM IST day of)',
 };
 
-type View = 'Dashboard' | 'Tasks' | 'Chat' | 'Replies' | 'Accounts' | 'Routing' | 'Activity' | 'Settings';
-const views: View[] = ['Dashboard', 'Tasks', 'Chat', 'Replies', 'Accounts', 'Routing', 'Activity', 'Settings'];
+type View = 'Dashboard' | 'Tasks' | 'Chat' | 'Replies' | 'Routines' | 'Accounts' | 'Routing' | 'Activity' | 'Settings';
+const views: View[] = ['Dashboard', 'Tasks', 'Chat', 'Replies', 'Routines', 'Accounts', 'Routing', 'Activity', 'Settings'];
 const viewIcons: Record<View, IconName> = {
   Dashboard: 'dashboard',
   Tasks: 'tasks',
   Chat: 'chat',
   Replies: 'replies',
+  Routines: 'calendar',
   Accounts: 'accounts',
   Routing: 'routing',
   Activity: 'activity',
@@ -339,16 +355,18 @@ const viewEyebrows: Record<View, string> = {
   Tasks: 'Official deadlines · separate personal plans',
   Chat: 'AI agent · saved privately across devices',
   Replies: 'Your words · explicit exact-version send',
+  Routines: 'Background schedule · drafts only',
   Accounts: 'Explicit grants · safe defaults',
   Routing: 'Overrides → priority rules → account defaults',
   Activity: 'Immutable workspace log · no credentials shown',
-  Settings: 'Preferences · BYOK AI provider · portable backup',
+  Settings: 'Preferences · encrypted vault · BYOK AI · backup',
 };
 const viewHeadings: Record<View, string> = {
   Dashboard: 'Your Living Orbit',
   Tasks: 'Tasks & Triage',
   Chat: 'AI Agent Chat',
   Replies: 'Replies',
+  Routines: 'Scheduled Routines',
   Accounts: 'Connected Orbit',
   Routing: 'Routing',
   Activity: 'Activity',
@@ -896,6 +914,80 @@ function getAiSettings(s: UiState): SettingsWithAi {
   return s.settings as SettingsWithAi;
 }
 
+function getAiKeyMetaList(s: UiState): AiKeyPoolEntryMeta[] {
+  const ai = getAiStatus(s);
+  const catalog = resolveProviderCatalog(ai);
+  if (Array.isArray(s.aiKeyMeta) && s.aiKeyMeta.length) {
+    const byId = new Map<AiProviderId, AiKeyPoolEntryMeta>();
+    s.aiKeyMeta.forEach(entry => byId.set(entry.provider, entry));
+    return catalog.map(c => {
+      const found = byId.get(c.id);
+      if (found) return found;
+      return {
+        provider: c.id,
+        configured: false,
+        keyCount: 0,
+        tier: 'free',
+        baseUrlConfigured: false,
+        source: 'none',
+        freePlanConfirmed: false,
+        paygConfirmed: false,
+      };
+    });
+  }
+  const configuredSet = new Set<AiProviderId>(ai?.configuredProviders ?? []);
+  (ai?.providers ?? []).forEach(pv => {
+    if (pv.configured) configuredSet.add(pv.id);
+  });
+  if (configuredSet.size === 0 && s.app.aiConfigured && ai?.provider) {
+    configuredSet.add(ai.provider);
+  }
+  return catalog.map(c => {
+    const isConfigured = configuredSet.has(c.id);
+    return {
+      provider: c.id,
+      configured: isConfigured,
+      keyCount: isConfigured ? 1 : 0,
+      tier: ai?.provider === c.id ? ai.tier : 'free',
+      model: ai?.provider === c.id ? ai.model : undefined,
+      baseUrlConfigured: c.id === 'custom' ? Boolean(ai?.customBaseUrlConfigured) : false,
+      source: isConfigured ? 'server_env' : 'none',
+      freePlanConfirmed: ai?.provider === c.id ? ai.freePlanConfirmed : false,
+      paygConfirmed: ai?.provider === c.id ? ai.paygConfirmed : false,
+    };
+  });
+}
+
+function getRoutinesList(s: UiState): ScheduledRoutine[] {
+  return Array.isArray(s.routines) ? s.routines : [];
+}
+
+const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAY_FULL_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function formatRoutineSchedule(r: ScheduledRoutine): string {
+  const tz = r.timeZone || state?.settings.timeZone || 'UTC';
+  if (r.frequency === 'weekdays') return `Weekdays · ${r.timeOfDay} · ${tz}`;
+  if (r.frequency === 'weekly') return `Weekly · ${WEEKDAY_NAMES[r.dayOfWeek ?? 1] ?? 'Mon'} · ${r.timeOfDay} · ${tz}`;
+  return `Daily · ${r.timeOfDay} · ${tz}`;
+}
+
+function splitApiKeysInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  raw
+    .split(/[\r\n,]+/)
+    .map(part => part.trim())
+    .filter(Boolean)
+    .forEach(part => {
+      if (!seen.has(part)) {
+        seen.add(part);
+        out.push(part);
+      }
+    });
+  return out;
+}
+
 function isAiLiveConfigured(s: UiState): boolean {
   const ai = getAiStatus(s);
   return Boolean(ai ? ai.configured : s.app.aiConfigured);
@@ -1011,6 +1103,7 @@ function render() {
   const s = state;
   const reviewCount = s.tasks.filter(isReviewTask).length;
   const draftCount = s.drafts.filter(d => d.status === 'draft').length;
+  const enabledRoutineCount = getRoutinesList(s).filter(r => r.enabled).length;
   const syncInfo = latestSyncSummary(s);
   const initial = s.app.owner[0]?.toUpperCase() || 'O';
   const isChatView = view === 'Chat';
@@ -1048,7 +1141,7 @@ function render() {
     const pill = el('span', 'sync-pill');
     add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
     add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
-    if (view !== 'Tasks') {
+    if (view !== 'Tasks' && view !== 'Routines') {
       const quickAdd = button('', () => taskDialog(), 'button primary', 'Quick task');
       quickAdd.append(icon('plus', 15), el('span', '', 'Quick task'));
       actions.append(quickAdd);
@@ -1090,6 +1183,9 @@ function render() {
       break;
     case 'Replies':
       replies(content);
+      break;
+    case 'Routines':
+      routinesView(content);
       break;
     case 'Accounts':
       accounts(content);
@@ -1173,6 +1269,7 @@ function render() {
       primaryNav,
       mkDrawerNavBtn('Accounts', 'Accounts'),
       mkDrawerNavBtn('Replies', 'Pending Drafts', draftCount, 'purple'),
+      mkDrawerNavBtn('Routines', 'Routines', enabledRoutineCount, 'teal'),
       mkDrawerNavBtn('Settings', 'AI & Settings')
     );
 
@@ -3410,6 +3507,660 @@ function activity(host: HTMLElement) {
   host.append(p);
 }
 
+function routinesView(host: HTMLElement) {
+  const s = state!;
+  const items = getRoutinesList(s);
+
+  if (!s.settings.automationEnabled) {
+    const banner = el('section', 'routine-banner');
+    banner.dataset.testid = 'routine-automation-banner';
+    const copy = el('div', 'routine-banner-copy');
+    add(
+      copy,
+      el('strong', 'routine-banner-title', 'Background automation is off'),
+      el(
+        'p',
+        'small',
+        'Routines run automatically every 10 minutes via background scheduler when Automation is ON. Emails are drafted only — never sent automatically.'
+      )
+    );
+    const acts = el('div', 'routine-banner-actions');
+    add(
+      acts,
+      button(
+        'Enable Automation',
+        () =>
+          perform(
+            'settings.save',
+            { settings: { ...s.settings, automationEnabled: true } },
+            undefined,
+            'Automation enabled. Scheduled routines will run automatically.'
+          ),
+        'button primary compact'
+      ),
+      button('Open Settings', () => navigate('Settings'), 'button secondary compact')
+    );
+    add(banner, copy, acts);
+    host.append(banner);
+  }
+
+  const toolbar = el('div', 'section-toolbar');
+  add(
+    toolbar,
+    el(
+      'p',
+      'muted',
+      'Saved prompts run on your chosen local schedule when Automation is ON. Emails are drafted only — never sent automatically.'
+    ),
+    button(
+      'New routine',
+      () => routineDialog(),
+      'button primary'
+    )
+  );
+  host.append(toolbar);
+
+  const listPanel = el('section', 'panel routine-list-panel');
+  if (!items.length) {
+    const emptyBox = empty(
+      'No scheduled routines yet',
+      'Create a daily, weekday, or weekly routine to check unread mail, summarize Classroom, or update Calendar automatically.',
+      'calendar'
+    );
+    const ctaWrap = el('div', 'form-actions');
+    ctaWrap.style.justifyContent = 'center';
+    ctaWrap.style.marginTop = '12px';
+    ctaWrap.append(button('Create first routine', () => routineDialog(), 'button primary compact'));
+    emptyBox.append(ctaWrap);
+    listPanel.append(emptyBox);
+    host.append(listPanel);
+    return;
+  }
+
+  const list = el('div', 'routine-list');
+  items.forEach(r => {
+    const row = el('article', `routine-row ${r.enabled ? '' : 'disabled'}`.trim());
+    row.dataset.routineId = r.id;
+
+    const head = el('div', 'routine-row-head');
+    const copy = el('div', 'routine-row-copy');
+    const titleLine = el('div', 'routine-title-line');
+    add(
+      titleLine,
+      el('h3', 'routine-title', r.title),
+      badge(r.enabled ? 'Enabled' : 'Disabled', r.enabled ? 'teal' : '')
+    );
+    const sched = el('p', 'routine-schedule', formatRoutineSchedule(r));
+    add(copy, titleLine, sched);
+
+    const toggleWrap = el('label', 'routine-toggle-wrap');
+    const toggleInput = el('input', 'toggle-input');
+    toggleInput.type = 'checkbox';
+    toggleInput.checked = r.enabled;
+    toggleInput.setAttribute('aria-label', `${r.enabled ? 'Disable' : 'Enable'} ${r.title}`);
+    toggleInput.addEventListener('change', () => {
+      const nextEnabled = toggleInput.checked;
+      perform(
+        'routine.save',
+        {
+          id: r.id,
+          version: r.version,
+          title: r.title,
+          prompt: r.prompt,
+          enabled: nextEnabled,
+          frequency: r.frequency,
+          timeOfDay: r.timeOfDay,
+          ...(r.frequency === 'weekly' ? { dayOfWeek: r.dayOfWeek ?? 1 } : {}),
+          timeZone: r.timeZone,
+          ...(r.allowedConnectionIds ? { allowedConnectionIds: r.allowedConnectionIds } : {}),
+        },
+        undefined,
+        nextEnabled ? `Enabled "${r.title}".` : `Disabled "${r.title}".`
+      );
+    });
+    add(toggleWrap, el('span', '', r.enabled ? 'On' : 'Off'), toggleInput);
+    add(head, copy, toggleWrap);
+
+    const promptText = el('p', 'routine-prompt', r.prompt);
+
+    const statusLine = el('div', 'routine-status-line');
+    const dotTone = r.lastRunStatus === 'success' ? 'success' : r.lastRunStatus === 'error' ? 'error' : r.lastRunStatus === 'skipped' ? 'skipped' : '';
+    const dot = el('span', `routine-status-dot ${dotTone}`.trim());
+    const statusText = r.lastRunStatus
+      ? `${r.lastRunStatus.toUpperCase()}${r.lastRunAt ? ` · ${dateLabel(r.lastRunAt)}` : ''}${r.lastRunSummary ? ` · ${r.lastRunSummary}` : ''}`
+      : 'Not run yet';
+    add(statusLine, dot, el('span', '', statusText));
+
+    const foot = el('div', 'routine-row-foot');
+    const scopeText =
+      r.allowedConnectionIds && r.allowedConnectionIds.length
+        ? `Scope: ${r.allowedConnectionIds.map(id => accountName(id)).join(', ')}`
+        : 'Scope: All active accounts';
+    const actions = el('div', 'routine-actions');
+    const runBtn = button(
+      'Run now',
+      () => {
+        perform(
+          'routine.runNow',
+          { id: r.id },
+          value => {
+            const val = value as { routine?: ScheduledRoutine; message?: ChatMessage } | undefined;
+            if (val?.routine?.conversationId) {
+              selectedChat = val.routine.conversationId;
+            }
+          },
+          `Ran "${r.title}". Review results in Chat.`
+        );
+      },
+      'button secondary compact'
+    );
+    const editBtn = button('Edit', () => routineDialog(r), 'button secondary compact');
+    const deleteBtn = button(
+      'Delete',
+      () => {
+        const d = modal('Delete this routine?');
+        const acts = el('div', 'modal-actions');
+        add(
+          acts,
+          button('Cancel', () => d.close(), 'button secondary'),
+          button(
+            'Delete routine',
+            () => {
+              d.close();
+              perform('routine.delete', { id: r.id, version: r.version }, undefined, `Deleted "${r.title}".`);
+            },
+            'button danger'
+          )
+        );
+        add(
+          d,
+          el('p', '', r.title),
+          el('p', 'muted', 'Scheduled execution for this routine will stop immediately. Existing chat messages remain saved.'),
+          acts
+        );
+      },
+      'button danger compact'
+    );
+    add(actions, runBtn, editBtn, deleteBtn);
+    add(foot, el('span', 'routine-scope-meta', scopeText), actions);
+
+    add(row, head, promptText, statusLine, foot);
+    list.append(row);
+  });
+
+  listPanel.append(list);
+  host.append(listPanel);
+}
+
+function routineDialog(existing?: ScheduledRoutine) {
+  const s = state!;
+  const isEdit = Boolean(existing);
+  const d = modal(isEdit ? 'Edit routine' : 'New scheduled routine');
+  const form = el('form', 'form-stack');
+
+  const title = field('Routine title', 'text', existing?.title || '', true, 'e.g. Morning briefing');
+  title.input.maxLength = 80;
+  const prompt = area(
+    'Prompt',
+    existing?.prompt || '',
+    4,
+    'Check my unread mail and update Calendar'
+  );
+  prompt.input.required = true;
+  prompt.input.maxLength = 1500;
+
+  const freq = select(
+    'Frequency',
+    [
+      { value: 'daily', text: 'Daily' },
+      { value: 'weekdays', text: 'Weekdays (Mon–Fri)' },
+      { value: 'weekly', text: 'Weekly' },
+    ],
+    existing?.frequency || 'daily'
+  );
+  const dayOfWeek = select(
+    'Day of week',
+    WEEKDAY_FULL_NAMES.map((label, idx) => ({ value: String(idx), text: label })),
+    String(existing?.dayOfWeek ?? 1)
+  );
+  const timeInput = field('Time', 'time', existing?.timeOfDay || '08:00', true);
+  const timeZoneInput = field('Time zone', 'text', existing?.timeZone || s.settings.timeZone || 'UTC', true, 'Asia/Kolkata');
+
+  const syncDayVisibility = () => {
+    dayOfWeek.wrap.hidden = freq.input.value !== 'weekly';
+  };
+  freq.input.addEventListener('change', syncDayVisibility);
+  syncDayVisibility();
+
+  const schedGrid = el('div', 'routine-form-grid');
+  add(schedGrid, freq.wrap, timeInput.wrap);
+
+  const enabledToggle = toggleCard(
+    'Routine enabled',
+    'Runs automatically when Automation is enabled in Settings.',
+    existing?.enabled ?? true
+  );
+
+  const activeAccounts = s.accounts.filter(a => a.status === 'active' && !a.paused);
+  const scopeBox = el('fieldset', 'source-options');
+  scopeBox.append(el('legend', '', 'Account scope (none selected means all active accounts)'));
+  const scopeChecks = activeAccounts.map(a => ({
+    id: a.id,
+    ...check(`${a.label ? `${a.label} · ` : ''}${a.email}`, Boolean(existing?.allowedConnectionIds?.includes(a.id))),
+  }));
+  if (scopeChecks.length) {
+    scopeChecks.forEach(c => scopeBox.append(c.wrap));
+  } else {
+    scopeBox.append(el('p', 'xs subtle', 'No active unpaused accounts connected yet.'));
+  }
+
+  const actions = el('div', 'modal-actions');
+  add(
+    actions,
+    button('Cancel', () => d.close(), 'button secondary'),
+    formSubmit(form, 'Save routine', () => {
+      const cleanTitle = title.input.value.trim();
+      const cleanPrompt = prompt.input.value.trim();
+      const cleanTime = timeInput.input.value.trim();
+      const cleanTz = timeZoneInput.input.value.trim();
+      if (!cleanTitle || !cleanPrompt) {
+        showError('Enter both a title and a prompt for this routine.');
+        return;
+      }
+      if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(cleanTime)) {
+        showError('Enter a valid 24-hour time (HH:MM).');
+        return;
+      }
+      try {
+        new Intl.DateTimeFormat('en', { timeZone: cleanTz }).format();
+      } catch {
+        showError('Enter a valid IANA time zone, such as Asia/Kolkata.');
+        return;
+      }
+      const selectedIds = scopeChecks.filter(c => c.input.checked).map(c => c.id);
+      const chosenFreq = freq.input.value as RoutineFrequency;
+      const payload: Record<string, unknown> = {
+        ...(existing ? { id: existing.id, version: existing.version } : {}),
+        title: cleanTitle,
+        prompt: cleanPrompt,
+        enabled: enabledToggle.input.checked,
+        frequency: chosenFreq,
+        timeOfDay: cleanTime,
+        ...(chosenFreq === 'weekly' ? { dayOfWeek: Number(dayOfWeek.input.value) } : {}),
+        timeZone: cleanTz,
+        ...(selectedIds.length ? { allowedConnectionIds: selectedIds } : { allowedConnectionIds: [] }),
+      };
+      perform(
+        'routine.save',
+        payload,
+        () => d.close(),
+        isEdit ? `Updated "${cleanTitle}".` : `Created "${cleanTitle}".`
+      );
+    })
+  );
+
+  add(
+    form,
+    title.wrap,
+    prompt.wrap,
+    schedGrid,
+    dayOfWeek.wrap,
+    timeZoneInput.wrap,
+    enabledToggle.wrap,
+    scopeBox,
+    el('p', 'xs subtle', 'Safety note: Routines run read, calendar-write (writable calendars only), and email-draft tools only. Emails are never sent automatically.'),
+    actions
+  );
+  d.append(form);
+  title.input.focus();
+}
+
+function openApiKeyVaultDialog(presetProvider?: AiProviderId) {
+  const s = state!;
+  const ai = getAiStatus(s);
+  const catalog = resolveProviderCatalog(ai);
+  const metaList = getAiKeyMetaList(s);
+  const initialId: AiProviderId = presetProvider || ai?.provider || 'gemini';
+  const existingMeta = metaList.find(m => m.provider === initialId);
+
+  const d = modal('Save encrypted API key');
+  const form = el('form', 'form-stack');
+
+  const providerSel = select(
+    'Provider',
+    catalog.map(c => ({ value: c.id, text: c.label })),
+    initialId
+  );
+  providerSel.input.setAttribute('aria-label', 'Vault provider');
+
+  const keysField = el('label', 'field');
+  const keysInput = el('input');
+  keysInput.type = 'password';
+  keysInput.name = 'apiKeys';
+  keysInput.autocomplete = 'new-password';
+  keysInput.required = true;
+  keysInput.placeholder = 'Paste key (comma-separate multiple for failover)';
+  keysInput.addEventListener('paste', e => {
+    const text = e.clipboardData?.getData('text');
+    if (text && /[\r\n]/.test(text)) {
+      e.preventDefault();
+      const normalized = text
+        .split(/[\r\n]+/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .join(', ');
+      const start = keysInput.selectionStart ?? keysInput.value.length;
+      const end = keysInput.selectionEnd ?? keysInput.value.length;
+      keysInput.value = `${keysInput.value.slice(0, start)}${normalized}${keysInput.value.slice(end)}`;
+    }
+  });
+  add(keysField, el('span', 'field-label', 'API key(s)'), keysInput);
+
+  const keysHint = el(
+    'p',
+    'xs subtle',
+    'Paste 1–5 keys separated by commas or newlines for automatic 429/503 quota failover. Keys are encrypted per account with AES-GCM, cleared on submit, and never displayed again.'
+  );
+
+  const baseUrlField = field(
+    'Custom HTTPS Base URL',
+    'url',
+    '',
+    false,
+    'https://api.example.com/v1'
+  );
+  baseUrlField.input.name = 'baseUrl';
+  const baseUrlNote = el(
+    'p',
+    'xs subtle',
+    'Required for Custom OpenAI-compatible endpoints. HTTPS only; private/loopback/metadata IPs are blocked.'
+  );
+
+  const modelField = field(
+    'Model override (optional)',
+    'text',
+    existingMeta?.source === 'user_vault' ? existingMeta.model || '' : '',
+    false,
+    'Leave blank for provider default'
+  );
+  modelField.input.name = 'model';
+
+  const tierSel = select(
+    'Billing tier',
+    [
+      { value: 'free', text: 'Free plan' },
+      { value: 'byok_payg', text: 'Personal pay-as-you-go' },
+    ],
+    existingMeta?.source === 'user_vault' ? existingMeta.tier : 'free'
+  );
+  tierSel.input.setAttribute('aria-label', 'Vault billing tier');
+
+  const confirmWrap = el('label', 'check');
+  const confirmInput = el('input');
+  confirmInput.type = 'checkbox';
+  confirmInput.checked = false;
+  const confirmText = el('span', '', '');
+  add(confirmWrap, confirmInput, confirmText);
+
+  const syncVaultFormVisibility = () => {
+    const isCustom = providerSel.input.value === 'custom';
+    baseUrlField.wrap.hidden = !isCustom;
+    baseUrlField.input.required = isCustom;
+    baseUrlNote.hidden = !isCustom;
+    const isPayg = tierSel.input.value === 'byok_payg';
+    confirmText.textContent = isPayg
+      ? 'I confirm this key uses personal pay-as-you-go billing on my provider account.'
+      : 'I confirm this key is on a free plan (zero silent paid fallback).';
+  };
+  providerSel.input.addEventListener('change', () => {
+    const nextMeta = metaList.find(m => m.provider === providerSel.input.value);
+    modelField.input.value = nextMeta?.source === 'user_vault' ? nextMeta.model || '' : '';
+    if (nextMeta?.source === 'user_vault') tierSel.input.value = nextMeta.tier;
+    confirmInput.checked = false;
+    syncVaultFormVisibility();
+  });
+  tierSel.input.addEventListener('change', () => {
+    confirmInput.checked = false;
+    syncVaultFormVisibility();
+  });
+  syncVaultFormVisibility();
+
+  const note = el(
+    'p',
+    'xs vault-dialog-note',
+    'Your keys stay inside the server-side encrypted vault scoped strictly to your signed-in account. Saving replaces any previously stored keys for this provider.'
+  );
+
+  const actions = el('div', 'modal-actions');
+  add(
+    actions,
+    button('Cancel', () => {
+      keysInput.value = '';
+      d.close();
+    }, 'button secondary'),
+    formSubmit(form, 'Save key securely', () => {
+      const providerId = providerSel.input.value as AiProviderId;
+      const parsedKeys = splitApiKeysInput(keysInput.value);
+      // Clear secret input immediately on submit before any async work.
+      keysInput.value = '';
+
+      if (!parsedKeys.length) {
+        showError('Enter at least one valid API key.');
+        return;
+      }
+      if (parsedKeys.length > 5) {
+        showError('Enter at most 5 API keys per provider.');
+        return;
+      }
+      if (parsedKeys.some(k => k.length < 6 || k.length > 512)) {
+        showError('Each API key must be between 6 and 512 characters.');
+        return;
+      }
+      const cleanBaseUrl = baseUrlField.input.value.trim();
+      if (providerId === 'custom' && !cleanBaseUrl.startsWith('https://')) {
+        showError('Custom endpoints require an https:// Base URL.');
+        return;
+      }
+      const cleanModel = modelField.input.value.trim();
+      if (cleanModel && !MODEL_ID_PATTERN.test(cleanModel)) {
+        showError('Enter a valid model ID or leave it blank.');
+        return;
+      }
+      const chosenTier = tierSel.input.value as AiBillingTier;
+      if (!confirmInput.checked) {
+        showError(
+          chosenTier === 'byok_payg'
+            ? 'Confirm personal pay-as-you-go billing before saving.'
+            : 'Confirm free-plan usage before saving.'
+        );
+        return;
+      }
+      const label = getCatalogEntry(providerId, ai).label;
+      perform(
+        'ai.key.save',
+        {
+          provider: providerId,
+          apiKeys: parsedKeys,
+          ...(providerId === 'custom' ? { baseUrl: cleanBaseUrl } : {}),
+          ...(cleanModel ? { model: cleanModel } : {}),
+          tier: chosenTier,
+          freePlanConfirmed: chosenTier === 'free',
+          paygConfirmed: chosenTier === 'byok_payg',
+        },
+        () => d.close(),
+        `Saved ${parsedKeys.length} encrypted key${parsedKeys.length === 1 ? '' : 's'} for ${label}.`
+      );
+    })
+  );
+
+  d.addEventListener('close', () => {
+    keysInput.value = '';
+  });
+
+  add(
+    form,
+    providerSel.wrap,
+    keysField,
+    keysHint,
+    baseUrlField.wrap,
+    baseUrlNote,
+    modelField.wrap,
+    tierSel.wrap,
+    confirmWrap,
+    note,
+    actions
+  );
+  d.append(form);
+  keysInput.focus();
+}
+
+function buildApiKeyVaultPanel(s: UiState): HTMLElement {
+  const ai = getAiStatus(s);
+  const metaList = getAiKeyMetaList(s);
+  const isDemo = s.app.mode === 'demo';
+  const vaultEntries = metaList.filter(m => m.source === 'user_vault');
+  const serverEntries = metaList.filter(m => m.source === 'server_env');
+  const unsetEntries = metaList.filter(m => m.source === 'none');
+
+  const card = el('section', 'panel vault-card');
+  card.id = 'api-key-vault-card';
+
+  const head = el('div', 'vault-card-head');
+  const headLeft = el('div', 'vault-card-head-left');
+  const tile = el('div', 'cat-tile agent-tile');
+  tile.append(icon('shield', 18));
+  const headCopy = el('div');
+  add(
+    headCopy,
+    el('p', 'eyebrow', 'Encrypted Per-User Vault'),
+    el('h2', '', 'Your API Keys (Encrypted Vault)')
+  );
+  add(headLeft, tile, headCopy);
+
+  const headActions = el('div', 'vault-card-actions');
+  const statusBadge = isDemo
+    ? badge('DEMO', 'amber')
+    : badge(
+        vaultEntries.length ? `${vaultEntries.length} saved in vault` : 'No vault keys',
+        vaultEntries.length ? 'teal' : ''
+      );
+  const addKeyBtn = button('Add API key', () => openApiKeyVaultDialog(), 'button primary compact');
+  addKeyBtn.disabled = isDemo;
+  add(headActions, statusBadge, addKeyBtn);
+  add(head, headLeft, headActions);
+  card.append(head);
+
+  if (isDemo) {
+    const demoNote = el(
+      'div',
+      'alert warn',
+      'Demo mode: encrypted per-user API key storage is available in live deployments only. No keys are accepted or stored here.'
+    );
+    demoNote.style.marginBottom = '0';
+    card.append(demoNote);
+  } else {
+    card.append(
+      el(
+        'p',
+        'small muted vault-intro',
+        'Paste your own provider keys encrypted per account with AES-GCM. Keys never appear again in the UI, exports, activity logs, or Google Sheets.'
+      )
+    );
+  }
+
+  const renderGroup = (title: string, entries: AiKeyPoolEntryMeta[]) => {
+    if (!entries.length) return;
+    const group = el('div', 'vault-group');
+    group.append(el('p', 'vault-group-label', title));
+    const list = el('div', 'vault-list');
+
+    entries.forEach(entry => {
+      const cat = getCatalogEntry(entry.provider, ai);
+      const row = el('div', `vault-row ${entry.source === 'user_vault' ? 'in-vault' : ''}`.trim());
+      row.dataset.vaultProvider = entry.provider;
+
+      const main = el('div', 'vault-row-main');
+      const titleRow = el('div', 'vault-row-title');
+      add(titleRow, el('span', 'vault-provider-name', cat.label));
+      if (entry.source === 'user_vault') {
+        add(titleRow, badge(entry.tier === 'byok_payg' ? 'BYOK pay-as-you-go' : 'Free plan', 'teal'));
+        if (entry.provider === 'custom' && entry.baseUrlConfigured) {
+          titleRow.append(badge('Custom URL set', 'blue'));
+        }
+      } else if (entry.source === 'server_env') {
+        titleRow.append(badge('Server default', 'blue'));
+      }
+
+      const metaText =
+        entry.source === 'user_vault'
+          ? `Saved in your vault · ${entry.keyCount} ${entry.keyCount === 1 ? 'key' : 'keys'}${entry.model ? ` · ${entry.model}` : ''}`
+          : entry.source === 'server_env'
+            ? 'Server default'
+            : 'Not configured';
+      add(main, titleRow, el('span', 'vault-row-meta', metaText));
+
+      const acts = el('div', 'vault-row-actions');
+      const editBtn = button(
+        entry.source === 'user_vault' ? 'Update' : entry.source === 'server_env' ? 'Override' : 'Add key',
+        () => openApiKeyVaultDialog(entry.provider),
+        'button secondary compact',
+        `${entry.source === 'user_vault' ? 'Update' : 'Add'} ${cat.label} API key`
+      );
+      editBtn.disabled = isDemo;
+      acts.append(editBtn);
+
+      if (entry.source === 'user_vault') {
+        const removeBtn = button(
+          'Remove',
+          () => {
+            const d = modal(`Remove ${cat.label} key?`);
+            const modalActs = el('div', 'modal-actions');
+            add(
+              modalActs,
+              button('Cancel', () => d.close(), 'button secondary'),
+              button(
+                'Remove key',
+                () => {
+                  d.close();
+                  perform('ai.key.remove', { provider: entry.provider }, undefined, `Removed saved ${cat.label} key(s) from your vault.`);
+                },
+                'button danger'
+              )
+            );
+            add(
+              d,
+              el(
+                'p',
+                'muted',
+                `OrbitDesk will delete your encrypted ${cat.label} key(s) from your vault. If a server default exists, it will fall back to that.`
+              ),
+              modalActs
+            );
+          },
+          'button danger compact',
+          `Remove ${cat.label} API key`
+        );
+        removeBtn.disabled = isDemo;
+        acts.append(removeBtn);
+      }
+
+      add(row, main, acts);
+      list.append(row);
+    });
+
+    group.append(list);
+    groupsWrap.append(group);
+  };
+
+  const groupsWrap = el('div', 'vault-groups');
+  renderGroup('Saved in your vault', vaultEntries);
+  renderGroup('Server default', serverEntries);
+  renderGroup('Not configured', unsetEntries);
+  card.append(groupsWrap);
+
+  return card;
+}
+
 function settings(host: HTMLElement) {
   const s = state!;
   const ai = getAiStatus(s);
@@ -3767,7 +4518,8 @@ function settings(host: HTMLElement) {
   add(data, importForm, preview, el('p', 'xs subtle', 'Imports never authorize sends. Imported tasks may need review before automation.'));
 
   add(grid, p, data);
-  host.append(aiCard, grid);
+  const vaultCard = buildApiKeyVaultPanel(s);
+  host.append(vaultCard, aiCard, grid);
 
   if (focusAiSettings) {
     focusAiSettings = false;

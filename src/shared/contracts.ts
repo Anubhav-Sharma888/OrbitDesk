@@ -11,7 +11,10 @@ export interface Conversation {id:string;title:string;version:number;createdAt:s
 export type AiProviderId = 'gemini'|'openai'|'anthropic'|'groq'|'openrouter'|'deepseek'|'mistral'|'xai'|'together'|'fireworks'|'custom';
 export type AiBillingTier = 'free'|'byok_payg';
 export interface AiProviderStatusItem {id:AiProviderId;label:string;defaultModel:string;models:string[];keyProperty:string;configured:boolean;supportsFreeTier:boolean;requiresBaseUrl?:boolean}
+export interface AiKeyPoolEntryMeta {provider:AiProviderId;configured:boolean;keyCount:number;tier:AiBillingTier;model?:string;baseUrlConfigured:boolean;source:'user_vault'|'server_env'|'none';freePlanConfirmed:boolean;paygConfirmed:boolean;updatedAt?:string}
 export interface AiStatus {provider:AiProviderId;model:string;tier:AiBillingTier;configured:boolean;freePlanConfirmed:boolean;paygConfirmed:boolean;availableModels:string[];configuredProviders:AiProviderId[];managedPaygAvailable:false;providers?:AiProviderStatusItem[];customBaseUrlConfigured?:boolean}
+export type RoutineFrequency = 'daily'|'weekdays'|'weekly';
+export interface ScheduledRoutine {id:string;version:number;title:string;prompt:string;enabled:boolean;frequency:RoutineFrequency;timeOfDay:string;dayOfWeek?:number;timeZone:string;allowedConnectionIds?:string[];conversationId?:string;lastRunAt?:string;lastRunDateKey?:string;lastRunStatus?:'success'|'error'|'skipped';lastRunSummary?:string;createdAt:string;updatedAt:string}
 export interface AgentToolTrace {id:string;tool:string;args:Record<string,unknown>;summary:string;status:'ok'|'error'|'needs_confirmation'}
 export type AgentPendingAction =
  | {kind:'confirm_send_draft';draftId:string;to:string[];subject:string;bodyPreview:string;version:number;gmailDraftId?:string;gmailDraftUrl?:string}
@@ -26,7 +29,7 @@ export interface CalendarView {connectionId:string;id:string;summary:string;acce
 export interface SourceItem {connectionId:string;id:string;type:'gmail'|'classroom';title:string;text:string;receivedAt:string;updatedAt:string;url?:string;sender?:string;threadId?:string;rfcMessageId?:string;references?:string;courseId?:string;courseworkId?:string;officialDue?:Due;submissionState?:string}
 export interface Activity {id:string;at:string;kind:string;message:string;status:'success'|'pending'|'blocked'|'unknown'|'error'}
 export interface Settings {timeZone:string;automationEnabled:boolean;aiEnabled:boolean;aiConsent:boolean;accountDefaults:Record<string,RouteDecision>;retentionDays:number;remindersCalendar?:Destination|null;aiProvider?:AiProviderId;aiModel?:string;aiBillingTier?:AiBillingTier;aiAutoExtract?:boolean}
-export interface UiState {app:{mode:'demo'|'live';owner:string;storageReady:boolean;aiConfigured:boolean;setupRequired:string[];ai?:AiStatus};settings:Settings;accounts:ConnectionView[];calendars:CalendarView[];tasks:Task[];conversations:Conversation[];messages:ChatMessage[];drafts:ReplyDraft[];routes:RoutingRule[];activity:Activity[];sources:SourceItem[];categoryRules?:CategoryRule[]}
+export interface UiState {app:{mode:'demo'|'live';owner:string;storageReady:boolean;aiConfigured:boolean;setupRequired:string[];ai?:AiStatus};settings:Settings;accounts:ConnectionView[];calendars:CalendarView[];tasks:Task[];conversations:Conversation[];messages:ChatMessage[];drafts:ReplyDraft[];routes:RoutingRule[];activity:Activity[];sources:SourceItem[];categoryRules?:CategoryRule[];routines?:ScheduledRoutine[];aiKeyMeta?:AiKeyPoolEntryMeta[]}
 export interface Command {type:string;requestId:string;payload:Record<string,unknown>}
 export type RpcResponse = {ok:true;state:UiState;value?:unknown}|{ok:false;error:{code:string;message:string};state?:UiState};
 export interface RecordRow<T=unknown> {kind:string;id:string;version:number;updatedAt:string;data:T}
