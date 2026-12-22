@@ -153,16 +153,17 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
   - Add `listClassroomLiveAsync({ accessToken, connectionId, maxCourses?, maxCourseworkPerCourse?, courseQuery? })`: fetches active courses (preserving `courseName`), published coursework including `description` (up to 8 KB), `dueDate`/`dueTime`, `materials` (Drive files, links, Forms, YouTube), `alternateLink`, and batched `courseWork/-/studentSubmissions?userId=me&pageSize=100` including `state` and `late`.
 - **Calendar live read & direct upsert:**
   - Add `listCalendarEventsLiveAsync({ accessToken, connectionId, calendarId, timeMin?, timeMax?, query?, limit? })`: `GET /calendar/v3/calendars/{calendarId}/events?singleEvents=true&orderBy=startTime`.
-  - Reuse `upsertCalendarEventAsync` for `calendar_upsert_event_live`, generating a deterministic managed event ID when creating from chat (or accepting an explicit `eventId` + `etag` when updating an existing OrbitDesk-managed event), enforcing `writable === true` (`owner`/`writer`), `extendedProperties.private.orbitdesk = 'v1'`, and no-guest/no-conference/no-recurrence rules. Return `htmlLink` from Google Calendar response.
+  - Reuse `upsertCalendarEventAsync` for **creating** new events from Chat (and updating existing OrbitDesk-managed `orbitdesk: 'v1'` events), generating a deterministic managed event ID, enforcing `writable === true` (`owner`/`writer`), `extendedProperties.private.orbitdesk = 'v1'`, and no-guest/no-conference/no-recurrence rules. Return `htmlLink` from Google Calendar response.
+  - Add `patchCalendarEventLiveAsync({ accessToken, connectionId, calendarId, eventId, etag?, patch })` for explicit Chat-requested **updates to manually created (non-OrbitDesk) events**: verifies `writable === true` (`owner`/`writer`), fetches the current event and enforces `If-Match: etag` CAS, refuses events with attendees/guests, conferencing, or recurrence (`UNSUPPORTED_EVENT`), patches only user-requested fields (`summary`, `description`, `start`, `end`) without clobbering existing `extendedProperties`, and returns `htmlLink` + `calendar_event_saved` card + toast. Automated background sync remains strictly locked to `assertCalendarOwnership`.
 
 - **Draft send semantics when `gmailDraftId` is present (`executeConfirmedDraftSend`):** *(Design call)*
   - Before calling `messages/send`, if `draft.gmailDraftId` exists and the account holds `gmail.compose`, fetch `GET /gmail/v1/users/me/drafts/{gmailDraftId}` to confirm the draft was not edited in Gmail since OrbitDesk locked its D1 snapshot.
   - If it still matches (`to`, `subject`, `body`), send OrbitDesk's locked D1 snapshot via `POST /gmail/v1/users/me/messages/send` and best-effort delete the matching Gmail draft (`DELETE /gmail/v1/users/me/drafts/{gmailDraftId}`) so no orphan duplicate remains in Gmail.
   - If the Gmail draft diverged (or was deleted externally), fail closed with `DRAFT_DIVERGED` and direct the user to either review/update in OrbitDesk or send directly in Gmail via **"Open in Gmail Drafts"**. This preserves OrbitDesk's exact-approved-version invariant.
 - **Inline "Approve & Send" UX:** *(Design call)* Clicking **"Approve & Send"** on the inline chat `confirm_send_draft` card opens the full-body confirmation modal **without leaving Chat** (displaying the complete `ReplyDraft` recipients, subject, and full body from state + the required *"I authorize this exact message"* checkbox) rather than sending immediately from the 280-char preview.
-- **Calendar ownership & duplicate prevention (`calendar_upsert_event_live`):** *(Design call for creates; open question below for manual events)*
+- **Calendar ownership & duplicate prevention (`calendar_upsert_event_live`):** *(Design call + owner decision)*
   - Events created from Chat with no OrbitDesk Task still satisfy `extendedProperties.private` (`orbitdesk: 'v1'`, synthetic `taskId: 'chat:' + hash(calendarId + normalizedSummary + startIso)`, `routeKey: connectionId + ':' + calendarId`) so automated task-sync routing remains untouched and repeat chat asks are idempotent.
-  - Whether `calendar_upsert_event_live` should **also** be allowed to modify pre-existing manually created Google Calendar events (not tagged `orbitdesk: 'v1'`) is flagged for owner confirmation in Section 8.
+  - Existing **manually created (non-OrbitDesk)** Google Calendar events may also be updated/rescheduled via the explicit Chat `patchCalendarEventLiveAsync` path (with `writable === true`, `If-Match: etag` CAS, no-guest/no-conference/no-recurrence guards, and preserving existing `extendedProperties`). Automated background sync continues to enforce `assertCalendarOwnership` strictly.
 
 ### 5.4 Subrequest Budget Strategy for 4+ Accounts (`src/edge/worker.ts`)
 - Wrap `fetch` passed to all live tools and LLM calls inside `runEdgeAgentCommand` with a `MAX_AGENT_SUBREQUESTS = 35` counter (leaving 15 subrequests of headroom below Cloudflare Free's 50-subrequest limit).
@@ -210,7 +211,7 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
    - `gmail_read_attachment`: UTF-8 text decode, 2 MB raw cap enforcement, `.docx` XML extraction, multimodal vs text-only handling.
    - `gmail_create_draft`: creates real Gmail Draft when `gmail.compose` is granted, falls back to D1-only draft when only `gmail.send` is present, never calls `messages.send`, always emits `confirm_send_draft`.
    - `classroom_list_live`: returns full descriptions, materials, `submissionState`, `late`, and emits `classroom_turn_in_link` only for un-submitted coursework; verifies zero non-GET Classroom calls.
-   - `calendar_list_events_live` & `calendar_upsert_event_live`: creates/updates on writable calendar, rejects read-only calendar, rejects guests/conferencing/recurrence, emits `calendar_event_saved` with `htmlLink`.
+   - `calendar_list_events_live`, `calendar_upsert_event_live`, & `patchCalendarEventLiveAsync`: creates/updates OrbitDesk-managed events on writable calendar, updates manually created non-OrbitDesk events with `If-Match: etag` CAS without clobbering `extendedProperties`, rejects read-only calendar, rejects guests/conferencing/recurrence, emits `calendar_event_saved` with `htmlLink`, and leaves automated sync `assertCalendarOwnership` intact.
    - Account scoping & budget: fail-closed rejection when `allowedConnectionIds` excludes an account (including `[]`), per-invocation token caching, `MAX_AGENT_SUBREQUESTS` guard across 4+ accounts.
    - OAuth scope mapping test verifying `mail.send` requests `gmail.compose`.
 2. **UI & End-to-End Tests (Playwright):**
@@ -234,7 +235,7 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
 
 ---
 
-## 8. Builder-Check Resolutions & Open Decision
+## 8. Builder-Check Resolutions & Owner Decision
 
 ### Design Calls Settled During Builder Check
 1. **Gmail draft send consistency:** Verify `gmailDraftId` hasn't diverged in Gmail before sending OrbitDesk's locked D1 snapshot via `messages/send`, then best-effort `DELETE` the Gmail draft to avoid orphan duplicates; if edited in Gmail, fail closed with `DRAFT_DIVERGED`.
@@ -242,5 +243,5 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
 3. **Account chip defaults & live-tool exclusivity:** New chats default to all active non-paused accounts ON and persist `allowedConnectionIds` per `Conversation` in D1; legacy D1-only tools (`list_sources`, `create_reply_draft`, `add_to_calendar`) are removed from the live Edge Agent toolset so the agent always uses live tools and filters `list_calendars`/`list_tasks` by `allowedConnectionIds`.
 4. **Chat-created calendar event metadata:** Use synthetic `taskId: 'chat:<hash>'` and `orbitdesk: 'v1'` so existing ownership guards and idempotency stay intact for automated routing.
 
-### Open Question for Owner Before Approval
-- **Editing manually created Google Calendar events from Chat:** Should the Chat agent **only** modify events that OrbitDesk created (`orbitdesk: 'v1'`), or should it **also** be allowed to reschedule/edit events you created manually in Google Calendar (still restricted to writable calendars, no guests/conferencing/recurrence, and still keeping automated background sync strictly OrbitDesk-managed)?
+### Owner Decision
+- **Editing manually created Google Calendar events from Chat (Approved):** The Chat agent **is allowed** to reschedule/edit events created manually in Google Calendar via `patchCalendarEventLiveAsync` (restricted to writable calendars, `If-Match: etag` CAS, no guests/conferencing/recurrence, preserving existing `extendedProperties`). Automated background sync remains strictly locked to OrbitDesk-managed events via `assertCalendarOwnership`.
