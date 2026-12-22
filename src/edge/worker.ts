@@ -1358,42 +1358,58 @@ async function runEdgeAgentCommand(
           const inReplyTo = typeof args.inReplyTo === 'string' ? args.inReplyTo.trim() : '';
           const references = typeof args.references === 'string' ? args.references.trim() : '';
 
-          const { accessToken, grant } = await getCachedToken(connectionId);
-          const hasComposeScope = grant.scopes.includes(GMAIL_COMPOSE_SCOPE);
-
+          if (!allowedSet.has(connectionId)) {
+            throw new AppError('ACCOUNT_SCOPE_FORBIDDEN', `Account "${connectionId}" is not allowed for this conversation.`);
+          }
+          let tokenInfo: { accessToken: string; grant: GoogleGrantRecord } | undefined;
           let gmailDraftId: string | undefined;
           let gmailDraftUrl: string | undefined;
           let syncedThreadId: string | undefined;
           let gmailDraftSynced = false;
           let syncNote: string | undefined;
 
-          if (hasComposeScope) {
-            try {
-              const synced = await createGmailDraftAsync({
-                accessToken,
-                to,
-                subject,
-                body,
-                ...(threadIdArg ? { threadId: threadIdArg } : {}),
-                ...(inReplyTo ? { inReplyTo } : {}),
-                ...(references ? { references } : {}),
-                fetchImpl: budgetedToolFetch,
-              });
-              gmailDraftId = synced.gmailDraftId;
-              gmailDraftUrl = safeHttpsLink(synced.gmailDraftUrl);
-              syncedThreadId = synced.threadId;
-              gmailDraftSynced = true;
-            } catch (err) {
-              if (err instanceof AppError && (err.code === 'REAUTH_REQUIRED' || err.code === 'INSUFFICIENT_SCOPE')) {
-                syncNote = 'Reconnect this Google account to grant Gmail Drafts permission (gmail.compose) and sync this draft into Gmail.';
-              } else if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
-                syncNote = 'Saved locally in OrbitDesk only because the turn subrequest limit was reached.';
-              } else {
-                throw err;
-              }
+          try {
+            tokenInfo = await getCachedToken(connectionId);
+          } catch (err) {
+            if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
+              syncNote = 'Saved locally in OrbitDesk only because the turn subrequest limit was reached.';
+            } else {
+              throw err;
             }
-          } else {
-            syncNote = 'Saved locally in OrbitDesk only. Reconnect this Google account with Gmail Drafts permission (gmail.compose) to sync drafts to Gmail.';
+          }
+
+          if (tokenInfo) {
+            const { accessToken, grant } = tokenInfo;
+            const hasComposeScope = grant.scopes.includes(GMAIL_COMPOSE_SCOPE);
+
+            if (hasComposeScope) {
+              try {
+                const synced = await createGmailDraftAsync({
+                  accessToken,
+                  to,
+                  subject,
+                  body,
+                  ...(threadIdArg ? { threadId: threadIdArg } : {}),
+                  ...(inReplyTo ? { inReplyTo } : {}),
+                  ...(references ? { references } : {}),
+                  fetchImpl: budgetedToolFetch,
+                });
+                gmailDraftId = synced.gmailDraftId;
+                gmailDraftUrl = safeHttpsLink(synced.gmailDraftUrl);
+                syncedThreadId = synced.threadId;
+                gmailDraftSynced = true;
+              } catch (err) {
+                if (err instanceof AppError && (err.code === 'REAUTH_REQUIRED' || err.code === 'INSUFFICIENT_SCOPE')) {
+                  syncNote = 'Reconnect this Google account to grant Gmail Drafts permission (gmail.compose) and sync this draft into Gmail.';
+                } else if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
+                  syncNote = 'Saved locally in OrbitDesk only because the turn subrequest limit was reached.';
+                } else {
+                  throw err;
+                }
+              }
+            } else {
+              syncNote = 'Saved locally in OrbitDesk only. Reconnect this Google account with Gmail Drafts permission (gmail.compose) to sync drafts to Gmail.';
+            }
           }
 
           const nowIso = clock.iso();
@@ -1680,7 +1696,11 @@ async function runEdgeAgentCommand(
           summary = `Listed ${items.length} task(s)`;
         } else if (tc.name === 'search_messages') {
           const q = String(args.query ?? '').trim().toLowerCase();
-          const msgs = store.list<ChatMessage>('messages').map(r => r.data).filter(m => m.text.toLowerCase().includes(q)).slice(-20);
+          const msgs = store
+            .list<ChatMessage>('messages')
+            .map(r => r.data)
+            .filter(m => m.conversationId === conversationId && m.text.toLowerCase().includes(q))
+            .slice(-20);
           result = { messages: msgs.map(m => ({ id: m.id, role: m.role, text: m.text.slice(0, 400) })) };
           summary = `Found ${msgs.length} matching message(s)`;
         } else if (tc.name === 'list_calendars') {

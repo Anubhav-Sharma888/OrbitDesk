@@ -5,6 +5,8 @@ import { SESSION_COOKIE_NAME, createSessionToken } from '../../src/edge/oauth21.
 import { handleEdgeRequest } from '../../src/edge/worker.js';
 import { ExportService } from '../../src/storage/exports.js';
 import { MAX_RAW_ATTACHMENT_BYTES } from '../../src/edge/attachments.js';
+import { callUniversalAiSingleKeyAsync } from '../../src/edge/google-async.js';
+import { AppError } from '../../src/shared/contracts.js';
 import type { EdgeEnv, GoogleGrantRecord } from '../../src/edge/types.js';
 import type {
   AgentPendingAction,
@@ -1280,5 +1282,265 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     const svc = new ExportService(exportStore, clock, { next: () => `id_${++seq}`, hash: (s: string) => s });
     const bundle = svc.create();
     expect(() => svc.preview(bundle)).not.toThrow();
+  });
+
+  it('returnsPartialResultOnRound2PlusLlmBudgetExhaustion', async () => {
+    const { env, cookie, tenantId } = await setupEnv();
+    const accounts = ['acc1', 'acc2', 'acc3', 'acc4', 'acc5'];
+    for (const id of accounts) {
+      await seedConnection(env, tenantId, id, `${id}@example.com`, ['mail.read']);
+    }
+
+    let totalFetches = 0;
+    let llmRound = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      totalFetches++;
+      const url = String(input);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        llmRound++;
+        if (llmRound === 1) {
+          return geminiToolCallsResponse([
+            { name: 'gmail_list_live', args: { limit: 10 } },
+            { name: 'gmail_list_live', args: { limit: 10 } },
+          ]);
+        }
+        // Round 2 executes on fetch #35 and forces Round 3 (blocked by AGENT_BUDGET_REACHED).
+        return geminiToolCallsResponse([{ name: 'list_accounts', args: {} }]);
+      }
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      const accId = auth.replace(/^Bearer at-/, '');
+      if (url.includes('/gmail/v1/users/me/messages?')) {
+        return new Response(
+          JSON.stringify({ messages: [{ id: `${accId}_a` }, { id: `${accId}_b` }, { id: `${accId}_c` }] }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/gmail/v1/users/me/messages/')) {
+        const msgId = new URL(url).pathname.split('/').pop()!;
+        return new Response(
+          JSON.stringify({
+            id: msgId,
+            threadId: `th_${msgId}`,
+            internalDate: String(FIXED_NOW),
+            payload: { headers: [{ name: 'Subject', value: msgId }] },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(`unexpected ${url}`, { status: 500 });
+    };
+
+    const res = await rpcCall(
+      env,
+      cookie,
+      'agent.run',
+      { conversationId: 'conv_llm_budget', text: 'Keep looping past 35' },
+      mockFetch
+    );
+    expect(res.ok).toBe(true);
+    expect(totalFetches).toBe(35);
+    expect(res.value.maxRoundsReached).toBe(true);
+    expect(res.value.assistantMessage.text).toMatch(/safety request limit/i);
+
+    // Direct verification that Anthropic, OpenAI-compat, and OpenAI-compat 400-retry re-throw AGENT_BUDGET_REACHED.
+    const rejectBudget: typeof fetch = () =>
+      Promise.reject(new AppError('AGENT_BUDGET_REACHED', 'Budget reached'));
+    await expect(
+      callUniversalAiSingleKeyAsync({
+        provider: 'anthropic',
+        apiKey: 'sk-ant-test',
+        messages: [{ role: 'user', content: 'hi' }],
+        fetchImpl: rejectBudget,
+      })
+    ).rejects.toMatchObject({ code: 'AGENT_BUDGET_REACHED' });
+    await expect(
+      callUniversalAiSingleKeyAsync({
+        provider: 'openai',
+        apiKey: 'sk-oai-test',
+        messages: [{ role: 'user', content: 'hi' }],
+        fetchImpl: rejectBudget,
+      })
+    ).rejects.toMatchObject({ code: 'AGENT_BUDGET_REACHED' });
+    let retryAttempt = 0;
+    const retryThenBudget: typeof fetch = () => {
+      retryAttempt++;
+      if (retryAttempt === 1) {
+        return Promise.resolve(new Response(JSON.stringify({ error: { message: 'unsupported max_tokens' } }), { status: 400 }));
+      }
+      return Promise.reject(new AppError('AGENT_BUDGET_REACHED', 'Budget reached'));
+    };
+    await expect(
+      callUniversalAiSingleKeyAsync({
+        provider: 'openai',
+        apiKey: 'sk-oai-test',
+        messages: [{ role: 'user', content: 'hi' }],
+        fetchImpl: retryThenBudget,
+      })
+    ).rejects.toMatchObject({ code: 'AGENT_BUDGET_REACHED' });
+  });
+
+  it('propagatesBudgetExhaustionDuringExpiredTokenRefresh', async () => {
+    const { env, cookie, tenantId } = await setupEnv();
+    const freshAccounts = ['acc1', 'acc2', 'acc3', 'acc4', 'acc5'];
+    for (const id of freshAccounts) {
+      await seedConnection(env, tenantId, id, `${id}@example.com`, ['mail.read']);
+    }
+    await seedConnection(env, tenantId, 'acc_exp', 'exp@example.com', ['mail.read', 'mail.send'], {
+      scopes: [READ_SCOPE, COMPOSE_SCOPE],
+      expiresAt: FIXED_NOW - 1000,
+    });
+
+    let totalFetches = 0;
+    let llmRound = 0;
+    let round2FnResponses: any[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      totalFetches++;
+      const url = String(input);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        if (llmRound > 0) {
+          round2FnResponses = JSON.parse(String(init?.body ?? '{}'))
+            .contents.flatMap((c: any) => c.parts ?? [])
+            .filter((p: any) => p.functionResponse)
+            .map((p: any) => p.functionResponse);
+        }
+        llmRound++;
+        if (llmRound === 1) {
+          return geminiToolCallsResponse([
+            { name: 'gmail_list_live', args: { connectionIds: freshAccounts, limit: 10 } },
+            { name: 'gmail_list_live', args: { connectionIds: freshAccounts, limit: 10 } },
+            { name: 'gmail_list_live', args: { connectionIds: ['acc_exp'], limit: 2 } },
+            {
+              name: 'gmail_create_draft',
+              args: {
+                connectionId: 'acc_exp',
+                to: ['prof@uni.edu'],
+                subject: 'Budget fallback',
+                body: 'Saved locally when token refresh hits budget.',
+              },
+            },
+          ]);
+        }
+        return geminiTextResponse('Done with partial results.');
+      }
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'never-used', expires_in: 3600 }), { status: 200 });
+      }
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      const accId = auth.replace(/^Bearer at-/, '');
+      if (url.includes('/gmail/v1/users/me/messages?')) {
+        return new Response(
+          JSON.stringify({ messages: [{ id: `${accId}_a` }, { id: `${accId}_b` }, { id: `${accId}_c` }] }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/gmail/v1/users/me/messages/')) {
+        const msgId = new URL(url).pathname.split('/').pop()!;
+        return new Response(
+          JSON.stringify({
+            id: msgId,
+            threadId: `th_${msgId}`,
+            internalDate: String(FIXED_NOW),
+            payload: { headers: [{ name: 'Subject', value: msgId }] },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(`unexpected ${url}`, { status: 500 });
+    };
+
+    const res = await rpcCall(
+      env,
+      cookie,
+      'agent.run',
+      { conversationId: 'conv_refresh_budget', text: 'Exhaust budget before token refresh' },
+      mockFetch
+    );
+    expect(res.ok).toBe(true);
+    expect(totalFetches).toBeLessThanOrEqual(35);
+
+    const listResponses = round2FnResponses.filter(r => r.name === 'gmail_list_live').map(r => r.response.result);
+    const expListResp = listResponses[2];
+    expect(expListResp.budgetReached).toBe(true);
+    expect(expListResp.partial).toBe(true);
+    expect(expListResp.accountsDeferred).toEqual(['exp@example.com']);
+    expect(expListResp.errors).toBeUndefined();
+
+    const draftResp = round2FnResponses.find(r => r.name === 'gmail_create_draft').response.result;
+    expect(draftResp.gmailDraftSynced).toBe(false);
+    expect(draftResp.draftId).toBeTruthy();
+    expect(String(draftResp.note)).toMatch(/subrequest limit/i);
+
+    const store = await EdgeD1Store.load(env.DB, tenantId, clock);
+    expect(store.get<ReplyDraft>('drafts', draftResp.draftId)).not.toBeNull();
+  });
+
+  it('scopesSearchMessagesStrictlyToCurrentConversation', async () => {
+    const { env, cookie, tenantId } = await setupEnv();
+    await seedConnection(env, tenantId, 'accA', 'a@example.com', ['mail.read']);
+    await seedConnection(env, tenantId, 'accB', 'b@example.com', ['mail.read']);
+
+    const store = await EdgeD1Store.load(env.DB, tenantId, clock);
+    store.put<Conversation>(
+      'conversations',
+      'conv_a',
+      {
+        id: 'conv_a',
+        title: 'Alpha',
+        version: 1,
+        createdAt: clock.iso(),
+        updatedAt: clock.iso(),
+        allowedConnectionIds: ['accA'],
+      },
+      null
+    );
+    store.put<ChatMessage>(
+      'messages',
+      'msg_secret_a',
+      {
+        id: 'msg_secret_a',
+        conversationId: 'conv_a',
+        role: 'assistant',
+        text: 'TOP_SECRET_ALPHA_TOKEN from account A email',
+        version: 1,
+        createdAt: clock.iso(),
+      },
+      null
+    );
+    await store.flush();
+
+    const runSearch = async (conversationId: string, allowedConnectionIds: string[]) => {
+      let llmRound = 0;
+      let searchResult: any;
+      const mockFetch: typeof fetch = async (input, init) => {
+        if (llmRound > 0) {
+          searchResult = JSON.parse(String(init?.body ?? '{}'))
+            .contents.flatMap((c: any) => c.parts ?? [])
+            .find((p: any) => p.functionResponse?.name === 'search_messages')?.functionResponse?.response?.result;
+        }
+        llmRound++;
+        if (llmRound === 1) {
+          return geminiToolCallsResponse([{ name: 'search_messages', args: { query: 'TOP_SECRET_ALPHA_TOKEN' } }]);
+        }
+        return geminiTextResponse('Search done.');
+      };
+      const res = await rpcCall(
+        env,
+        cookie,
+        'agent.run',
+        { conversationId, text: 'find secret', allowedConnectionIds },
+        mockFetch
+      );
+      expect(res.ok).toBe(true);
+      return searchResult;
+    };
+
+    const fromB = await runSearch('conv_b', ['accB']);
+    expect(fromB.messages).toEqual([]);
+
+    const fromEmpty = await runSearch('conv_empty', []);
+    expect(fromEmpty.messages).toEqual([]);
+
+    const fromA = await runSearch('conv_a', ['accA']);
+    expect(fromA.messages.map((m: any) => m.id)).toEqual(['msg_secret_a']);
   });
 });

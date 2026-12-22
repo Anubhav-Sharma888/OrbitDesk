@@ -357,7 +357,8 @@ export async function refreshGoogleToken(options: {
    options.fetchImpl,
    'oauth2.googleapis.com'
   );
- } catch {
+ } catch (err) {
+  if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') throw err;
   throw new AppError('PROVIDER_UNAVAILABLE', 'Google token refresh failed');
  }
  if (response.status !== 200) {
@@ -884,7 +885,9 @@ export async function listClassroomLiveAsync(options: {
      }
     }
    } catch (error) {
-    if (error instanceof AppError && error.code === 'REAUTH_REQUIRED') throw error;
+    if (error instanceof AppError && (error.code === 'REAUTH_REQUIRED' || error.code === 'AGENT_BUDGET_REACHED')) {
+     throw error;
+    }
    }
   }
 
@@ -1856,7 +1859,8 @@ export async function callGeminiAsync(options: {
    options.fetchImpl,
    'generativelanguage.googleapis.com'
   );
- } catch {
+ } catch (err) {
+  if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') throw err;
   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
  }
  if (response.status !== 200) {
@@ -2056,7 +2060,8 @@ export async function callUniversalAiSingleKeyAsync(options: {
     fetchImpl,
     'api.anthropic.com'
    );
-  } catch {
+  } catch (err) {
+   if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') throw err;
    throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
   }
   if (response.status !== 200) {
@@ -2191,7 +2196,8 @@ export async function callUniversalAiSingleKeyAsync(options: {
     meta.host
    );
   }
- } catch {
+ } catch (err) {
+  if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') throw err;
   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
  }
  if (response.status === 400) {
@@ -2236,7 +2242,8 @@ export async function callUniversalAiSingleKeyAsync(options: {
         fetchImpl,
         meta.host
        );
-  } catch {
+  } catch (err) {
+   if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') throw err;
    throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
   }
  }
