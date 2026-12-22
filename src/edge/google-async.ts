@@ -1033,6 +1033,83 @@ export async function readGmailMessageLiveAsync(options: {
  };
 }
 
+async function googleGetJsonBounded(
+ url: string,
+ accessToken: string,
+ requiredHost: string,
+ maxBytes: number,
+ fetchImpl?: typeof fetch
+): Promise<Record<string, unknown>> {
+ const response = await edgeFetch(
+  url,
+  {
+   method: 'GET',
+   headers: { Authorization: `Bearer ${accessToken}` }
+  },
+  fetchImpl,
+  requiredHost
+ );
+ if (response.status === 429) {
+  throw new AppError(
+   'PROVIDER_RATE_LIMITED',
+   'Google rate limit reached; retry shortly',
+   parseRetryAfter(headersToRecord(response.headers))
+  );
+ }
+ if (response.status === 401 || response.status === 403) {
+  throw new AppError('REAUTH_REQUIRED', 'Google rejected access for this account');
+ }
+ if (response.status === 404) {
+  throw new AppError('NOT_FOUND', 'Requested Google resource was not found');
+ }
+ if (response.status !== 200) {
+  throw new AppError('PROVIDER_UNAVAILABLE', 'Google provider request failed');
+ }
+ const rawContentLength = response.headers.get('content-length');
+ if (rawContentLength !== null && /^\d+$/.test(rawContentLength.trim())) {
+  const contentLength = Number(rawContentLength.trim());
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+   await response.body?.cancel('attachment response exceeds size limit').catch(() => undefined);
+   throw new AppError('ATTACHMENT_TOO_LARGE', 'Attachment exceeds the 2 MB limit');
+  }
+ }
+ let text: string;
+ if (response.body) {
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+   const { done, value } = await reader.read();
+   if (done) break;
+   if (!value) continue;
+   totalBytes += value.byteLength;
+   if (totalBytes > maxBytes) {
+    await reader.cancel('attachment response exceeds size limit').catch(() => undefined);
+    throw new AppError('ATTACHMENT_TOO_LARGE', 'Attachment exceeds the 2 MB limit');
+   }
+   chunks.push(value);
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+   combined.set(chunk, offset);
+   offset += chunk.byteLength;
+  }
+  text = textDecoder.decode(combined);
+ } else {
+  text = await response.text();
+  if (text.length > maxBytes || textEncoder.encode(text).byteLength > maxBytes) {
+   throw new AppError('ATTACHMENT_TOO_LARGE', 'Attachment exceeds the 2 MB limit');
+  }
+ }
+ if (!text) return asObject(null);
+ try {
+  return asObject(JSON.parse(text));
+ } catch {
+  return asObject(null);
+ }
+}
+
 export async function readGmailAttachmentAsync(options: {
  accessToken: string;
  messageId: string;
@@ -1044,10 +1121,12 @@ export async function readGmailAttachmentAsync(options: {
 }): Promise<DecodedAttachmentResult> {
  const messageId = providerId(options.messageId);
  const attachmentId = safeAttachmentId(options.attachmentId);
- const data = await googleGetJson(
+ const maxEncodedBytes = Math.ceil((MAX_RAW_ATTACHMENT_BYTES * 4) / 3) + 65536;
+ const data = await googleGetJsonBounded(
   `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
   options.accessToken,
   'gmail.googleapis.com',
+  maxEncodedBytes,
   options.fetchImpl
  );
  if (typeof data.size === 'number' && data.size > MAX_RAW_ATTACHMENT_BYTES) {

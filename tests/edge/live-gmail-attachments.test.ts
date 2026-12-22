@@ -662,4 +662,121 @@ describe('live Gmail helpers, attachment fetch & real Gmail Drafts', () => {
    image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' }
   });
  });
+
+ it('rejectsOversizedAttachmentResponseBeforeJsonParse', async () => {
+  const maxEncodedBytes = Math.ceil((MAX_RAW_ATTACHMENT_BYTES * 4) / 3) + 65536;
+
+  // 1) Oversized Content-Length rejects immediately and cancels body without reading chunks.
+  let pulledOnContentLength = false;
+  let cancelledOnContentLength = false;
+  await expect(
+   readGmailAttachmentAsync({
+    accessToken: fixtureToken,
+    messageId: 'msg-big',
+    attachmentId: 'att-cl',
+    mimeType: 'application/pdf',
+    filename: 'huge.pdf',
+    multimodalSupported: true,
+    fetchImpl: async () => {
+     const body = new ReadableStream<Uint8Array>(
+      {
+       pull() {
+        pulledOnContentLength = true;
+       },
+       cancel() {
+        cancelledOnContentLength = true;
+       }
+      },
+      new CountQueuingStrategy({ highWaterMark: 0 })
+     );
+     return new Response(body, {
+      status: 200,
+      headers: { 'Content-Length': String(maxEncodedBytes + 1024) }
+     });
+    }
+   })
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_TOO_LARGE' });
+  expect(pulledOnContentLength).toBe(false);
+  expect(cancelledOnContentLength).toBe(true);
+
+  // 2) Oversized streamed body without Content-Length aborts mid-stream before buffering all chunks.
+  const chunkSize = 512 * 1024;
+  let chunksPulled = 0;
+  let cancelledOnStream = false;
+  await expect(
+   readGmailAttachmentAsync({
+    accessToken: fixtureToken,
+    messageId: 'msg-big',
+    attachmentId: 'att-stream',
+    mimeType: 'application/pdf',
+    filename: 'stream-huge.pdf',
+    multimodalSupported: true,
+    fetchImpl: async () => {
+     const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+       chunksPulled++;
+       if (chunksPulled > 20) {
+        controller.close();
+        return;
+       }
+       controller.enqueue(new Uint8Array(chunkSize).fill(0x41));
+      },
+      cancel() {
+       cancelledOnStream = true;
+      }
+     });
+     return new Response(body, { status: 200 });
+    }
+   })
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_TOO_LARGE' });
+  expect(cancelledOnStream).toBe(true);
+  expect(chunksPulled).toBeLessThan(10);
+
+  // 3) Null-body fallback checks length before JSON.parse.
+  let jsonParseCalled = false;
+  const fakeResponse = {
+   status: 200,
+   headers: new Headers(),
+   body: null,
+   text: async () => 'A'.repeat(maxEncodedBytes + 10),
+   json: async () => {
+    jsonParseCalled = true;
+    return {};
+   }
+  } as unknown as Response;
+  await expect(
+   readGmailAttachmentAsync({
+    accessToken: fixtureToken,
+    messageId: 'msg-big',
+    attachmentId: 'att-null-body',
+    mimeType: 'text/plain',
+    filename: 'huge.txt',
+    multimodalSupported: false,
+    fetchImpl: async () => fakeResponse
+   })
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_TOO_LARGE' });
+  expect(jsonParseCalled).toBe(false);
+
+  // 4) Preserves HTTP status error mapping (429 / 401 / 403 / 404 / 500).
+  const statusCases: [number, string][] = [
+   [429, 'PROVIDER_RATE_LIMITED'],
+   [401, 'REAUTH_REQUIRED'],
+   [403, 'REAUTH_REQUIRED'],
+   [404, 'NOT_FOUND'],
+   [500, 'PROVIDER_UNAVAILABLE']
+  ];
+  for (const [status, expectedCode] of statusCases) {
+   await expect(
+    readGmailAttachmentAsync({
+     accessToken: fixtureToken,
+     messageId: 'msg-err',
+     attachmentId: 'att-err',
+     mimeType: 'text/plain',
+     filename: 'err.txt',
+     multimodalSupported: false,
+     fetchImpl: async () => new Response('err', { status, headers: status === 429 ? { 'Retry-After': '12' } : {} })
+    })
+   ).rejects.toMatchObject({ code: expectedCode });
+  }
+ });
 });
