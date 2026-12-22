@@ -116,7 +116,7 @@ it('rejects malformed, oversized, or simultaneous code and error parameters fail
   const agentUrl=begin('agent');
   const state=agentUrl.searchParams.get('state')!;
   // Simulate Google returning an unrequested send scope in the token response
-  env.setGrantedScope('https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send');
+  env.setGrantedScope('https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose');
   expect(visit(state)).toContain('could not');
   const connection=broker.listConnections(owner).find(c=>c.email===secondary);
   expect(connection?.backgroundReady).toBe(false);

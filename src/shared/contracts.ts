@@ -7,16 +7,19 @@ export interface SourceRef {connectionId:string;type:'gmail'|'classroom';id:stri
 export interface LinkedCalendarEvent {connectionId:string;calendarId:string;eventId:string;summary?:string}
 export interface CategoryRule {id:string;category:Category;phrase:string;createdAt:string}
 export interface Task {id:string;version:number;title:string;notes:string;status:'open'|'complete'|'dismissed';kind:'manual'|'gmail'|'classroom';officialDue:Due;plannedDue?:Due;sourceRefs:SourceRef[];confidence:'clear'|'review';category?:Category;flagReason?:string;lastChange?:string;linkedEvent?:LinkedCalendarEvent;override?:RouteDecision;importedUnreviewed?:boolean;createdAt:string;updatedAt:string}
-export interface Conversation {id:string;title:string;version:number;createdAt:string;updatedAt:string}
+export interface Conversation {id:string;title:string;version:number;createdAt:string;updatedAt:string;allowedConnectionIds?:string[]}
 export type AiProviderId = 'gemini'|'openai'|'anthropic'|'groq'|'openrouter'|'deepseek'|'mistral'|'xai'|'together'|'fireworks'|'custom';
 export type AiBillingTier = 'free'|'byok_payg';
 export interface AiProviderStatusItem {id:AiProviderId;label:string;defaultModel:string;models:string[];keyProperty:string;configured:boolean;supportsFreeTier:boolean;requiresBaseUrl?:boolean}
 export interface AiStatus {provider:AiProviderId;model:string;tier:AiBillingTier;configured:boolean;freePlanConfirmed:boolean;paygConfirmed:boolean;availableModels:string[];configuredProviders:AiProviderId[];managedPaygAvailable:false;providers?:AiProviderStatusItem[];customBaseUrlConfigured?:boolean}
 export interface AgentToolTrace {id:string;tool:string;args:Record<string,unknown>;summary:string;status:'ok'|'error'|'needs_confirmation'}
-export interface AgentPendingAction {kind:'confirm_send_draft';draftId:string;to:string[];subject:string;bodyPreview:string;version:number}
+export type AgentPendingAction =
+ | {kind:'confirm_send_draft';draftId:string;to:string[];subject:string;bodyPreview:string;version:number;gmailDraftId?:string;gmailDraftUrl?:string}
+ | {kind:'calendar_event_saved';connectionId:string;calendarId:string;calendarSummary:string;eventId:string;summary:string;start:string;end:string;timeZone:string;action:'created'|'updated';htmlLink?:string}
+ | {kind:'classroom_turn_in_link';connectionId:string;courseName:string;title:string;submissionState:'NEW'|'CREATED'|'RECLAIMED_BY_STUDENT';late?:boolean;dueText?:string;url:string};
 export interface AgentMeta {provider:string;model:string;mode:'live'|'demo'}
 export interface ChatMessage {id:string;conversationId:string;role:'user'|'assistant';text:string;version:number;createdAt:string;toolTraces?:AgentToolTrace[];pendingActions?:AgentPendingAction[];agentMeta?:AgentMeta}
-export interface ReplyDraft {id:string;version:number;connectionId:string;sourceId:string;threadId:string;messageId:string;references:string;subject:string;to:string[];body:string;userContent:string;status:'draft'|'authorized'|'pending'|'sent'|'unknown'|'failed';rephrased:boolean;importedUnreviewed?:boolean;createdAt:string;updatedAt:string}
+export interface ReplyDraft {id:string;version:number;connectionId:string;sourceId:string;threadId:string;messageId:string;references:string;subject:string;to:string[];body:string;userContent:string;status:'draft'|'authorized'|'pending'|'sent'|'unknown'|'failed';rephrased:boolean;importedUnreviewed?:boolean;gmailDraftId?:string;gmailDraftUrl?:string;createdAt:string;updatedAt:string}
 export interface RoutingRule {id:string;version:number;label:string;sourceConnectionIds:string[];priority:number;enabled:boolean;conditions:{sender?:string;courseId?:string;keyword?:string};decision:RouteDecision}
 export interface ConnectionView {id:string;email:string;label:string;status:'active'|'reconnect'|'blocked'|'disconnected';capabilities:Capability[];paused:boolean;backgroundReady?:boolean;backgroundCapabilities?:Capability[];lastSync?:string;error?:string;freshnessWarning?:string}
 export interface CalendarView {connectionId:string;id:string;summary:string;accessRole:string;writable:boolean}

@@ -22,7 +22,7 @@ const fixtureToken = ['fixture', 'ws', 'bearer', 'token', '551'].join('-');
 
 const EXPECTED_SCOPES: Record<Capability, string> = {
  'mail.read': 'https://www.googleapis.com/auth/gmail.readonly',
- 'mail.send': 'https://www.googleapis.com/auth/gmail.send',
+ 'mail.send': 'https://www.googleapis.com/auth/gmail.compose',
  'calendar.list': 'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
  'calendar.read': 'https://www.googleapis.com/auth/calendar.events.readonly',
  'calendar.write': 'https://www.googleapis.com/auth/calendar.events',

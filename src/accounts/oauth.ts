@@ -8,7 +8,7 @@ interface Pending {id:string;serviceName:string;owner:string;expires:number;capa
 interface PrivateConnection extends ConnectionView {subject:string;serviceName:string;agentServiceName?:string}
 export const GOOGLE_SCOPES:Record<Capability,string>={
  'mail.read':'https://www.googleapis.com/auth/gmail.readonly',
- 'mail.send':'https://www.googleapis.com/auth/gmail.send',
+ 'mail.send':'https://www.googleapis.com/auth/gmail.compose',
  'calendar.list':'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
  'calendar.read':'https://www.googleapis.com/auth/calendar.events.readonly',
  'calendar.write':'https://www.googleapis.com/auth/calendar.events',
@@ -139,10 +139,13 @@ export class OAuthBroker {
     // whenever classroom.read is selected, so building the set from the
     // capability map alone would reject every agent classroom grant.
     const requested=new Set(scopesFor(pending.capabilities));
+    // Legacy connections may still hold the narrower gmail.send grant when
+    // mail.send is requested; accept it without requesting gmail.send on new grants.
+    if(pending.capabilities.includes('mail.send'))requested.add('https://www.googleapis.com/auth/gmail.send');
     const unexpected=[...granted].filter(scope=>!identityScopes.has(scope)&&!requested.has(scope));
     if(unexpected.length){service.reset();throw new AppError('SCOPE_MISMATCH','Google granted privileges beyond the background request; nothing was stored. Reconnect with the intended capabilities.');}
    }
-   const capabilities=pending.capabilities.filter(cap=>granted.has(GOOGLE_SCOPES[cap])&&
+   const capabilities=pending.capabilities.filter(cap=>(granted.has(GOOGLE_SCOPES[cap])||(cap==='mail.send'&&granted.has('https://www.googleapis.com/auth/gmail.send')))&&
     (cap!=='classroom.read'||granted.has('https://www.googleapis.com/auth/classroom.courses.readonly')));
    if(pending.workflow==='agent'&&(!previous||previous.status!=='active'))throw new AppError('MANUAL_CONNECTION_REQUIRED','Connect this account for direct access first');
    const connection:PrivateConnection=pending.workflow==='agent'

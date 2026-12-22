@@ -1,5 +1,5 @@
 import {it,expect} from 'vitest';
-import {OAuthBroker} from '../../src/accounts/oauth.js';
+import {OAuthBroker,scopesFor} from '../../src/accounts/oauth.js';
 import {MemorySecrets} from '../../src/accounts/secret-store.js';
 import type {Capability} from '../../src/shared/contracts.js';
 function setup(options:{granted?:string[]}={}){
@@ -13,7 +13,7 @@ it('manualGrantDoesNotAuthorizeBackgroundWork',()=>{const t=setup();const id=t.c
 it('backgroundGrantRejectsPrivilegesBeyondTheRequest',()=>{
  // Carryover is disabled for the agent workflow and unexpected data scopes
  // reject the whole grant: nothing is stored and the partial token is reset.
- const t=setup({granted:['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/gmail.send','https://www.googleapis.com/auth/calendar.events']});
+ const t=setup({granted:['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/gmail.compose','https://www.googleapis.com/auth/calendar.events']});
  expect(()=>t.connect('agent')).toThrow(/privileges beyond the background request/);
  expect(t.resets.length).toBeGreaterThan(0); // the partial agent token was discarded
  expect(t.broker.listConnections('owner@example.test').some(c=>c.backgroundReady)).toBe(false);
@@ -55,3 +55,15 @@ it('backgroundGrantRejectsDataScopesOutsideTheCapabilityMap',()=>{
 });
 it('separateBackgroundGrantSurvivesManualRelinkAndDisconnectClearsBoth',()=>{const t=setup();const id=t.connect('manual').connection!.id;t.connect('agent');const agent=t.broker.access(id,'mail.read','agent');expect(agent).toContain('agent');t.connect('manual');expect(t.broker.access(id,'mail.read','agent')).toBe(agent);expect(t.broker.listConnections('owner@example.test')[0].backgroundReady).toBe(true);t.broker.disconnect('owner@example.test',id);expect(()=>t.broker.access(id,'mail.read','agent')).toThrow();expect(t.resets).toContain(agent);});
 it('agentGrantRequiresExistingManualAccount',()=>{const t=setup();expect(()=>t.connect('agent')).toThrow();});
+it('recognizesLegacyGmailSendScopeWhenMailSendRequested',()=>{
+ expect(scopesFor(['mail.send'])).toContain('https://www.googleapis.com/auth/gmail.compose');
+ expect(scopesFor(['mail.send'])).not.toContain('https://www.googleapis.com/auth/gmail.send');
+ const t=setup({granted:['https://www.googleapis.com/auth/gmail.send']});
+ expect(()=>t.connect('agent',['mail.read'])).toThrow(/privileges beyond the background request/);
+ const manual=t.connect('manual',['mail.send']);
+ expect(manual.status).toBe('connected');
+ expect(manual.connection?.capabilities).toEqual(['mail.send']);
+ const agent=t.connect('agent',['mail.send']);
+ expect(agent.status).toBe('connected');
+ expect(agent.connection?.backgroundCapabilities).toEqual(['mail.send']);
+});

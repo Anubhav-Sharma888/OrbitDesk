@@ -230,9 +230,15 @@ export interface AiToolCall {
  args: Record<string, unknown>;
 }
 
+export interface AiInlineAttachment {
+ mimeType: string;
+ filename: string;
+ base64Data: string;
+}
+
 export type AiMessage =
  | { role: 'system'; content: string }
- | { role: 'user'; content: string }
+ | { role: 'user'; content: string; attachments?: AiInlineAttachment[] }
  | { role: 'assistant'; content: string; toolCalls?: AiToolCall[] }
  | { role: 'tool'; toolCallId: string; name: string; content: string };
 
