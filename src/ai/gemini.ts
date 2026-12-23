@@ -164,6 +164,136 @@ function mapFinishReason(raw: unknown, hasToolCalls: boolean): AiTurnResponse['f
  return undefined;
 }
 
+const GEMINI_ALLOWED_SCHEMA_KEYS = new Set([
+ 'type',
+ 'format',
+ 'description',
+ 'nullable',
+ 'enum',
+ 'items',
+ 'properties',
+ 'required',
+ 'minimum',
+ 'maximum',
+ 'minItems',
+ 'maxItems',
+ 'minLength',
+ 'maxLength'
+]);
+
+const GEMINI_VALID_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object']);
+
+export function sanitizeGeminiSchema(raw: unknown): Record<string, unknown> | undefined {
+ if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+ const input = raw as Record<string, unknown>;
+ const out: Record<string, unknown> = {};
+
+ for (const [key, value] of Object.entries(input)) {
+  if (!GEMINI_ALLOWED_SCHEMA_KEYS.has(key)) continue;
+  if (key === 'type') {
+   if (typeof value === 'string') {
+    const lower = value.toLowerCase();
+    if (GEMINI_VALID_TYPES.has(lower)) out.type = lower;
+   } else if (Array.isArray(value)) {
+    const lowerList = value
+     .filter((t): t is string => typeof t === 'string')
+     .map(t => t.toLowerCase());
+    if (lowerList.includes('null')) out.nullable = true;
+    const valid = lowerList.filter(t => GEMINI_VALID_TYPES.has(t));
+    if (valid.length === 1) {
+     out.type = valid[0];
+    } else if (valid.length > 1) {
+     out.type = valid.includes('string') ? 'string' : valid[0];
+    }
+   }
+   continue;
+  }
+  if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+   const props: Record<string, unknown> = {};
+   for (const [propKey, propSchema] of Object.entries(value as Record<string, unknown>)) {
+    const cleaned = sanitizeGeminiSchema(propSchema);
+    if (cleaned) props[propKey] = cleaned;
+   }
+   if (Object.keys(props).length > 0) {
+    out.properties = props;
+   }
+   continue;
+  }
+  if (key === 'items') {
+   const cleanedItem = sanitizeGeminiSchema(value);
+   if (cleanedItem) out.items = cleanedItem;
+   continue;
+  }
+  if (key === 'enum' && Array.isArray(value)) {
+   out.enum = value.filter(v => typeof v === 'string');
+   continue;
+  }
+  out[key] = value;
+ }
+
+ if (out.type === 'object') {
+  const props = out.properties as Record<string, unknown> | undefined;
+  if (!props || Object.keys(props).length === 0) {
+   return undefined;
+  }
+  if (Array.isArray(out.required)) {
+   const filtered = out.required.filter(
+    (req): req is string => typeof req === 'string' && req in props
+   );
+   if (filtered.length > 0) out.required = filtered;
+   else delete out.required;
+  }
+ } else if ('required' in out) {
+  delete out.required;
+ }
+
+ if (out.type === 'array' && !out.items) {
+  out.items = { type: 'string' };
+ }
+
+ return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function toGeminiFunctionDeclarations(
+ tools: AiToolDefinition[]
+): { name: string; description: string; parameters?: Record<string, unknown> }[] {
+ return tools.map(tool => {
+  const parameters = sanitizeGeminiSchema(tool.parameters);
+  return {
+   name: tool.name,
+   description: tool.description,
+   ...(parameters ? { parameters } : {})
+  };
+ });
+}
+
+export function classifyGeminiHttp400(errorBody: unknown): AppError | undefined {
+ if (!errorBody || typeof errorBody !== 'object') return undefined;
+ const err = (errorBody as { error?: unknown }).error;
+ if (!err || typeof err !== 'object') return undefined;
+ const details = (err as { details?: unknown }).details;
+ if (Array.isArray(details)) {
+  for (const detail of details) {
+   if (detail && typeof detail === 'object' && (detail as { reason?: unknown }).reason === 'API_KEY_INVALID') {
+    return new AppError(
+     'AI_AUTH_FAILED',
+     'AI provider rejected the configured API key (HTTP 400: API_KEY_INVALID); update your Gemini API key in Settings or Worker secrets'
+    );
+   }
+  }
+ }
+ const message = typeof (err as { message?: unknown }).message === 'string'
+  ? (err as { message: string }).message
+  : '';
+ if (/API key not valid|API_KEY_INVALID/i.test(message)) {
+  return new AppError(
+   'AI_AUTH_FAILED',
+   'AI provider rejected the configured API key (HTTP 400: API_KEY_INVALID); update your Gemini API key in Settings or Worker secrets'
+  );
+ }
+ return undefined;
+}
+
 export class GeminiClient implements AiProvider {
  readonly id: AiProviderId = 'gemini';
 
@@ -198,6 +328,10 @@ export class GeminiClient implements AiProvider {
    return response;
   }
   if (response.status !== 200) {
+   if (response.status === 400) {
+    const classified = classifyGeminiHttp400(response.json);
+    if (classified) throw classified;
+   }
    throw sanitizeAiStatusError(response.status, response.headers, model);
   }
   return response;
@@ -228,7 +362,7 @@ export class GeminiClient implements AiProvider {
     ...basePayload,
     generationConfig: {
      responseMimeType: 'application/json',
-     responseSchema: proposalJsonSchema,
+     responseSchema: sanitizeGeminiSchema(proposalJsonSchema) ?? proposalJsonSchema,
      maxOutputTokens: 1500
     }
    });
@@ -269,11 +403,7 @@ export class GeminiClient implements AiProvider {
   if (tools.length > 0) {
    payload.tools = [
     {
-     functionDeclarations: tools.map(tool => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters
-     }))
+     functionDeclarations: toGeminiFunctionDeclarations(tools)
     }
    ];
   }

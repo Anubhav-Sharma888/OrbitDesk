@@ -1,5 +1,9 @@
 import { ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_VERSION } from '../ai/anthropic.js';
-import { DEFAULT_GEMINI_MODEL } from '../ai/gemini.js';
+import {
+ DEFAULT_GEMINI_MODEL,
+ classifyGeminiHttp400,
+ toGeminiFunctionDeclarations
+} from '../ai/gemini.js';
 import {
  AI_MODEL_PATTERN,
  PROVIDER_CATALOG,
@@ -1843,11 +1847,7 @@ export async function callGeminiAsync(options: {
  if (options.tools && options.tools.length > 0) {
   payload.tools = [
    {
-    functionDeclarations: options.tools.map(t => ({
-     name: t.name,
-     description: t.description,
-     parameters: t.parameters
-    }))
+    functionDeclarations: toGeminiFunctionDeclarations(options.tools)
    }
   ];
  }
@@ -1873,6 +1873,11 @@ export async function callGeminiAsync(options: {
   throw new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable');
  }
  if (response.status !== 200) {
+  if (response.status === 400) {
+   const errBody = await readJsonSafe(response);
+   const classified = classifyGeminiHttp400(errBody);
+   if (classified) throw classified;
+  }
   throw sanitizeAiStatusError(response.status, headersToRecord(response.headers), model);
  }
 
@@ -2257,6 +2262,11 @@ export async function callUniversalAiSingleKeyAsync(options: {
   }
  }
  if (response.status !== 200) {
+  if (response.status === 400) {
+   const errBody = await readJsonSafe(response);
+   const classified = classifyGeminiHttp400(errBody);
+   if (classified) throw classified;
+  }
   throw sanitizeAiStatusError(response.status, headersToRecord(response.headers), model);
  }
  const data = (await readJsonSafe(response)) as {

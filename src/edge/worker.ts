@@ -923,8 +923,22 @@ const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
         etag: { type: 'string' },
         summary: { type: 'string' },
         description: { type: 'string' },
-        start: { type: 'object' },
-        end: { type: 'object' },
+        start: {
+          type: 'object',
+          properties: {
+            date: { type: 'string', description: 'All-day start date (YYYY-MM-DD)' },
+            dateTime: { type: 'string', description: 'RFC3339 start timestamp' },
+            timeZone: { type: 'string', description: 'IANA time zone' },
+          },
+        },
+        end: {
+          type: 'object',
+          properties: {
+            date: { type: 'string', description: 'All-day end date (YYYY-MM-DD, exclusive)' },
+            dateTime: { type: 'string', description: 'RFC3339 end timestamp' },
+            timeZone: { type: 'string', description: 'IANA time zone' },
+          },
+        },
         timeZone: { type: 'string' },
       },
       required: ['connectionId', 'calendarId'],

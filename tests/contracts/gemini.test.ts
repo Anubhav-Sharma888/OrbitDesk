@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
  DEFAULT_GEMINI_MODEL,
  GEMINI_MODELS,
- GeminiClient
+ GeminiClient,
+ classifyGeminiHttp400,
+ sanitizeGeminiSchema,
+ toGeminiFunctionDeclarations
 } from '../../src/ai/gemini.js';
 import { GroqClient } from '../../src/ai/groq.js';
 import {
@@ -376,11 +379,17 @@ describe('Gemini and Groq tool-calling round-trips', () => {
   expect(firstBody.systemInstruction.parts[0].text).toContain('untrusted');
   expect(firstBody.tools).toEqual([
    {
-    functionDeclarations: tools.map(t => ({
-     name: t.name,
-     description: t.description,
-     parameters: t.parameters
-    }))
+    functionDeclarations: [
+     {
+      name: 'list_tasks',
+      description: 'List open tasks',
+      parameters: { type: 'object', properties: { status: { type: 'string' } } }
+     },
+     {
+      name: 'list_calendars',
+      description: 'List calendars with writable status'
+     }
+    ]
    }
   ]);
   expect(firstBody.generationConfig).toEqual({ maxOutputTokens: 1024, temperature: 0.2 });
@@ -637,5 +646,65 @@ describe('outboundUrlAllowed for Gemini endpoint', () => {
     'https://generativelanguage.googleapis.com.evil.test/v1beta/models/gemini-3.8-flash:generateContent'
    )
   ).toBe(false);
+ });
+});
+
+describe('Gemini schema sanitization and HTTP 400 classification', () => {
+ it('strips unsupported JSON Schema keywords, omits empty object schemas, and flattens union types', () => {
+  const decls = toGeminiFunctionDeclarations([
+   {
+    name: 'orbitdesk_append_sheet_row',
+    description: 'Append a row',
+    parameters: {
+     type: 'object',
+     additionalProperties: false,
+     properties: {
+      spreadsheetId: { type: 'string' },
+      values: {
+       type: 'array',
+       items: { type: ['string', 'number', 'boolean', 'null'] },
+       minItems: 1,
+       maxItems: 100
+      },
+      meta: { type: 'object', properties: {} }
+     },
+     required: ['spreadsheetId', 'values', 'meta']
+    }
+   },
+   {
+    name: 'list_accounts',
+    description: 'List accounts',
+    parameters: { type: 'object', properties: {}, additionalProperties: false }
+   }
+  ]);
+
+  expect(decls[0].parameters).toEqual({
+   type: 'object',
+   properties: {
+    spreadsheetId: { type: 'string' },
+    values: {
+     type: 'array',
+     items: { type: 'string', nullable: true },
+     minItems: 1,
+     maxItems: 100
+    }
+   },
+   required: ['spreadsheetId', 'values']
+  });
+  expect(decls[1]).toEqual({ name: 'list_accounts', description: 'List accounts' });
+  expect(sanitizeGeminiSchema({ type: 'object', properties: {} })).toBeUndefined();
+ });
+
+ it('classifies API_KEY_INVALID HTTP 400 without leaking raw provider text', () => {
+  const err = classifyGeminiHttp400({
+   error: {
+    code: 400,
+    message: 'API key not valid. Please pass a valid API key. secret-abc',
+    details: [{ reason: 'API_KEY_INVALID' }]
+   }
+  });
+  expect(err?.code).toBe('AI_AUTH_FAILED');
+  expect(err?.message).not.toContain('secret-abc');
+  expect(classifyGeminiHttp400({ error: { code: 400, message: 'something else' } })).toBeUndefined();
  });
 });
