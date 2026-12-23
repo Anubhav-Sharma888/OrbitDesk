@@ -8,8 +8,11 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -33,6 +36,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -53,6 +57,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -84,15 +89,38 @@ public class MainActivity extends Activity {
     private static final String OAUTH_REDIRECT_URI = "orbitdesk://auth";
     private static final String OAUTH_SCOPES = "orbitdesk:read orbitdesk:write orbitdesk:sync";
     private static final String LOCAL_DEMO_URL = "file:///android_asset/orbitdesk.html";
+    private static final String LOCAL_DEMO_PATH = "/android_asset/orbitdesk.html";
+
+    // Quiet Studio palette
+    private static final int COLOR_LIGHT_BG = Color.parseColor("#FAF9F7");
+    private static final int COLOR_LIGHT_INK = Color.parseColor("#171614");
+    private static final int COLOR_LIGHT_MUTED = Color.parseColor("#5A5750");
+    private static final int COLOR_LIGHT_SURFACE = Color.parseColor("#FFFFFF");
+    private static final int COLOR_LIGHT_LINE = Color.parseColor("#D3CFC4");
+    private static final int COLOR_DARK_BG = Color.parseColor("#111110");
+    private static final int COLOR_DARK_INK = Color.parseColor("#F2F0EA");
+    private static final int COLOR_DARK_MUTED = Color.parseColor("#A8A49B");
+    private static final int COLOR_DARK_SURFACE = Color.parseColor("#181816");
+    private static final int COLOR_DARK_LINE = Color.parseColor("#2E2D29");
+    private static final int COLOR_ACCENT = Color.parseColor("#C2412D");
+    private static final int COLOR_ACCENT_DARK = Color.parseColor("#E0644E");
+    private static final int COLOR_DEMO_BG_LIGHT = Color.parseColor("#FBF5E8");
+    private static final int COLOR_DEMO_FG_LIGHT = Color.parseColor("#7C4B05");
+    private static final int COLOR_DEMO_BG_DARK = Color.parseColor("#2A2315");
+    private static final int COLOR_DEMO_FG_DARK = Color.parseColor("#F2D29B");
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final SecureRandom secureRandom = new SecureRandom();
 
+    private LinearLayout rootLayout;
     private WebView webView;
     private LinearLayout demoBar;
+    private TextView demoLabel;
+    private TextView connectBtn;
     private SharedPreferences prefs;
     private OnBackInvokedCallback backCallback;
+    private volatile String lastCommittedOrigin = "";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -100,12 +128,11 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#F7F9FF"));
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
 
         // Edge-to-edge WindowInsets padding (Android 15/16 API 35-36 safe).
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
+        rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Insets bars = insets.getInsets(
                         WindowInsets.Type.statusBars()
@@ -114,6 +141,7 @@ public class MainActivity extends Activity {
                                 | WindowInsets.Type.ime()
                 );
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
             } else {
                 v.setPadding(
                         insets.getSystemWindowInsetLeft(),
@@ -121,35 +149,32 @@ public class MainActivity extends Activity {
                         insets.getSystemWindowInsetRight(),
                         insets.getSystemWindowInsetBottom()
                 );
+                return insets.consumeSystemWindowInsets();
             }
-            return insets;
         });
 
         // Slim non-overlapping utility strip shown ONLY in offline demo mode (above WebView).
         demoBar = new LinearLayout(this);
         demoBar.setOrientation(LinearLayout.HORIZONTAL);
         demoBar.setGravity(Gravity.CENTER_VERTICAL);
-        demoBar.setBackgroundColor(Color.parseColor("#FEF3C7"));
-        demoBar.setPadding(dp(14), dp(6), dp(14), dp(6));
+        demoBar.setPadding(dp(14), dp(8), dp(14), dp(8));
 
-        TextView demoLabel = new TextView(this);
+        demoLabel = new TextView(this);
         demoLabel.setText("Offline demo · Sample data");
-        demoLabel.setTextColor(Color.parseColor("#92400E"));
         demoLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
         demoBar.addView(demoLabel, labelLp);
 
-        TextView connectBtn = new TextView(this);
+        connectBtn = new TextView(this);
         connectBtn.setText("Connect server");
-        connectBtn.setTextColor(Color.parseColor("#006194"));
         connectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        connectBtn.setPadding(dp(8), dp(2), dp(2), dp(2));
+        connectBtn.setPadding(dp(10), dp(4), dp(2), dp(4));
         connectBtn.setOnClickListener(v -> showServerDialog());
         demoBar.addView(connectBtn);
 
-        root.addView(demoBar, new LinearLayout.LayoutParams(
+        rootLayout.addView(demoBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -159,7 +184,7 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setLoadWithOverviewMode(true);
@@ -167,27 +192,33 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setSupportMultipleWindows(true);
 
+        applyThemeColors();
+
         webView.addJavascriptInterface(new NativeBridge(), "OrbitDeskNative");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
-                new AlertDialog.Builder(MainActivity.this)
+                AlertDialog dialog = new AlertDialog.Builder(MainActivity.this, dialogThemeResId())
                         .setMessage(message)
                         .setPositiveButton("OK", (d, w) -> result.confirm())
                         .setOnCancelListener(d -> result.cancel())
-                        .show();
+                        .create();
+                dialog.show();
+                styleDialogButtons(dialog, isDarkMode());
                 return true;
             }
 
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
-                new AlertDialog.Builder(MainActivity.this)
+                AlertDialog dialog = new AlertDialog.Builder(MainActivity.this, dialogThemeResId())
                         .setMessage(message)
                         .setPositiveButton("OK", (d, w) -> result.confirm())
                         .setNegativeButton("Cancel", (d, w) -> result.cancel())
                         .setOnCancelListener(d -> result.cancel())
-                        .show();
+                        .create();
+                dialog.show();
+                styleDialogButtons(dialog, isDarkMode());
                 return true;
             }
 
@@ -195,7 +226,7 @@ public class MainActivity extends Activity {
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                 WebView.HitTestResult hit = view.getHitTestResult();
                 String extra = hit != null ? hit.getExtra() : null;
-                if (extra != null && extra.startsWith("https://")) {
+                if (extra != null && isValidHttpsUrl(extra)) {
                     openExternalBrowser(Uri.parse(extra));
                 }
                 return false;
@@ -204,20 +235,35 @@ public class MainActivity extends Activity {
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                lastCommittedOrigin = normalizeHttpsOrigin(url);
+                super.onPageStarted(view, url, favicon);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                lastCommittedOrigin = normalizeHttpsOrigin(url);
+                super.onPageFinished(view, url);
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
                 if ("file".equalsIgnoreCase(scheme)) {
-                    return false;
+                    String fileHost = uri.getHost();
+                    String filePath = uri.getPath();
+                    return !((fileHost == null || fileHost.isEmpty()) && LOCAL_DEMO_PATH.equals(filePath));
                 }
                 if ("orbitdesk".equalsIgnoreCase(scheme) && "auth".equalsIgnoreCase(uri.getHost())) {
                     handleAuthCallback(uri);
                     return true;
                 }
-                if (!"https".equalsIgnoreCase(scheme)) {
+                String targetOrigin = normalizeHttpsOrigin(uri);
+                if (targetOrigin.isEmpty()) {
                     return true;
                 }
-                String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
                 String path = uri.getPath() != null ? uri.getPath() : "";
 
                 // Never run Google OAuth inside embedded WebView (403 disallowed_useragent).
@@ -226,45 +272,27 @@ public class MainActivity extends Activity {
                     return true;
                 }
 
-                String saved = prefs.getString(KEY_SERVER_URL, "");
-                if (!saved.isEmpty()) {
-                    Uri savedUri = Uri.parse(saved);
-                    String savedHost = savedUri.getHost() != null ? savedUri.getHost().toLowerCase() : "";
-                    if (host.equals(savedHost)) {
-                        return false;
-                    }
-                    // Allow Apps Script redirect domain ONLY when user configured a script.google.com server.
-                    if (savedHost.equals("script.google.com") && host.endsWith(".googleusercontent.com")) {
-                        return false;
-                    }
+                String savedOrigin = normalizeHttpsOrigin(prefs.getString(KEY_SERVER_URL, ""));
+                if (!savedOrigin.isEmpty() && targetOrigin.equals(savedOrigin)) {
+                    return false;
                 }
                 openExternalBrowser(uri);
                 return true;
             }
         });
 
-        root.addView(webView, new LinearLayout.LayoutParams(
+        rootLayout.addView(webView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
         ));
 
-        setContentView(root);
-        // Apply light-mode status & navigation bar icons AFTER setContentView attaches DecorView (Android 16 safe).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            root.post(() -> {
-                if (getWindow().peekDecorView() == null) return;
-                WindowInsetsController controller = getWindow().getInsetsController();
-                if (controller != null) {
-                    controller.setSystemBarsAppearance(
-                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                    );
-                }
-            });
-        }
+        setContentView(rootLayout);
+        // Apply status & navigation bar icon polarity and insets AFTER setContentView attaches DecorView (Android 16 safe).
+        rootLayout.post(() -> {
+            applySystemBarsPolarity();
+            rootLayout.requestApplyInsets();
+        });
         registerBackNavigation();
 
         Intent launchIntent = getIntent();
@@ -320,8 +348,73 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyThemeColors();
+        applySystemBarsPolarity();
+    }
+
+    private boolean isDarkMode() {
+        int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return nightMask == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private int dialogThemeResId() {
+        return isDarkMode()
+                ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert;
+    }
+
+    private void applyThemeColors() {
+        boolean dark = isDarkMode();
+        int bg = dark ? COLOR_DARK_BG : COLOR_LIGHT_BG;
+        if (rootLayout != null) {
+            rootLayout.setBackgroundColor(bg);
+        }
+        if (webView != null) {
+            webView.setBackgroundColor(bg);
+        }
+        if (demoBar != null) {
+            demoBar.setBackgroundColor(dark ? COLOR_DEMO_BG_DARK : COLOR_DEMO_BG_LIGHT);
+        }
+        if (demoLabel != null) {
+            demoLabel.setTextColor(dark ? COLOR_DEMO_FG_DARK : COLOR_DEMO_FG_LIGHT);
+        }
+        if (connectBtn != null) {
+            connectBtn.setTextColor(dark ? COLOR_ACCENT_DARK : COLOR_ACCENT);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarsPolarity() {
+        boolean dark = isDarkMode();
+        int barColor = dark ? COLOR_DARK_BG : COLOR_LIGHT_BG;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            getWindow().setStatusBarColor(barColor);
+            getWindow().setNavigationBarColor(barColor);
+        }
+        if (getWindow().peekDecorView() == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            flags = dark ? (flags & ~lightFlags) : (flags | lightFlags);
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
     private void loadCurrentTarget() {
         String saved = prefs.getString(KEY_SERVER_URL, "");
+        lastCommittedOrigin = "";
         if (isValidHttpsUrl(saved)) {
             demoBar.setVisibility(View.GONE);
             webView.loadUrl(saved);
@@ -332,19 +425,65 @@ public class MainActivity extends Activity {
     }
 
     private void showServerDialog() {
+        boolean dark = isDarkMode();
+        int ink = dark ? COLOR_DARK_INK : COLOR_LIGHT_INK;
+        int muted = dark ? COLOR_DARK_MUTED : COLOR_LIGHT_MUTED;
+        int surface = dark ? COLOR_DARK_SURFACE : COLOR_LIGHT_SURFACE;
+        int line = dark ? COLOR_DARK_LINE : COLOR_LIGHT_LINE;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(24), dp(12), dp(24), dp(8));
+
+        TextView msg = new TextView(this);
+        msg.setText("Enter your HTTPS Cloudflare Workers (recommended) or Apps Script Web App URL. Sign-in uses Chrome Custom Tabs + PKCE.");
+        msg.setTextColor(muted);
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        msg.setLineSpacing(0f, 1.3f);
+        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        msgLp.bottomMargin = dp(16);
+        container.addView(msg, msgLp);
+
+        TextView label = new TextView(this);
+        label.setText("Server URL");
+        label.setTextColor(ink);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        labelLp.bottomMargin = dp(6);
+        container.addView(label, labelLp);
+
         final EditText input = new EditText(this);
         input.setHint("https://your-worker.workers.dev");
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setSingleLine(false);
+        input.setMinLines(1);
+        input.setMaxLines(4);
+        input.setHorizontallyScrolling(false);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setTextColor(ink);
+        input.setHintTextColor(muted);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         input.setText(prefs.getString(KEY_SERVER_URL, ""));
-        int pad = dp(18);
-        input.setPadding(pad, dp(12), pad, dp(12));
+        GradientDrawable inputBg = new GradientDrawable();
+        inputBg.setColor(surface);
+        inputBg.setCornerRadius(dp(8));
+        inputBg.setStroke(dp(1), line);
+        input.setBackground(inputBg);
+        input.setPadding(dp(12), dp(12), dp(12), dp(12));
+        container.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this, dialogThemeResId())
                 .setTitle("OrbitDesk Live Server")
-                .setMessage("Enter your HTTPS Cloudflare Workers (recommended) or Apps Script Web App URL. Sign-in uses Chrome Custom Tabs + PKCE.")
-                .setView(input)
-                .setPositiveButton("Connect & Sign in", (d, w) -> {
-                    String candidate = stripTrailingSlash(input.getText() != null ? input.getText().toString().trim() : "");
+                .setView(container)
+                .setPositiveButton("Connect", (d, w) -> {
+                    String raw = input.getText() != null ? input.getText().toString() : "";
+                    String candidate = stripTrailingSlash(raw.replace("\r", "").replace("\n", "").trim());
                     if (candidate.isEmpty()) {
                         clearStoredTokens();
                         prefs.edit().remove(KEY_SERVER_URL).apply();
@@ -365,7 +504,39 @@ public class MainActivity extends Activity {
                     loadCurrentTarget();
                 })
                 .setNegativeButton("Cancel", null)
-                .show();
+                .create();
+
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            GradientDrawable dialogBg = new GradientDrawable();
+            dialogBg.setColor(dark ? COLOR_DARK_SURFACE : COLOR_LIGHT_BG);
+            dialogBg.setCornerRadius(dp(14));
+            dialogBg.setStroke(dp(1), line);
+            dialog.getWindow().setBackgroundDrawable(dialogBg);
+        }
+        styleDialogButtons(dialog, dark);
+    }
+
+    private void styleDialogButtons(AlertDialog dialog, boolean dark) {
+        int muted = dark ? COLOR_DARK_MUTED : COLOR_LIGHT_MUTED;
+        int ink = dark ? COLOR_DARK_INK : COLOR_LIGHT_INK;
+        int accent = dark ? COLOR_ACCENT_DARK : COLOR_ACCENT;
+
+        Button pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (pos != null) {
+            pos.setAllCaps(false);
+            pos.setTextColor(accent);
+        }
+        Button neu = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (neu != null) {
+            neu.setAllCaps(false);
+            neu.setTextColor(ink);
+        }
+        Button neg = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        if (neg != null) {
+            neg.setAllCaps(false);
+            neg.setTextColor(muted);
+        }
     }
 
     private void startNativePkceAuth(String serverBaseUrl) {
@@ -542,7 +713,8 @@ public class MainActivity extends Activity {
             Bundle extras = new Bundle();
             extras.putBinder("android.support.customtabs.extra.SESSION", null);
             intent.putExtras(extras);
-            intent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#006194"));
+            intent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR",
+                    isDarkMode() ? COLOR_DARK_BG : COLOR_LIGHT_BG);
             startActivity(intent);
         } catch (Exception e) {
             openExternalBrowser(uri);
@@ -587,13 +759,53 @@ public class MainActivity extends Activity {
     }
 
     private boolean isValidHttpsUrl(String raw) {
-        if (raw == null || raw.isEmpty()) return false;
+        return !normalizeHttpsOrigin(raw).isEmpty();
+    }
+
+    private boolean isTrustedServerOrigin() {
+        String current = lastCommittedOrigin;
+        if (current == null || current.isEmpty()) return false;
+        String expected = normalizeHttpsOrigin(prefs.getString(KEY_SERVER_URL, ""));
+        return !expected.isEmpty() && current.equals(expected);
+    }
+
+    private static boolean hasUserInfo(Uri uri) {
+        String userInfo = uri.getUserInfo();
+        if (userInfo != null && !userInfo.isEmpty()) return true;
+        String authority = uri.getAuthority();
+        return authority != null && authority.indexOf('@') >= 0;
+    }
+
+    private static String normalizeHttpsOrigin(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
         try {
-            Uri uri = Uri.parse(raw);
-            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && !uri.getHost().isEmpty();
+            return normalizeHttpsOrigin(Uri.parse(raw));
         } catch (Exception e) {
-            return false;
+            return "";
         }
+    }
+
+    private static String normalizeHttpsOrigin(Uri uri) {
+        if (uri == null) return "";
+        if (!"https".equalsIgnoreCase(uri.getScheme())) return "";
+        if (hasUserInfo(uri)) return "";
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) return "";
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c <= 0x20 || c == '\\' || c == '@' || c == '/' || c == '?' || c == '#') {
+                return "";
+            }
+        }
+        String normalizedHost = host.toLowerCase(Locale.ROOT);
+        int port = uri.getPort();
+        if (port == -1 || port == 443) {
+            return "https://" + normalizedHost;
+        }
+        if (port > 0 && port <= 65535) {
+            return "https://" + normalizedHost + ":" + port;
+        }
+        return "";
     }
 
     private int dp(int value) {
@@ -614,19 +826,35 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getSessionToken() {
+            if (!isTrustedServerOrigin()) {
+                return "";
+            }
             return readEncryptedSecret(KEY_ACCESS_ENC, KEY_ACCESS_IV);
         }
 
         @JavascriptInterface
         public void openAuth(String rawUrl) {
+            if (rawUrl == null || rawUrl.isEmpty() || !isTrustedServerOrigin()) {
+                return;
+            }
             mainHandler.post(() -> {
-                String saved = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
-                if (rawUrl != null && rawUrl.contains("/oauth/login") && isValidHttpsUrl(saved)) {
-                    startNativePkceAuth(saved);
+                if (!isTrustedServerOrigin()) {
                     return;
                 }
-                if (rawUrl != null && isValidHttpsUrl(rawUrl)) {
-                    openCustomTab(Uri.parse(rawUrl));
+                String saved = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
+                String savedOrigin = normalizeHttpsOrigin(saved);
+                if (savedOrigin.isEmpty() || !isValidHttpsUrl(rawUrl)) {
+                    return;
+                }
+                Uri parsed = Uri.parse(rawUrl);
+                String targetOrigin = normalizeHttpsOrigin(parsed);
+                String path = parsed.getPath() != null ? parsed.getPath() : "";
+                if (savedOrigin.equals(targetOrigin) && path.startsWith("/oauth/login")) {
+                    startNativePkceAuth(saved);
+                } else if ("https://accounts.google.com".equals(targetOrigin)
+                        && path.startsWith("/o/oauth2/")
+                        && !path.contains("..")) {
+                    openCustomTab(parsed);
                 }
             });
         }
@@ -638,7 +866,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void clearSession() {
+            if (!isTrustedServerOrigin()) {
+                return;
+            }
             mainHandler.post(() -> {
+                if (!isTrustedServerOrigin()) {
+                    return;
+                }
                 clearStoredTokens();
                 loadCurrentTarget();
             });

@@ -1,6 +1,12 @@
 <resources>
-    <color name="orbit_bg">#F7F9FF</color>
-    <color name="orbit_primary">#006194</color>
-    <color name="orbit_secondary">#006A61</color>
+    <!-- Quiet Studio palette -->
+    <color name="orbit_bg">#FAF9F7</color>
+    <color name="orbit_ink">#171614</color>
+    <color name="orbit_bg_dark">#111110</color>
+    <color name="orbit_ink_dark">#F2F0EA</color>
+    <color name="orbit_accent">#C2412D</color>
+    <color name="orbit_primary">#171614</color>
+    <color name="orbit_secondary">#2E6F5E</color>
     <color name="orbit_surface">#FFFFFF</color>
+    <color name="orbit_surface_dark">#181816</color>
 </resources>

@@ -4,14 +4,14 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v2.1.1--live--ready-006194?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases)
-[![Tests](https://img.shields.io/badge/tests-316%20unit%20%7C%2035%20browser-006A61?style=flat-square)](#verification--benchmarks)
-[![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-B90538?style=flat-square)](#supported-google-workspace-apps)
-[![AI](https://img.shields.io/badge/BYOK%20AI-11%20providers%20%2B%20failover-6366F1?style=flat-square)](#chat-first-live-agent)
-[![MCP](https://img.shields.io/badge/MCP-32%20live%20tools%20(OAuth%202.1)-0284C7?style=flat-square)](#remote-mcp--ai-clients)
-[![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-0D9488?style=flat-square)](docs/deploy-cloudflare-free.md)
+[![Release](https://img.shields.io/badge/release-v2.2.0--quiet--studio-171614?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases)
+[![Design](https://img.shields.io/badge/design-Quiet%20Studio-C2412D?style=flat-square)](#uiux--screenshots)
+[![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
+[![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
+[![MCP](https://img.shields.io/badge/MCP-32%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
+[![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-2E6F5E?style=flat-square)](docs/deploy-cloudflare-free.md)
 
-[Chat-First Agent](#chat-first-live-agent) · [UI/UX & Screenshots](#uiux--screenshots) · [User Guide](docs/user-guide.md) · [Download Android APK](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md) · [Design Spec](docs/superpowers/specs/2026-12-22-chat-first-live-agent-design.md)
+[Chat-First Agent](#chat-first-live-agent) · [BYOK Key Vault](#per-user-encrypted-byok-key-vault) · [Scheduled Routines](#scheduled-agent-routines) · [UI/UX & Screenshots](#uiux--screenshots) · [User Guide](docs/user-guide.md) · [Download Android APK](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
 
 </div>
 
@@ -52,9 +52,34 @@ Everything happens in one focused, decluttered conversation screen across Deskto
 
 ---
 
+## Per-User Encrypted BYOK Key Vault
+
+Built in `d6c80fd+` inside **Settings → Your API Keys (Encrypted Vault)** (`ai.key.save` / `ai.key.remove`), letting every signed-in user store and rotate their own provider keys securely without touching Worker environment variables:
+
+- **Per-Account AES-GCM Encryption:** Paste 1–5 comma- or newline-separated keys per provider for automatic `429` / `503` quota failover. Keys are encrypted per account inside D1 `tenant_secrets`, cleared from the dialog input when closing or submitting a valid save, and never returned in UI responses, exports, activity logs, or Google Sheets.
+- **Explicit Billing Tier Gate:** Every saved key requires explicit confirmation of either **Free plan** (zero silent paid fallback) or **Personal pay-as-you-go** (`byok_payg`).
+- **Source Clarity & Custom Endpoints:** Distinguishes **Saved in your vault** vs. **Server default** vs. **Not configured**, supports optional model overrides, and enforces HTTPS-only SSRF guards on **Custom (OpenAI-compatible)** base URLs.
+- **Inline Validation & Error Feedback:** Client-side and server-side validation errors appear inline inside the dialog (`role="alert"`) while preserving your pasted key on client-side validation failure.
+
+---
+
+## Scheduled Agent Routines
+
+Also added in `d6c80fd+` under **Routines** in the navigation drawer (`routine.save` / `routine.runNow` / `routine.delete`), automating recurring Workspace check-ins safely:
+
+- **Flexible Local Schedules:** Configure **Daily**, **Weekdays (Mon–Fri)**, or **Weekly** prompts with a 24-hour `HH:MM` time and IANA time zone (e.g., `Asia/Kolkata`), plus optional per-routine active account scoping.
+- **Background Scheduler + On-Demand Runs:** When Automation is enabled in Settings, due routines run automatically on the 10-minute background scheduler; **Run now** triggers an immediate run and surfaces a direct **Open in Chat** action in the success notice.
+- **Strict Draft-Only Safety:** Routines may read Workspace context, update writable calendars, and create Gmail drafts—emails are **never** sent automatically.
+
+---
+
 ## UI/UX & Screenshots
 
-The new **Chat-First** shell keeps the **Google Stitch Luminous Command Center** tokens (**Crisp Sky & Coral** daylight-first Light Mode + full **Dark Mode**, `Outfit` / `Hanken Grotesk` / `Red Hat Mono`, `tabular-nums`, Android 16 safe-area insets) while removing the cluttered 8-tab landing screen:
+OrbitDesk **`v2.2.0-quiet-studio`** uses the **Quiet Studio** editorial design system—zero gradients, zero neon glows, crisp `1px` hairlines, warm paper light mode (`#FAF9F7`), warm graphite dark mode (`#111110`), and restrained vermilion reserved for unsent drafts and final send approval:
+
+- **Typography:** `Instrument Serif` (display headings & modal titles) · `Geist` (UI & body) · `JetBrains Mono` (eyebrows, timestamps & metadata with `tabular-nums`).
+- **WCAG AA Contrast Tokens:** Tuned muted/subtle inks (`--subtle`: `#635F57` light / `#959087` dark) and dark-mode vermilion (`--tertiary`: `#C44530` with `#FFFFFF` text) alongside unchanged secondary ink (`--muted`: `#5A5750` light / `#A8A49B` dark).
+- **Modal & Session Safety:** Dialogs display inline `role="alert"` errors instead of hiding alerts behind the backdrop, and `401` / `UNAUTHENTICATED` responses clear stale native session tokens and present a clear *"Your session expired — please sign in again."* notice on the Sign-in screen.
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
@@ -76,8 +101,10 @@ The new **Chat-First** shell keeps the **Google Stitch Luminous Command Center**
 └──────────────────────────────────────────────────────────┘
 ```
 
-- **Slide-out Drawer (`[☰]`):** `+ New chat`, recent conversations, top-level utility links (**Accounts**, **Pending Drafts** with badge count, **AI & Settings**), and a collapsed **Workspace Views** section (`Dashboard`, `Tasks`, `Routing`, `Activity`) keeping all secondary views one tap away without cluttering Chat.
+- **Slide-out Drawer (`[☰]`):** `+ New chat`, recent conversations, top-level utility links (**Accounts**, **Pending Drafts**, **Routines**, **AI & Settings**), and a collapsed **Workspace Views** section (`Dashboard`, `Tasks`, `Routing`, `Activity`) keeping secondary views one tap away without cluttering Chat.
 - **Zero-`innerHTML` Rendering & Strict URL Safety:** Every card, trace, markdown element, and link builds via DOM nodes (`createElement` / `textContent`), rejecting non-`https://` and embedded-userinfo URLs on both server and client.
+
+> *Note: Screenshots below capture the previous layout prior to the `v2.2.0-quiet-studio` editorial redesign and `d6c80fd+` Key Vault / Routines views.*
 
 ### Workspace Views (Light & Dark Themes)
 <table>
@@ -184,7 +211,7 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK (`v2.1.1-live-ready`, GitHub Release download):**
+1. **Android APK (GitHub Release download):**
    - Download `OrbitDesk-android-debug.apk` from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases) (built automatically on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
    - Supports Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, and automatically loads the latest **Chat-First Live Agent** UI from your deployed Cloudflare Worker HTTPS URL (`usesCleartextTraffic="false"`).
 2. **Installable PWA (Android Chrome & iOS Safari):**
@@ -215,7 +242,7 @@ npm run test:browser # 35/35 Playwright tests passed in 34.6s (6 workers)
 | [docs/ai-agent-design.md](docs/ai-agent-design.md) | BYOK AI architecture, prompt-injection boundaries, safety rules |
 | [docs/multi-account-and-mcp.md](docs/multi-account-and-mcp.md) | Multi-account OAuth guide, edu accounts, local stdio MCP & Antigravity plugin |
 | [docs/setup.md](docs/setup.md) | Google Cloud OAuth & Apps Script Properties setup |
-| [DESIGN.md](DESIGN.md) | Google Stitch **Luminous Command Center** design system tokens |
+| [DESIGN.md](DESIGN.md) | **Quiet Studio** editorial design system tokens |
 | [docs/gate5-record.md](docs/gate5-record.md) | Live Gate 5 verification evidence on Apps Script Version 7 |
 
 ---

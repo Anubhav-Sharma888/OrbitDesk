@@ -105,6 +105,18 @@ export function localDateKeyAndClock(nowMs: number, timeZone: string): LocalCloc
  };
 }
 
+function matchesRoutineDay(routine: ScheduledRoutine, dayOfWeek: number): boolean {
+ const frequency: RoutineFrequency = routine.frequency;
+ if (frequency === 'weekdays') {
+  return dayOfWeek >= 1 && dayOfWeek <= 5;
+ }
+ if (frequency === 'weekly') {
+  const targetDay = routine.dayOfWeek ?? 1;
+  return dayOfWeek === targetDay;
+ }
+ return frequency === 'daily';
+}
+
 export function isRoutineDue(
  routine: ScheduledRoutine,
  nowMs: number,
@@ -115,20 +127,27 @@ export function isRoutineDue(
  if (!TIME_OF_DAY_RE.test(routine.timeOfDay)) return false;
 
  const local = localDateKeyAndClock(nowMs, routine.timeZone);
- if (routine.lastRunDateKey === local.dateKey) return false;
+ const targetMinutes = parseTimeOfDayMinutes(routine.timeOfDay);
 
- const frequency: RoutineFrequency = routine.frequency;
- if (frequency === 'weekdays') {
-  if (local.dayOfWeek < 1 || local.dayOfWeek > 5) return false;
- } else if (frequency === 'weekly') {
-  const targetDay = routine.dayOfWeek ?? 1;
-  if (local.dayOfWeek !== targetDay) return false;
- } else if (frequency !== 'daily') {
-  return false;
+ if (
+  routine.lastRunDateKey !== local.dateKey &&
+  matchesRoutineDay(routine, local.dayOfWeek) &&
+  local.minutesOfDay >= targetMinutes &&
+  local.minutesOfDay < targetMinutes + windowMinutes
+ ) {
+  return true;
  }
 
- const targetMinutes = parseTimeOfDayMinutes(routine.timeOfDay);
- return local.minutesOfDay >= targetMinutes && local.minutesOfDay < targetMinutes + windowMinutes;
+ const spillover = targetMinutes + windowMinutes - 1440;
+ if (spillover > 0 && local.minutesOfDay < spillover) {
+  // Step safely into yesterday's local calendar day across DST transitions (max shift <= 2h).
+  const prevLocal = localDateKeyAndClock(nowMs - (local.minutesOfDay + 180) * 60_000, routine.timeZone);
+  if (routine.lastRunDateKey !== prevLocal.dateKey && matchesRoutineDay(routine, prevLocal.dayOfWeek)) {
+   return true;
+  }
+ }
+
+ return false;
 }
 
 function hydrateRoutineRow(row: RecordRow<ScheduledRoutine>): ScheduledRoutine {
@@ -312,6 +331,7 @@ export function recordRoutineOutcome(
   status: 'success' | 'error' | 'skipped';
   summary: string;
   conversationId?: string;
+  preserveDateKey?: boolean;
  }
 ): ScheduledRoutine | null {
  if (typeof id !== 'string' || !RECORD_ID_RE.test(id)) return null;
@@ -328,12 +348,19 @@ export function recordRoutineOutcome(
    id,
    version: existing.version + 1,
    lastRunAt: nowIso,
-   lastRunDateKey: outcome.dateKey,
+   ...(outcome.preserveDateKey
+    ? existing.data.lastRunDateKey
+      ? { lastRunDateKey: existing.data.lastRunDateKey }
+      : {}
+    : { lastRunDateKey: outcome.dateKey }),
    lastRunStatus: outcome.status,
    lastRunSummary: cleanSummary,
    ...(outcome.conversationId ? { conversationId: outcome.conversationId } : {}),
    updatedAt: nowIso
   };
+  if (outcome.preserveDateKey && !existing.data.lastRunDateKey) {
+   delete next.lastRunDateKey;
+  }
   const saved = store.put<ScheduledRoutine>(ROUTINES_KIND, id, next, existing.version);
   return hydrateRoutineRow(saved);
  });

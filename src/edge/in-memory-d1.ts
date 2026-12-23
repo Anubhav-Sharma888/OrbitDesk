@@ -441,6 +441,36 @@ export class InMemoryD1Database implements D1Database {
  }
 
  private execInsert<T>(sql: string, bindings: unknown[], start: number): D1Result<T> {
+  const condSelectMatch = sql.match(
+   /^INSERT\s+INTO\s+([A-Za-z0-9_."'`]+)\s*\(([^)]+)\)\s*SELECT\s+(.+?)\s+WHERE\s*\(\s*SELECT\s+COUNT\(\*\)\s+FROM\s+([A-Za-z0-9_."'`]+)\s*\)\s*<\s*\?$/i
+  );
+  if (condSelectMatch) {
+   const [, targetName, colsRaw, valsRaw, countTableName] = condSelectMatch;
+   const normalizedTarget = stripIdentifier(targetName).toLowerCase();
+   const normalizedCountTable = stripIdentifier(countTableName).toLowerCase();
+   const targetTable = this.getTable(normalizedTarget);
+   const countTable = this.getTable(normalizedCountTable);
+   const cols = splitTopLevel(colsRaw).map(stripIdentifier);
+   const vals = splitTopLevel(valsRaw);
+   if (cols.length !== vals.length) {
+    throw new Error(`Column count mismatch in INSERT SELECT: ${sql}`);
+   }
+   let idx = 0;
+   const reader: BoundReader = { next: () => bindings[idx++] };
+   const row: Row = {};
+   for (let i = 0; i < cols.length; i++) {
+    row[cols[i]] = parseValueToken(vals[i], reader);
+   }
+   const maxCount = Number(reader.next());
+   if (countTable.size >= maxCount) {
+    return { results: [], success: true, meta: { changes: 0, duration: Date.now() - start } };
+   }
+   const key = rowKey(normalizedTarget, row);
+   assertUnique(normalizedTarget, targetTable, row);
+   targetTable.set(key, row);
+   this.lastRowId++;
+   return { results: [], success: true, meta: { changes: 1, last_row_id: this.lastRowId, duration: Date.now() - start } };
+  }
   const match = sql.match(
    /^INSERT(?:\s+OR\s+(REPLACE|IGNORE))?\s+INTO\s+([A-Za-z0-9_."'`]+)\s*\(([^)]+)\)\s*VALUES\s*\((.+?)\)(?:\s+ON\s+CONFLICT\s*\(([^)]+)\)\s*DO\s+UPDATE\s+SET\s+(.+))?$/i
   );

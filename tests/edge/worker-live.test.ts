@@ -104,7 +104,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const syncRes = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
     body: JSON.stringify({ type: 'sync.now', requestId: 'sync-1', payload: {} })
    }),
    env,
@@ -126,7 +126,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const draftRes = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
     body: JSON.stringify({
      type: 'draft.create',
      requestId: 'draft-1',
@@ -145,7 +145,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const connRes = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
     body: JSON.stringify({
      type: 'account.connect',
      requestId: 'conn-1',
@@ -197,12 +197,15 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
    env
   );
   expect(consent?.status).toBe(200);
-  expect(await consent!.text()).toContain('OrbitDesk Android');
+  const androidCsrfCookie = (consent!.headers.get('set-cookie') ?? '').split(';')[0];
+  const androidHtml = await consent!.text();
+  expect(androidHtml).toContain('OrbitDesk Android');
+  const androidCsrfToken = androidHtml.match(/name="csrf_token" value="([^"]+)"/)![1];
 
   const post = await handleOAuthRequest(
    new Request(`${BASE_URL}/oauth/authorize`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE_URL },
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE_URL, Cookie: androidCsrfCookie },
     body: new URLSearchParams({
      client_id: ANDROID_CLIENT_ID,
      redirect_uri: ANDROID_REDIRECT_URI,
@@ -210,7 +213,8 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
      code_challenge_method: 'S256',
      state: 'and1',
      decision: 'approve',
-     cap_gmail_read: '1'
+     cap_gmail_read: '1',
+     csrf_token: androidCsrfToken
     }).toString()
    }),
    env
@@ -282,7 +286,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
    .run();
   const stRes = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: unconfirmed.cookie },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: unconfirmed.cookie, Origin: BASE_URL },
     body: JSON.stringify({ type: 'state.get', requestId: 's1', payload: {} })
    }),
    unconfirmed.env
@@ -321,7 +325,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
 
   const rephraseRes = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
     body: JSON.stringify({ type: 'draft.rephrase', requestId: 'rp1', payload: { id: 'd1', version: 1, tone: 'formal' } })
    }),
    env,
@@ -338,7 +342,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   // account.disconnect calls Google revoke endpoint cleanly
   const discRes = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
     body: JSON.stringify({ type: 'account.disconnect', requestId: 'disc1', payload: { id: 'g_1' } })
    }),
    env,

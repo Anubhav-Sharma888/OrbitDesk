@@ -103,6 +103,8 @@ declare const __ORBITDESK_UI_HTML__: string | undefined;
 const EDGE_VERSION = '0.1.0';
 const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB
 const MAX_CRON_TENANTS = 25;
+const MAX_CRON_SUBREQUESTS = 45;
+const CRON_TENANT_CURSOR_KEY = 'cron:tenant_cursor';
 const MAX_AGENT_ROUNDS = 6;
 const MAX_AGENT_SUBREQUESTS = 35;
 const GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
@@ -179,6 +181,10 @@ function securityHeaders(extra: Record<string, string> = {}): Record<string, str
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
+    'strict-transport-security': 'max-age=31536000; includeSubDomains',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+    'content-security-policy':
+      "default-src 'self'; connect-src 'self'; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com",
     ...extra,
   };
 }
@@ -252,10 +258,19 @@ interface ResolvedEffectiveProvider extends ResolvedEnvProvider {
   updatedAt?: string;
 }
 
+function isServerEnvAiAllowed(env: EdgeEnv, tenantEmail?: string): boolean {
+  if (env.ORBITDESK_MODE !== 'beta_multi_tenant') return true;
+  if (!tenantEmail) return true;
+  const owner = envGet(env, 'OWNER_EMAIL');
+  if (!owner) return false;
+  return tenantEmail.trim().toLowerCase() === owner.toLowerCase();
+}
+
 function resolveEffectiveProvider(
   env: EdgeEnv,
   id: AiProviderId,
-  tenantAiKeys?: TenantAiKeyMap
+  tenantAiKeys?: TenantAiKeyMap,
+  tenantEmail?: string
 ): ResolvedEffectiveProvider {
   const vaultRecord = tenantAiKeys?.[id];
   if (vaultRecord && vaultRecord.apiKeys.length > 0) {
@@ -269,6 +284,18 @@ function resolveEffectiveProvider(
       paygConfirmed: vaultRecord.paygConfirmed,
       source: 'user_vault',
       updatedAt: vaultRecord.updatedAt,
+    };
+  }
+  if (!isServerEnvAiAllowed(env, tenantEmail)) {
+    return {
+      id,
+      apiKeys: [],
+      baseUrl: undefined,
+      modelProp: undefined,
+      tierProp: undefined,
+      freePlanConfirmed: false,
+      paygConfirmed: false,
+      source: 'none',
     };
   }
   const envInfo = resolveEnvProviderKey(env, id);
@@ -297,10 +324,14 @@ function scrubKey(text: string, env: EdgeEnv, tenantAiKeys?: TenantAiKeyMap): st
   return scrubSecretList(text, secretKeys);
 }
 
-function buildAiKeyMeta(env: EdgeEnv, tenantAiKeys?: TenantAiKeyMap): AiKeyPoolEntryMeta[] {
+function buildAiKeyMeta(
+  env: EdgeEnv,
+  tenantAiKeys?: TenantAiKeyMap,
+  tenantEmail?: string
+): AiKeyPoolEntryMeta[] {
   return PROVIDER_IDS.map(id => {
     const meta = PROVIDER_CATALOG[id];
-    const info = resolveEffectiveProvider(env, id, tenantAiKeys);
+    const info = resolveEffectiveProvider(env, id, tenantAiKeys, tenantEmail);
     const tier: AiBillingTier =
       info.tierProp === 'byok_payg'
         ? 'byok_payg'
@@ -326,13 +357,18 @@ function buildAiKeyMeta(env: EdgeEnv, tenantAiKeys?: TenantAiKeyMap): AiKeyPoolE
   });
 }
 
-function buildAiStatus(env: EdgeEnv, settings: Settings, tenantAiKeys?: TenantAiKeyMap): AiStatus {
+function buildAiStatus(
+  env: EdgeEnv,
+  settings: Settings,
+  tenantAiKeys?: TenantAiKeyMap,
+  tenantEmail?: string
+): AiStatus {
   const configuredProviders: AiProviderId[] = [];
   const providers: AiProviderStatusItem[] = [];
-  const customInfo = resolveEffectiveProvider(env, 'custom', tenantAiKeys);
+  const customInfo = resolveEffectiveProvider(env, 'custom', tenantAiKeys, tenantEmail);
   for (const id of PROVIDER_IDS) {
     const meta = PROVIDER_CATALOG[id];
-    const info = resolveEffectiveProvider(env, id, tenantAiKeys);
+    const info = resolveEffectiveProvider(env, id, tenantAiKeys, tenantEmail);
     const tier: AiBillingTier =
       info.tierProp === 'byok_payg'
         ? 'byok_payg'
@@ -362,7 +398,7 @@ function buildAiStatus(env: EdgeEnv, settings: Settings, tenantAiKeys?: TenantAi
       ? envProvider
       : configuredProviders[0] ?? 'gemini';
   const meta = PROVIDER_CATALOG[provider];
-  const activeInfo = resolveEffectiveProvider(env, provider, tenantAiKeys);
+  const activeInfo = resolveEffectiveProvider(env, provider, tenantAiKeys, tenantEmail);
   const model =
     (settings.aiModel && AI_MODEL_PATTERN.test(settings.aiModel) ? settings.aiModel : undefined) ||
     activeInfo.modelProp ||
@@ -404,10 +440,11 @@ async function callWorkerAiWithFailover(
   tools: AiToolDefinition[],
   options: EdgeWorkerOptions,
   maxOutputTokens = 2048,
-  tenantAiKeys?: TenantAiKeyMap
+  tenantAiKeys?: TenantAiKeyMap,
+  tenantEmail?: string
 ): Promise<AiTurnResponse> {
   const tier = aiStatus.tier;
-  const primaryInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys);
+  const primaryInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys, tenantEmail);
   const primaryConfirmed = tier === 'byok_payg' ? primaryInfo.paygConfirmed : primaryInfo.freePlanConfirmed;
   if (primaryInfo.apiKeys.length === 0 || (aiStatus.provider === 'custom' && !primaryInfo.baseUrl)) {
     const keyProp = PROVIDER_CATALOG[aiStatus.provider].keyProperty;
@@ -435,7 +472,7 @@ async function callWorkerAiWithFailover(
     { id: aiStatus.provider, info: primaryInfo, model: aiStatus.model },
     ...fallbackIds
       .map(id => {
-        const info = resolveEffectiveProvider(env, id, tenantAiKeys);
+        const info = resolveEffectiveProvider(env, id, tenantAiKeys, tenantEmail);
         return { id, info, model: info.modelProp ?? PROVIDER_CATALOG[id].defaultModel };
       })
       // NEVER silently fall back from free to byok_payg without matching explicit confirmation!
@@ -504,7 +541,7 @@ function makeAppService(
     codec: edgeCodec,
     http: disabledSyncHttp,
     mode: 'live',
-    aiStatus: (settings) => buildAiStatus(env, settings, tenantAiKeys),
+    aiStatus: (settings) => buildAiStatus(env, settings, tenantAiKeys, tenant.email),
   });
 }
 
@@ -512,7 +549,8 @@ function mergeEdgeConnectionsIntoState(
   state: UiState | undefined,
   store: EdgeD1Store,
   env: EdgeEnv,
-  tenantAiKeys?: TenantAiKeyMap
+  tenantAiKeys?: TenantAiKeyMap,
+  tenantEmail?: string
 ): UiState | undefined {
   if (!state) return undefined;
   const edgeAccounts = store.list<ConnectionView>('edge_connections').map(r => r.data);
@@ -525,12 +563,12 @@ function mergeEdgeConnectionsIntoState(
     }
   }
   const settings = readSettingsFromStore(store);
-  const ai = buildAiStatus(env, settings, tenantAiKeys);
+  const ai = buildAiStatus(env, settings, tenantAiKeys, tenantEmail);
   return {
     ...state,
     accounts: merged,
     routines: listRoutines(store),
-    aiKeyMeta: buildAiKeyMeta(env, tenantAiKeys),
+    aiKeyMeta: buildAiKeyMeta(env, tenantAiKeys, tenantEmail),
     app: {
       ...state.app,
       mode: 'live',
@@ -550,7 +588,7 @@ function projectState(
 ): UiState | undefined {
   const svc = makeAppService(store, tenant, env, clock, ids, tenantAiKeys);
   const resp = svc.handle({ kind: 'user', email: tenant.email }, { type: 'state.get', requestId: `state_${ids.next()}`, payload: {} });
-  return resp.ok ? mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys) : undefined;
+  return resp.ok ? mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys, tenant.email) : undefined;
 }
 
 function addActivity(store: EdgeD1Store, clock: Clock, ids: Ids, entry: Omit<Activity, 'id' | 'at'>): void {
@@ -771,6 +809,14 @@ const WORKSPACE_TOOL_NAMES = new Set([
   'orbitdesk_append_sheet_row',
   'orbitdesk_search_contacts',
   'orbitdesk_read_slides',
+]);
+
+const EXTERNAL_WRITE_TOOL_NAMES = new Set([
+  'calendar_upsert_event_live',
+  'orbitdesk_create_doc',
+  'orbitdesk_append_sheet_row',
+  'orbitdesk_create_google_task',
+  'orbitdesk_complete_google_task',
 ]);
 
 const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
@@ -1023,7 +1069,8 @@ async function runEdgeAgentCommand(
   clock: Clock,
   ids: Ids,
   options: EdgeWorkerOptions,
-  tenantAiKeys?: TenantAiKeyMap
+  tenantAiKeys?: TenantAiKeyMap,
+  readOnlyExternal = false
 ): Promise<{
   message: ChatMessage;
   assistantMessage: ChatMessage;
@@ -1040,12 +1087,12 @@ async function runEdgeAgentCommand(
   }
 
   const settings = readSettingsFromStore(store);
-  const aiStatus = buildAiStatus(env, settings, tenantAiKeys);
+  const aiStatus = buildAiStatus(env, settings, tenantAiKeys, tenant.email);
   if (!settings.aiEnabled || !settings.aiConsent) {
     throw new AppError('AI_DISABLED', 'Enable AI Agent and data-processing consent in Settings first.');
   }
   // Fail closed BEFORE appending user message if provider key or billing confirmation is missing.
-  const activeInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys);
+  const activeInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys, tenant.email);
   const activeConfirmed = aiStatus.tier === 'byok_payg' ? activeInfo.paygConfirmed : activeInfo.freePlanConfirmed;
   if (activeInfo.apiKeys.length === 0 || (aiStatus.provider === 'custom' && !activeInfo.baseUrl)) {
     throw new AppError(
@@ -1118,8 +1165,21 @@ async function runEdgeAgentCommand(
   };
   store.put('messages', userMsg.id, userMsg, null);
 
+  const availableTools = readOnlyExternal
+    ? EDGE_AGENT_TOOLS.filter(t => !EXTERNAL_WRITE_TOOL_NAMES.has(t.name))
+    : EDGE_AGENT_TOOLS;
+
   const history: AiMessage[] = [
     { role: 'system', content: EDGE_AGENT_SYSTEM_PROMPT },
+    ...(readOnlyExternal
+      ? [
+          {
+            role: 'system' as const,
+            content:
+              'UNATTENDED SCHEDULED RUN: External write tools (Calendar, Docs, Sheets, Google Tasks) are disabled. You may read Workspace data and create local OrbitDesk tasks or review-only drafts.',
+          },
+        ]
+      : []),
     ...(allowedSet.size === 0
       ? [
           {
@@ -1242,7 +1302,7 @@ async function runEdgeAgentCommand(
   const baseUrl = env.ORBITDESK_BASE_URL.replace(/\/+$/, '');
   const nowFn = options.now ?? Date.now;
 
-  let finalText = 'Done.';
+  let finalText = '';
   let usedProvider: AiProviderId = aiStatus.provider;
   let usedModel = aiStatus.model;
   let roundsUsed = 0;
@@ -1257,10 +1317,11 @@ async function runEdgeAgentCommand(
         settings,
         aiStatus,
         history,
-        EDGE_AGENT_TOOLS,
+        availableTools,
         budgetedLlmOptions,
         2048,
-        tenantAiKeys
+        tenantAiKeys,
+        tenant.email
       );
     } catch (err) {
       if (round > 0 && err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
@@ -1288,6 +1349,12 @@ async function runEdgeAgentCommand(
       let summary = '';
       let status: AgentToolTrace['status'] = 'ok';
       try {
+        if (readOnlyExternal && EXTERNAL_WRITE_TOOL_NAMES.has(tc.name)) {
+          throw new AppError(
+            'TOOL_FORBIDDEN',
+            `External write tool "${tc.name}" is disabled during unattended scheduled runs.`
+          );
+        }
         if (WORKSPACE_TOOL_NAMES.has(tc.name)) {
           if (typeof args.connectionId === 'string' && args.connectionId.trim()) {
             const connId = args.connectionId.trim();
@@ -1928,6 +1995,15 @@ async function runEdgeAgentCommand(
     }
   }
 
+  if (maxRoundsReached && !finalText) {
+    const completed = toolTraces.filter(t => t.status === 'ok' || t.status === 'needs_confirmation');
+    const summaryLines = completed.slice(-8).map(t => `- ${t.summary || t.tool}`);
+    finalText =
+      completed.length > 0
+        ? `Reached the ${MAX_AGENT_ROUNDS}-step safety limit before finishing a final summary. Completed actions:\n${summaryLines.join('\n')}\nAsk a follow-up to continue.`
+        : `Reached the ${MAX_AGENT_ROUNDS}-step safety limit before completing a final response. Ask a narrower follow-up to continue.`;
+  }
+
   const boundedPendingActions = pendingActions.slice(0, 20);
   const meta = { provider: usedProvider, model: usedModel, mode: 'live' as const };
   const assistantMsg: ChatMessage = {
@@ -2091,6 +2167,21 @@ async function handleApiRpc(
       const activeVault = vault ?? new EdgeSecretVault(env.DB, auth.tenant.tenantId, env.ORBITDESK_MASTER_KEY, clock);
       const res = await saveTenantAiKey(activeVault, command.payload, clock.iso());
       tenantAiKeys = await loadTenantAiKeyMap(activeVault);
+      const settingsRow = store.get<Partial<Settings>>('settings', 'owner');
+      const currentSettings = settingsRow?.data ?? {};
+      const hasConfiguredProvider = isAiProviderId(currentSettings.aiProvider);
+      if (!hasConfiguredProvider || currentSettings.aiProvider === res.provider) {
+        store.put<Partial<Settings>>(
+          'settings',
+          'owner',
+          {
+            ...currentSettings,
+            ...(!hasConfiguredProvider ? { aiProvider: res.provider } : {}),
+            aiBillingTier: res.tier,
+          },
+          settingsRow?.version ?? null
+        );
+      }
       addActivity(store, clock, ids, {
         kind: 'ai.key.save',
         status: 'success',
@@ -2154,6 +2245,14 @@ async function handleApiRpc(
       const row = store.get<ScheduledRoutine>(ROUTINES_KIND, id);
       if (!row) throw new AppError('NOT_FOUND', 'Scheduled routine not found.');
       const routine: ScheduledRoutine = { ...row.data, id: row.id, version: row.version, updatedAt: row.updatedAt };
+      const settings = readSettingsFromStore(store);
+      const aiStatus = buildAiStatus(env, settings, tenantAiKeys, auth.tenant.email);
+      if (!aiStatus.configured) {
+        throw new AppError(
+          !settings.aiEnabled || !settings.aiConsent ? 'AI_DISABLED' : 'AI_NOT_CONFIGURED',
+          'Enable AI and configure a confirmed API key in Settings before running a routine.'
+        );
+      }
       const conversationId = ensureRoutineConversation(store, clock, ids, routine);
       const dateKey = localDateKeyAndClock(clock.now(), routine.timeZone).dateKey;
       try {
@@ -2177,6 +2276,7 @@ async function handleApiRpc(
           status: 'success',
           summary,
           conversationId,
+          preserveDateKey: true,
         });
         addActivity(store, clock, ids, {
           kind: 'routine.run',
@@ -2195,6 +2295,7 @@ async function handleApiRpc(
           status: 'error',
           summary: errMsg,
           conversationId,
+          preserveDateKey: true,
         });
         addActivity(store, clock, ids, {
           kind: 'routine.run',
@@ -2244,7 +2345,7 @@ async function handleApiRpc(
       };
     } else if (command.type === 'draft.rephrase') {
       const settings = readSettingsFromStore(store);
-      const aiStatus = buildAiStatus(env, settings, tenantAiKeys);
+      const aiStatus = buildAiStatus(env, settings, tenantAiKeys, auth.tenant.email);
       if (!settings.aiEnabled || !settings.aiConsent) {
         throw new AppError('AI_DISABLED', 'Enable AI and explicit data-processing consent in Settings first.');
       }
@@ -2272,7 +2373,8 @@ async function handleApiRpc(
         [],
         options,
         1200,
-        tenantAiKeys
+        tenantAiKeys,
+        auth.tenant.email
       );
       let rawJson: unknown;
       try {
@@ -2364,6 +2466,38 @@ async function handleApiRpc(
       }
       store.put('edge_connections', connId, { ...row.data, status: 'disconnected', paused: true }, row.version);
       await activeVault.remove(`grant:${connId}`);
+      const nowIso = clock.iso();
+      for (const conv of store.list<Conversation>('conversations')) {
+        if (Array.isArray(conv.data.allowedConnectionIds) && conv.data.allowedConnectionIds.includes(connId)) {
+          const nextAllowed = conv.data.allowedConnectionIds.filter(id => id !== connId);
+          store.put<Conversation>(
+            'conversations',
+            conv.id,
+            { ...conv.data, allowedConnectionIds: nextAllowed, updatedAt: nowIso },
+            conv.version
+          );
+        }
+      }
+      for (const r of store.list<ScheduledRoutine>(ROUTINES_KIND)) {
+        if (Array.isArray(r.data.allowedConnectionIds) && r.data.allowedConnectionIds.includes(connId)) {
+          const nextAllowed = r.data.allowedConnectionIds.filter(id => id !== connId);
+          store.put<ScheduledRoutine>(
+            ROUTINES_KIND,
+            r.id,
+            { ...r.data, allowedConnectionIds: nextAllowed, updatedAt: nowIso },
+            r.version
+          );
+        }
+      }
+      const settingsRow = store.get<Partial<Settings>>('settings', 'owner');
+      if (settingsRow?.data.remindersCalendar?.connectionId === connId) {
+        store.put<Partial<Settings>>(
+          'settings',
+          'owner',
+          { ...settingsRow.data, remindersCalendar: null },
+          settingsRow.version
+        );
+      }
       addActivity(store, clock, ids, {
         kind: 'account.disconnect',
         status: 'success',
@@ -2387,8 +2521,8 @@ async function handleApiRpc(
       const svc = makeAppService(store, auth.tenant, env, clock, ids, tenantAiKeys);
       const resp = svc.handle({ kind: 'user', email: auth.tenant.email }, command);
       rpcResult = resp.ok
-        ? { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys)! }
-        : { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys) };
+        ? { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys, auth.tenant.email)! }
+        : { ...resp, state: mergeEdgeConnectionsIntoState(resp.state, store, env, tenantAiKeys, auth.tenant.email) };
     }
   } catch (err) {
     const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
@@ -2724,13 +2858,13 @@ export async function handleEdgeRequest(
 
   if (path === '/manifest.webmanifest' && (method === 'GET' || method === 'HEAD')) {
     const manifest = JSON.stringify({
-      name: 'OrbitDesk · Luminous Command Center',
+      name: 'OrbitDesk',
       short_name: 'OrbitDesk',
       description: 'Unified command center for 9 Google Workspace apps, BYOK Gemini AI Agent, and Remote MCP.',
       start_url: '/',
       display: 'standalone',
-      background_color: '#F7F9FF',
-      theme_color: '#006194',
+      background_color: '#FAF9F7',
+      theme_color: '#171614',
       orientation: 'portrait-primary',
       icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
     });
@@ -2745,10 +2879,11 @@ export async function handleEdgeRequest(
 
   if (path === '/sw.js' && (method === 'GET' || method === 'HEAD')) {
     const sw =
-      "const CACHE='orbitdesk-shell-v1';" +
-      "self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/','/icon.svg','/manifest.webmanifest'])).then(()=>self.skipWaiting()))});" +
+      "const CACHE='orbitdesk-shell-v2';" +
+      "const STATIC=new Set(['/icon.svg','/manifest.webmanifest']);" +
+      "self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/icon.svg','/manifest.webmanifest'])).then(()=>self.skipWaiting()))});" +
       "self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});" +
-      "self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==self.location.origin||u.pathname.startsWith('/api/')||u.pathname.startsWith('/oauth/')||u.pathname==='/mcp')return;e.respondWith(fetch(e.request).then(r=>{if(r.ok){const c=r.clone();caches.open(CACHE).then(cs=>cs.put(e.request,c)).catch(()=>{})}return r}).catch(()=>caches.match(e.request)))});";
+      "self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==self.location.origin||u.pathname.startsWith('/api/')||u.pathname.startsWith('/oauth/')||u.pathname==='/mcp')return;e.respondWith(fetch(e.request).then(r=>{const cc=(r.headers.get('cache-control')||'').toLowerCase();if(r.ok&&STATIC.has(u.pathname)&&!cc.includes('no-store')){const c=r.clone();caches.open(CACHE).then(cs=>cs.put(e.request,c)).catch(()=>{})}return r}).catch(()=>caches.match(e.request).then(m=>m||Response.error())))});";
     return new Response(method === 'HEAD' ? null : sw, {
       status: 200,
       headers: securityHeaders({
@@ -2774,23 +2909,66 @@ export async function handleEdgeScheduled(
     MAX_CRON_TENANTS,
     Math.max(1, Number.parseInt(env.MAX_BETA_TENANTS ?? '', 10) || MAX_CRON_TENANTS)
   );
-  const rows = await env.DB.prepare('SELECT tenant_id, email FROM tenants ORDER BY last_seen_at DESC LIMIT ?')
-    .bind(limit)
-    .all<{ tenant_id: string; email?: string }>();
+
+  // Round-robin tenant selection persisted in rate_limits to prevent starvation.
+  const cursorRow = await env.DB.prepare('SELECT updated_at FROM rate_limits WHERE bucket_key = ?')
+    .bind(CRON_TENANT_CURSOR_KEY)
+    .first<{ updated_at?: string }>();
+  const afterTenantId = typeof cursorRow?.updated_at === 'string' ? cursorRow.updated_at : '';
+
+  const afterRes = afterTenantId
+    ? await env.DB.prepare(
+        'SELECT tenant_id, email FROM tenants WHERE tenant_id > ? ORDER BY tenant_id ASC LIMIT ?'
+      )
+        .bind(afterTenantId, limit)
+        .all<{ tenant_id: string; email?: string }>()
+    : await env.DB.prepare('SELECT tenant_id, email FROM tenants ORDER BY tenant_id ASC LIMIT ?')
+        .bind(limit)
+        .all<{ tenant_id: string; email?: string }>();
+
+  const batch = [...(afterRes.results ?? [])];
+  if (afterTenantId && batch.length < limit) {
+    const remaining = limit - batch.length;
+    const wrapRes = await env.DB.prepare('SELECT tenant_id, email FROM tenants ORDER BY tenant_id ASC LIMIT ?')
+      .bind(remaining)
+      .all<{ tenant_id: string; email?: string }>();
+    const seen = new Set(batch.map(r => r.tenant_id));
+    for (const r of wrapRes.results ?? []) {
+      if (!seen.has(r.tenant_id) && batch.length < limit) {
+        batch.push(r);
+        seen.add(r.tenant_id);
+      }
+    }
+  }
+
+  let cronSubrequestsUsed = 0;
+  const baseCronFetch = options.fetchImpl ?? globalThis.fetch;
+  const cronBudgetedFetch: typeof fetch = (input, init) => {
+    if (cronSubrequestsUsed >= MAX_CRON_SUBREQUESTS) {
+      return Promise.reject(
+        new AppError('SYNC_BUDGET_REACHED', 'Scheduled run reached shared subrequest limit; remaining work deferred to next tick.')
+      );
+    }
+    cronSubrequestsUsed++;
+    return baseCronFetch(input, init);
+  };
+  const cronBudgetedOptions: OAuthHandlerOptions = { ...options, fetchImpl: cronBudgetedFetch };
 
   let checkedTenants = 0;
   let syncedTenants = 0;
+  let lastProcessedTenantId = '';
   const warnings: string[] = [];
 
-  for (const row of rows.results ?? []) {
+  for (const row of batch) {
+    if (cronSubrequestsUsed >= MAX_CRON_SUBREQUESTS) break;
+    const prevProcessedTenantId = lastProcessedTenantId;
     checkedTenants++;
+    lastProcessedTenantId = row.tenant_id;
     let tenantAiKeys: TenantAiKeyMap = {};
     try {
       const store = await EdgeD1Store.load(env.DB, row.tenant_id, clock);
       const settings = readSettingsFromStore(store);
       if (!settings.automationEnabled) continue;
-      const result = await syncTenantAsync(env, row.tenant_id, store, clock, ids, options);
-      warnings.push(...result.warnings);
 
       // Load tenant encrypted BYOK AI keys (zero cost when no ai_keys:* rows exist).
       if (env.ORBITDESK_MASTER_KEY?.trim()) {
@@ -2802,13 +2980,17 @@ export async function handleEdgeScheduled(
         }
       }
 
-      // Execute at most 1 due scheduled routine per tenant per cron tick (protects subrequest budget).
-      // Strictly NO autonomous draft.send — routines only run the existing read/draft/writable-calendar agent tools.
+      const tenantEmail =
+        row.email?.trim() ||
+        (env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'unknown@local' : env.OWNER_EMAIL || 'owner@local');
+
+      // Run at most 1 due scheduled routine FIRST (skipping full syncTenantAsync on that tick)
+      // to protect the shared per-invocation subrequest budget. Unattended runs forbid external writes.
       const dueRoutines = listRoutines(store).filter(r => isRoutineDue(r, clock.now()));
       if (dueRoutines.length > 0) {
         const routine = dueRoutines[0];
         const dateKey = localDateKeyAndClock(clock.now(), routine.timeZone).dateKey;
-        const aiStatus = buildAiStatus(env, settings, tenantAiKeys);
+        const aiStatus = buildAiStatus(env, settings, tenantAiKeys, tenantEmail);
         if (!aiStatus.configured) {
           recordRoutineOutcome(store, clock, routine.id, {
             dateKey,
@@ -2821,10 +3003,16 @@ export async function handleEdgeScheduled(
             message: `Skipped routine "${routine.title}" (AI not configured).`,
           });
         } else {
+          if (cronSubrequestsUsed >= MAX_CRON_SUBREQUESTS - 2) {
+            // Defer cleanly to next tick without advancing cursor past this tenant.
+            checkedTenants--;
+            lastProcessedTenantId = prevProcessedTenantId;
+            break;
+          }
           const conversationId = ensureRoutineConversation(store, clock, ids, routine);
           const tenantCtx: TenantContext = {
             tenantId: row.tenant_id,
-            email: row.email || env.OWNER_EMAIL || 'owner@local',
+            email: tenantEmail,
             scopes: [],
           };
           try {
@@ -2839,8 +3027,9 @@ export async function handleEdgeScheduled(
               },
               clock,
               ids,
-              options,
-              tenantAiKeys
+              cronBudgetedOptions,
+              tenantAiKeys,
+              true
             );
             recordRoutineOutcome(store, clock, routine.id, {
               dateKey,
@@ -2869,6 +3058,9 @@ export async function handleEdgeScheduled(
             warnings.push(`Routine "${routine.title}": ${errMsg}`);
           }
         }
+      } else {
+        const result = await syncTenantAsync(env, row.tenant_id, store, clock, ids, cronBudgetedOptions);
+        warnings.push(...result.warnings);
       }
 
       if (store.isDirty()) await store.flush();
@@ -2876,6 +3068,14 @@ export async function handleEdgeScheduled(
     } catch (err) {
       warnings.push(scrubKey(err instanceof Error ? err.message : 'Scheduled sync error', env, tenantAiKeys));
     }
+  }
+
+  if (lastProcessedTenantId) {
+    await env.DB.prepare(
+      'INSERT OR REPLACE INTO rate_limits (bucket_key, window_start, count, updated_at) VALUES (?, ?, ?, ?)'
+    )
+      .bind(CRON_TENANT_CURSOR_KEY, clock.now(), checkedTenants, lastProcessedTenantId)
+      .run();
   }
 
   return { checkedTenants, syncedTenants, warnings };

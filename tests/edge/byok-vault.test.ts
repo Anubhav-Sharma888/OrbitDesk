@@ -208,14 +208,23 @@ describe('Per-user encrypted BYOK API key vault', () => {
     expect(afterRemove?.source).toBe('none');
   });
 
-  it('fails over across multiple user-vault keys on 429, scrubs keys from errors, and falls back to server_env', async () => {
+  it('fails over across multiple user-vault keys on 429, scrubs keys from errors, and falls back to server_env for owner only', async () => {
     const serverKey = 'AIza_SERVER_ENV_FALLBACK_999999';
-    const { env, aliceCookie } = await setupMultiTenantEnv({
+    const { env, aliceCookie, bobCookie } = await setupMultiTenantEnv({
+      OWNER_EMAIL: 'alice@example.com',
       GEMINI_API_KEY: serverKey,
       GEMINI_FREE_PLAN_CONFIRMED: 'true',
     });
 
-    // Before saving user key, source is server_env
+    // Non-owner in beta_multi_tenant NEVER inherits server_env keys
+    const bobInitial = await rpc(env, { Cookie: bobCookie }, 'state.get', {});
+    expect(bobInitial.json.state!.aiKeyMeta!.find(m => m.provider === 'gemini')).toMatchObject({
+      configured: false,
+      source: 'none',
+      keyCount: 0,
+    });
+
+    // Before saving user key, owner source is server_env
     const initial = await rpc(env, { Cookie: aliceCookie }, 'state.get', {});
     expect(initial.json.state!.aiKeyMeta!.find(m => m.provider === 'gemini')).toMatchObject({
       configured: true,

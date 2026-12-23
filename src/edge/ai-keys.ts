@@ -159,8 +159,14 @@ function normalizeStoredRecord(raw: unknown): StoredTenantAiKeyRecord | null {
  if (apiKeys.length === 0) return null;
 
  const tier: AiBillingTier = raw.tier === 'byok_payg' ? 'byok_payg' : 'free';
- const baseUrl =
-  typeof raw.baseUrl === 'string' && raw.baseUrl.trim() ? raw.baseUrl.trim() : undefined;
+ let baseUrl: string | undefined;
+ if (typeof raw.baseUrl === 'string' && raw.baseUrl.trim()) {
+  try {
+   baseUrl = validateCustomBaseUrl(raw.baseUrl);
+  } catch {
+   baseUrl = undefined;
+  }
+ }
  const model =
   typeof raw.model === 'string' && AI_MODEL_PATTERN.test(raw.model.trim())
    ? raw.model.trim()
@@ -243,6 +249,10 @@ export function scrubSecretList(text: string, extraSecrets: Iterable<string>): s
  for (const secret of extraSecrets) {
   if (typeof secret === 'string' && secret.length >= MIN_KEY_LEN) {
    unique.add(secret);
+   const urlEncoded = encodeURIComponent(secret);
+   if (urlEncoded.length >= MIN_KEY_LEN) unique.add(urlEncoded);
+   const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+   if (jsonEscaped.length >= MIN_KEY_LEN) unique.add(jsonEscaped);
   }
  }
  if (unique.size === 0) return text;

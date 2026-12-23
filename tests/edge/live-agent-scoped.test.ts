@@ -132,7 +132,7 @@ async function rpcCall(
   const res = await handleEdgeRequest(
     new Request(`${BASE_URL}/api/rpc`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
       body: JSON.stringify({ type, requestId: `req_${Math.random().toString(36).slice(2)}`, payload }),
     }),
     env,

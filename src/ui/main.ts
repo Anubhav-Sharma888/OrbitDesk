@@ -377,8 +377,10 @@ const legacyDrawerViews: View[] = ['Dashboard', 'Tasks', 'Routing', 'Activity'];
 let state: UiState | undefined;
 let view: View = views.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : 'Chat';
 let notice = '';
+let noticeAction: { label: string; run: () => void } | null = null;
 let problem = '';
 let problemCode = '';
+let sessionExpired = false;
 let busy = false;
 let taskFilter = 'open';
 let selectedTask = '';
@@ -803,32 +805,94 @@ function openExternalAuthUrl(url: string) {
   location.href = url;
 }
 
+function handleUnauthenticated(message: string) {
+  const nativeBridge = getNativeBridge();
+  let hadNativeToken = false;
+  try {
+    hadNativeToken = Boolean(nativeBridge?.getSessionToken?.());
+  } catch {
+    hadNativeToken = false;
+  }
+  const hadSession = Boolean(state) || hadNativeToken;
+  try {
+    (window as unknown as { OrbitDeskNative?: { clearSession?: () => void } }).OrbitDeskNative?.clearSession?.();
+  } catch {
+    // ignore native bridge errors
+  }
+  sessionExpired = hadSession || true;
+  document.querySelectorAll('dialog[open]').forEach(dlg => {
+    try {
+      (dlg as HTMLDialogElement).close();
+    } catch {
+      dlg.remove();
+    }
+  });
+  state = undefined;
+  problem = message;
+  problemCode = 'UNAUTHENTICATED';
+}
+
+function createModalErrorSlot() {
+  const box = el('p', 'modal-error');
+  box.setAttribute('role', 'alert');
+  box.hidden = true;
+  return {
+    box,
+    clear() {
+      box.textContent = '';
+      box.hidden = true;
+    },
+    show(message: string) {
+      box.textContent = message;
+      box.hidden = false;
+    },
+  };
+}
+
 async function perform(
   type: string,
   payload: Record<string, unknown> = {},
   success?: (value: unknown) => void,
   message = '',
-  rerender = true
+  rerender = true,
+  onError?: (errorMessage: string, code: string) => void
 ) {
   if (busy) return;
   busy = true;
   problem = '';
   problemCode = '';
   notice = '';
+  noticeAction = null;
   document.body.classList.add('working');
   try {
     const response = await call(type, payload);
     if (response.state) state = response.state;
     if (!response.ok) {
-      problem = response.error.message;
-      problemCode = response.error.code || '';
+      const errCode = response.error.code || '';
+      const errMsg = response.error.message;
+      if (errCode === 'UNAUTHENTICATED') {
+        handleUnauthenticated(errMsg);
+        return;
+      }
+      if (onError) {
+        onError(errMsg, errCode);
+      } else {
+        problem = errMsg;
+        problemCode = errCode;
+      }
       return;
     }
+    sessionExpired = false;
     notice = message;
     success?.(response.value);
   } catch (error) {
-    problem = error instanceof Error ? error.message : 'The workspace could not be reached. Try again.';
-    problemCode = '';
+    const errMsg = error instanceof Error ? error.message : 'The workspace could not be reached. Try again.';
+    if (onError) {
+      onError(errMsg, '');
+    } else {
+      problem = errMsg;
+      problemCode = '';
+    }
   } finally {
     busy = false;
     document.body.classList.remove('working');
@@ -840,6 +904,7 @@ async function perform(
 function showError(message: string) {
   problem = message;
   notice = '';
+  noticeAction = null;
   renderAlerts();
 }
 
@@ -1038,8 +1103,26 @@ function renderAlerts() {
     alert.setAttribute('role', 'alert');
     host.append(alert);
   } else if (notice) {
-    const status = el('div', 'alert success', notice);
+    const status = el('div', noticeAction ? 'alert success alert-with-action' : 'alert success');
     status.setAttribute('role', 'status');
+    if (noticeAction) {
+      const act = noticeAction;
+      add(
+        status,
+        el('span', '', notice),
+        button(
+          act.label,
+          () => {
+            notice = '';
+            noticeAction = null;
+            act.run();
+          },
+          'button secondary compact'
+        )
+      );
+    } else {
+      status.textContent = notice;
+    }
     host.append(status);
   }
 }
@@ -1072,7 +1155,15 @@ function render() {
         orb,
         el('p', 'eyebrow', 'OrbitDesk · Secure Edge Workspace'),
         el('h1', '', 'Sign in with Google'),
-        el('p', 'muted', 'Authenticate privately via Google OAuth 2.0 + PKCE S256 to open your tasks, calendars, Classroom, and BYOK AI agent.'),
+        el('p', 'muted', 'Authenticate privately via Google OAuth 2.0 + PKCE S256 to open your tasks, calendars, Classroom, and BYOK AI agent.')
+      );
+      if (sessionExpired) {
+        const expiredNotice = el('div', 'alert warn', 'Your session expired — please sign in again.');
+        expiredNotice.setAttribute('role', 'status');
+        card.append(expiredNotice);
+      }
+      add(
+        card,
         actions,
         el('p', 'xs subtle', 'Classroom stays strictly read-only. Email replies require explicit human confirmation. Zero API keys are stored in your browser.')
       );
@@ -1433,11 +1524,11 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
   const barCard = el('section', 'bento-card');
   barCard.append(el('p', 'eyebrow', 'By category'));
   const barStack = el('div', 'cat-bars');
-  const barDefs: { label: string; count: number; gradient: string }[] = [
-    { label: 'Exams', count: open.filter(t => t.category === 'exam').length, gradient: 'linear-gradient(90deg, var(--tertiary), #f97316)' },
-    { label: 'Assignments', count: open.filter(t => t.category === 'assignment' || t.kind === 'classroom').length, gradient: 'linear-gradient(90deg, var(--primary), var(--info))' },
-    { label: 'Interviews', count: open.filter(t => t.category === 'interview' || t.category === 'meeting').length, gradient: 'linear-gradient(90deg, var(--secondary), var(--info))' },
-    { label: 'Needs review', count: review.length, gradient: 'linear-gradient(90deg, var(--warning), var(--tertiary))' },
+  const barDefs: { label: string; count: number; color: string }[] = [
+    { label: 'Exams', count: open.filter(t => t.category === 'exam').length, color: 'var(--acct-4)' },
+    { label: 'Assignments', count: open.filter(t => t.category === 'assignment' || t.kind === 'classroom').length, color: 'var(--primary)' },
+    { label: 'Interviews', count: open.filter(t => t.category === 'interview' || t.category === 'meeting').length, color: 'var(--acct-2)' },
+    { label: 'Needs review', count: review.length, color: 'var(--acct-3)' },
   ];
   const maxBar = Math.max(1, ...barDefs.map(b => b.count));
   barDefs.forEach(b => {
@@ -1445,7 +1536,7 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
     const track = el('div', 'cat-bar-track');
     const fill = el('div', 'cat-bar-fill');
     fill.style.width = `${b.count ? Math.max(14, Math.round((b.count / maxBar) * 100)) : 6}%`;
-    fill.style.background = b.count ? b.gradient : 'rgba(255,255,255,0.12)';
+    fill.style.background = b.count ? b.color : 'var(--border)';
     track.append(fill);
     add(row, el('span', 'cat-bar-label', `${b.label} (${b.count})`), track);
     barStack.append(row);
@@ -1455,7 +1546,7 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
   add(mid, weekCard, momCard, barCard);
   host.append(mid);
 
-  // 2b. 9 Google Workspace Apps Quick-Access Strip (Stitch Luminous Command Center)
+  // 2b. 9 Google Workspace Apps Quick-Access Strip (Quiet Studio)
   const appsCard = el('section', 'bento-card workspace-apps-card');
   const appsHead = el('div', 'week-head');
   add(
@@ -1515,7 +1606,7 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
 
   const side = panel(
     'Connected orbit health',
-    s.app.mode === 'demo' ? 'Simulated sample connections. No live Google data is accessed.' : 'Saved privately in Google Sheets across your devices.'
+    s.app.mode === 'demo' ? 'Simulated sample connections. No live Google data is accessed.' : 'Saved privately in your OrbitDesk workspace.'
   );
   if (s.accounts.length) {
     const stack = el('div', 'health-stack');
@@ -2884,8 +2975,9 @@ function authorizationResult(value: unknown, hintedEmail?: string) {
   if (!rawUrl) return;
   try {
     const parsed = new URL(rawUrl, location.origin);
-    const sameEdgeAuth = parsed.origin === location.origin && parsed.pathname.startsWith('/oauth/');
-    const googleAuth = parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com';
+    const noUserinfo = !parsed.username && !parsed.password;
+    const sameEdgeAuth = parsed.origin === location.origin && parsed.pathname.startsWith('/oauth/') && noUserinfo;
+    const googleAuth = parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com' && noUserinfo;
     if (googleAuth || sameEdgeAuth) {
       const owner = state?.app.owner.toLowerCase() ?? '';
       const target = (hintedEmail ?? '').trim().toLowerCase();
@@ -3645,8 +3737,16 @@ function routinesView(host: HTMLElement) {
           { id: r.id },
           value => {
             const val = value as { routine?: ScheduledRoutine; message?: ChatMessage } | undefined;
-            if (val?.routine?.conversationId) {
-              selectedChat = val.routine.conversationId;
+            const convId = val?.routine?.conversationId || val?.message?.conversationId;
+            if (convId) {
+              selectedChat = convId;
+              noticeAction = {
+                label: 'Open in Chat',
+                run: () => {
+                  selectedChat = convId;
+                  navigate('Chat');
+                },
+              };
             }
           },
           `Ran "${r.title}". Review results in Chat.`
@@ -3754,27 +3854,34 @@ function routineDialog(existing?: ScheduledRoutine) {
     scopeBox.append(el('p', 'xs subtle', 'No active unpaused accounts connected yet.'));
   }
 
+  const inlineError = createModalErrorSlot();
+  [title.input, prompt.input, freq.input, dayOfWeek.input, timeInput.input, timeZoneInput.input].forEach(ctrl => {
+    ctrl.addEventListener('input', () => inlineError.clear());
+    ctrl.addEventListener('change', () => inlineError.clear());
+  });
+
   const actions = el('div', 'modal-actions');
   add(
     actions,
     button('Cancel', () => d.close(), 'button secondary'),
     formSubmit(form, 'Save routine', () => {
+      inlineError.clear();
       const cleanTitle = title.input.value.trim();
       const cleanPrompt = prompt.input.value.trim();
       const cleanTime = timeInput.input.value.trim();
       const cleanTz = timeZoneInput.input.value.trim();
       if (!cleanTitle || !cleanPrompt) {
-        showError('Enter both a title and a prompt for this routine.');
+        inlineError.show('Enter both a title and a prompt for this routine.');
         return;
       }
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(cleanTime)) {
-        showError('Enter a valid 24-hour time (HH:MM).');
+        inlineError.show('Enter a valid 24-hour time (HH:MM).');
         return;
       }
       try {
         new Intl.DateTimeFormat('en', { timeZone: cleanTz }).format();
       } catch {
-        showError('Enter a valid IANA time zone, such as Asia/Kolkata.');
+        inlineError.show('Enter a valid IANA time zone, such as Asia/Kolkata.');
         return;
       }
       const selectedIds = scopeChecks.filter(c => c.input.checked).map(c => c.id);
@@ -3794,7 +3901,9 @@ function routineDialog(existing?: ScheduledRoutine) {
         'routine.save',
         payload,
         () => d.close(),
-        isEdit ? `Updated "${cleanTitle}".` : `Created "${cleanTitle}".`
+        isEdit ? `Updated "${cleanTitle}".` : `Created "${cleanTitle}".`,
+        true,
+        errMsg => inlineError.show(errMsg)
       );
     })
   );
@@ -3809,6 +3918,7 @@ function routineDialog(existing?: ScheduledRoutine) {
     enabledToggle.wrap,
     scopeBox,
     el('p', 'xs subtle', 'Safety note: Routines run read, calendar-write (writable calendars only), and email-draft tools only. Emails are never sent automatically.'),
+    inlineError.box,
     actions
   );
   d.append(form);
@@ -3931,6 +4041,12 @@ function openApiKeyVaultDialog(presetProvider?: AiProviderId) {
     'Your keys stay inside the server-side encrypted vault scoped strictly to your signed-in account. Saving replaces any previously stored keys for this provider.'
   );
 
+  const inlineError = createModalErrorSlot();
+  [keysInput, baseUrlField.input, modelField.input, confirmInput, providerSel.input, tierSel.input].forEach(ctrl => {
+    ctrl.addEventListener('input', () => inlineError.clear());
+    ctrl.addEventListener('change', () => inlineError.clear());
+  });
+
   const actions = el('div', 'modal-actions');
   add(
     actions,
@@ -3939,42 +4055,43 @@ function openApiKeyVaultDialog(presetProvider?: AiProviderId) {
       d.close();
     }, 'button secondary'),
     formSubmit(form, 'Save key securely', () => {
+      inlineError.clear();
       const providerId = providerSel.input.value as AiProviderId;
       const parsedKeys = splitApiKeysInput(keysInput.value);
-      // Clear secret input immediately on submit before any async work.
-      keysInput.value = '';
 
       if (!parsedKeys.length) {
-        showError('Enter at least one valid API key.');
+        inlineError.show('Enter at least one valid API key.');
         return;
       }
       if (parsedKeys.length > 5) {
-        showError('Enter at most 5 API keys per provider.');
+        inlineError.show('Enter at most 5 API keys per provider.');
         return;
       }
       if (parsedKeys.some(k => k.length < 6 || k.length > 512)) {
-        showError('Each API key must be between 6 and 512 characters.');
+        inlineError.show('Each API key must be between 6 and 512 characters.');
         return;
       }
       const cleanBaseUrl = baseUrlField.input.value.trim();
       if (providerId === 'custom' && !cleanBaseUrl.startsWith('https://')) {
-        showError('Custom endpoints require an https:// Base URL.');
+        inlineError.show('Custom endpoints require an https:// Base URL.');
         return;
       }
       const cleanModel = modelField.input.value.trim();
       if (cleanModel && !MODEL_ID_PATTERN.test(cleanModel)) {
-        showError('Enter a valid model ID or leave it blank.');
+        inlineError.show('Enter a valid model ID or leave it blank.');
         return;
       }
       const chosenTier = tierSel.input.value as AiBillingTier;
       if (!confirmInput.checked) {
-        showError(
+        inlineError.show(
           chosenTier === 'byok_payg'
             ? 'Confirm personal pay-as-you-go billing before saving.'
             : 'Confirm free-plan usage before saving.'
         );
         return;
       }
+      // Clear secret input strictly right before sending the validated RPC.
+      keysInput.value = '';
       const label = getCatalogEntry(providerId, ai).label;
       perform(
         'ai.key.save',
@@ -3988,7 +4105,9 @@ function openApiKeyVaultDialog(presetProvider?: AiProviderId) {
           paygConfirmed: chosenTier === 'byok_payg',
         },
         () => d.close(),
-        `Saved ${parsedKeys.length} encrypted key${parsedKeys.length === 1 ? '' : 's'} for ${label}.`
+        `Saved ${parsedKeys.length} encrypted key${parsedKeys.length === 1 ? '' : 's'} for ${label}.`,
+        true,
+        errMsg => inlineError.show(errMsg)
       );
     })
   );
@@ -4008,6 +4127,7 @@ function openApiKeyVaultDialog(presetProvider?: AiProviderId) {
     tierSel.wrap,
     confirmWrap,
     note,
+    inlineError.box,
     actions
   );
   d.append(form);

@@ -278,12 +278,19 @@ function isBlockedIpv4(host: string): boolean {
  if (!match) return false;
  const octets = match.slice(1).map(Number);
  if (octets.some(o => o > 255)) return true;
- const [a, b] = octets;
+ const [a, b, c] = octets;
  if (a === 0 || a === 10 || a === 127) return true;
  if (a === 169 && b === 254) return true;
  if (a === 172 && b >= 16 && b <= 31) return true;
+ if (a === 192 && b === 0 && c === 0) return true;
+ if (a === 192 && b === 0 && c === 2) return true;
  if (a === 192 && b === 168) return true;
  if (a === 100 && b >= 64 && b <= 127) return true;
+ if (a === 198 && (b === 18 || b === 19)) return true;
+ if (a === 198 && b === 51 && c === 100) return true;
+ if (a === 203 && b === 0 && c === 113) return true;
+ if (a >= 224 && a <= 239) return true;
+ if (a >= 240 && a <= 255) return true;
  return false;
 }
 
@@ -318,6 +325,10 @@ export function validateCustomBaseUrl(rawUrl: string): string {
   host === 'localhost' ||
   host.endsWith('.localhost') ||
   host.endsWith('.local') ||
+  host === 'localdomain' ||
+  host.endsWith('.localdomain') ||
+  host === 'home.arpa' ||
+  host.endsWith('.home.arpa') ||
   host.endsWith('.internal') ||
   host === 'metadata.google.internal' ||
   host === 'metadata' ||

@@ -233,7 +233,7 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
   const saveRes = await handleEdgeRequest(
    new Request('https://orbitdesk.example.workers.dev/api/rpc', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://orbitdesk.example.workers.dev' },
     body: JSON.stringify({
      type: 'settings.save', requestId: 's1',
      payload: { settings: { timeZone: 'Asia/Kolkata', automationEnabled: false, aiEnabled: true, aiConsent: true, accountDefaults: {}, retentionDays: 90, aiProvider: 'anthropic', aiBillingTier: 'byok_payg' } }
@@ -255,7 +255,7 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
   const convRes = await handleEdgeRequest(
    new Request('https://orbitdesk.example.workers.dev/api/rpc', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://orbitdesk.example.workers.dev' },
     body: JSON.stringify({ type: 'conversation.create', requestId: 'c1', payload: { title: 'Edge Claude' } })
    }),
    env
@@ -273,7 +273,7 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
   const agentRes = await handleEdgeRequest(
    new Request('https://orbitdesk.example.workers.dev/api/rpc', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://orbitdesk.example.workers.dev' },
     body: JSON.stringify({ type: 'agent.run', requestId: 'a1', payload: { conversationId: convId, text: 'Say hello' } })
    }),
    env,

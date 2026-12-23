@@ -150,6 +150,10 @@ function htmlResponse(html: string, status = 200, extraHeaders: Record<string, s
    'X-Content-Type-Options': 'nosniff',
    'X-Frame-Options': 'DENY',
    'Referrer-Policy': 'same-origin',
+   'strict-transport-security': 'max-age=31536000; includeSubDomains',
+   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+   'content-security-policy':
+    "default-src 'self'; connect-src 'self'; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com",
    ...extraHeaders
   }
  });
@@ -196,7 +200,8 @@ export function isSameOriginPost(request: Request, env: EdgeEnv): boolean {
  }
  const origin = (request.headers.get('origin') ?? '').trim();
  if (!origin) {
-  return true;
+  if (secFetchSite === 'same-origin') return true;
+  return !(request.headers.get('cookie') ?? '').trim();
  }
  if (origin.toLowerCase() === 'null') {
   return false;
@@ -226,22 +231,25 @@ function verifyFormCsrf(request: Request, env: EdgeEnv, formToken: string | unde
   submitted.length >= 16 &&
   timingSafeEqual(cookieToken, submitted);
 
- // Reject explicit third-party origins unconditionally even if a token was forwarded.
+ // Reject explicit third-party origins unconditionally even if a token was forwarded,
+ // and never bypass the double-submit CSRF check solely because Origin matches.
  if (origin && origin !== 'null') {
   try {
    const reqOrigin = new URL(origin).origin;
    const expectedOrigin = new URL(normalizedBaseUrl(env)).origin;
    const requestOrigin = new URL(request.url).origin;
    if (reqOrigin !== expectedOrigin && reqOrigin !== requestOrigin) return false;
-   return true;
+   return hasValidDoubleSubmit;
   } catch {
    return false;
   }
  }
 
  // For `Origin: null` (Android Chrome Custom Tabs / strict privacy browsers) or
- // missing Origin, accept when double-submit CSRF cookie+field match OR same-origin fetch header.
+ // cookie-authenticated requests, require matching double-submit CSRF cookie+field.
  if (hasValidDoubleSubmit) return true;
+ if (origin === 'null') return false;
+ if ((request.headers.get('cookie') ?? '').trim()) return false;
  return isSameOriginPost(request, env);
 }
 
@@ -479,6 +487,14 @@ function renderConsentPage(params: {
  error?: string;
 }): Response {
  const csrfToken = params.csrfToken ?? randomToken(24);
+ const redirectHost = (() => {
+  try {
+   const parsed = new URL(params.redirectUri);
+   return parsed.host || `${parsed.protocol}//${parsed.pathname.replace(/^\/+/, '')}`;
+  } catch {
+   return params.redirectUri;
+  }
+ })();
  const modeLabel =
   params.mode === 'beta_multi_tenant' ? 'Beta multi-tenant (up to 100 users)' : 'Self-hosted owner workspace';
  const scopeItems = parseScopes(params.scope)
@@ -506,6 +522,9 @@ function renderConsentPage(params: {
   .badge { display: inline-block; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #a5b4fc; background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.35); border-radius: 999px; padding: 4px 10px; margin-bottom: 12px; }
   h1 { margin: 0 0 8px; font-size: 22px; }
   p { margin: 0 0 16px; color: #b9c1df; line-height: 1.5; font-size: 14px; }
+  .redirect-target { display: flex; flex-direction: column; gap: 4px; background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(129, 140, 248, 0.35); border-radius: 12px; padding: 10px 12px; margin-bottom: 16px; }
+  .redirect-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #a5b4fc; }
+  .redirect-host { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 14px; font-weight: 600; color: #f8fafc; word-break: break-all; }
   ul { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 8px; }
   li { display: flex; flex-direction: column; gap: 4px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: #d6dcf5; }
   .scope-pill { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #7dd3fc; font-weight: 600; }
@@ -526,6 +545,10 @@ function renderConsentPage(params: {
     <span class="badge">${escapeHtml(modeLabel)}</span>
     <h1>Authorize ${escapeHtml(params.clientName)}</h1>
     <p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace.</p>
+    <div class="redirect-target">
+      <span class="redirect-label">Authorization code will be sent to</span>
+      <code class="redirect-host">${escapeHtml(redirectHost)}</code>
+    </div>
     ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
     <ul>${scopeItems}</ul>
     <form method="post" action="/oauth/authorize">
@@ -606,13 +629,79 @@ function renderConsentPage(params: {
  return htmlResponse(html, 200, { 'Set-Cookie': csrfCookie(csrfToken, params.baseUrl) });
 }
 
-function renderSimplePage(title: string, message: string, status = 200): Response {
+function renderSimplePage(
+ title: string,
+ message: string,
+ status = 200,
+ extraHeaders: Record<string, string> = {}
+): Response {
  const html = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>${escapeHtml(title)} — OrbitDesk</title>
 <style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#090b16;color:#f4f6ff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}.card{max-width:460px;background:#111527;border:1px solid rgba(139,152,255,.25);border-radius:16px;padding:28px}h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#b9c1df;line-height:1.5;font-size:14px}</style>
 </head><body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></main></body></html>`;
- return htmlResponse(html, status);
+ return htmlResponse(html, status, extraHeaders);
+}
+
+const REGISTER_RATE_LIMIT_MAX = 20;
+const LINK_RATE_LIMIT_MAX = 30;
+const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+
+interface RateLimitRow {
+ bucket_key: string;
+ window_start: number;
+ count: number;
+}
+
+async function checkRateLimit(
+ env: EdgeEnv,
+ bucketKey: string,
+ maxRequests: number,
+ windowMs: number,
+ nowMs: number
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+ const windowStart = Math.floor(nowMs / windowMs) * windowMs;
+ const iso = new Date(nowMs).toISOString();
+ const retryAfterSeconds = Math.max(1, Math.ceil((windowStart + windowMs - nowMs) / 1000));
+
+ const existing = await env.DB.prepare(
+  'SELECT bucket_key, window_start, count FROM rate_limits WHERE bucket_key = ?'
+ )
+  .bind(bucketKey)
+  .first<RateLimitRow>();
+
+ if (!existing) {
+  const inserted = await env.DB.prepare(
+   'INSERT OR IGNORE INTO rate_limits (bucket_key, window_start, count, updated_at) VALUES (?, ?, ?, ?)'
+  )
+   .bind(bucketKey, windowStart, 1, iso)
+   .run();
+  if ((inserted.meta?.changes ?? 0) > 0) {
+   return { allowed: true, retryAfterSeconds };
+  }
+ }
+
+ if (existing && existing.window_start < windowStart) {
+  const reset = await env.DB.prepare(
+   'UPDATE rate_limits SET window_start = ?, count = 1, updated_at = ? WHERE bucket_key = ? AND window_start < ?'
+  )
+   .bind(windowStart, iso, bucketKey, windowStart)
+   .run();
+  if ((reset.meta?.changes ?? 0) > 0) {
+   return { allowed: true, retryAfterSeconds };
+  }
+ }
+
+ const incremented = await env.DB.prepare(
+  'UPDATE rate_limits SET count = count + 1, updated_at = ? WHERE bucket_key = ? AND window_start = ? AND count < ?'
+ )
+  .bind(iso, bucketKey, windowStart, maxRequests)
+  .run();
+
+ return {
+  allowed: (incremented.meta?.changes ?? 0) > 0,
+  retryAfterSeconds
+ };
 }
 
 function capabilitiesFromForm(params: Record<string, string>): Capability[] {
@@ -643,6 +732,24 @@ function capabilitiesFromForm(params: Record<string, string>): Capability[] {
 }
 
 async function handleRegister(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const clientIp =
+  (request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0] ?? '').trim() ||
+  'unknown';
+ const rateLimit = await checkRateLimit(
+  env,
+  `oauth:register:${clientIp.slice(0, 128)}`,
+  REGISTER_RATE_LIMIT_MAX,
+  RATE_LIMIT_WINDOW_MS,
+  nowMs
+ );
+ if (!rateLimit.allowed) {
+  return jsonResponse(
+   { error: 'too_many_requests', error_description: 'Too many client registration requests. Please try again later.' },
+   429,
+   { 'Retry-After': String(rateLimit.retryAfterSeconds) }
+  );
+ }
+
  let body: Record<string, unknown>;
  try {
   const parsed = (await request.json()) as unknown;
@@ -1067,6 +1174,21 @@ async function handleLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: nu
  if (!tenant) {
   return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before linking another Google account.', 401);
  }
+ const rateLimit = await checkRateLimit(
+  env,
+  `oauth:link:${tenant.tenantId}`,
+  LINK_RATE_LIMIT_MAX,
+  RATE_LIMIT_WINDOW_MS,
+  nowMs
+ );
+ if (!rateLimit.allowed) {
+  return renderSimplePage(
+   'Too many requests',
+   'You have started too many account link attempts recently. Please try again later.',
+   429,
+   { 'Retry-After': String(rateLimit.retryAfterSeconds) }
+  );
+ }
  const rawCaps = (url.searchParams.get('caps') ?? '').trim();
  const requestedCaps = rawCaps
   ? (rawCaps.split(',').map(c => c.trim()).filter(Boolean) as Capability[])
@@ -1188,23 +1310,40 @@ async function handleGoogleCallback(
     .bind(iso, iso, tenantId)
     .run();
   } else {
-   if (mode === 'beta_multi_tenant') {
-    const countRow = await env.DB.prepare('SELECT COUNT(*) AS count FROM tenants').first<{ count: number }>();
-    const currentCount = Number(countRow?.count ?? 0);
-    if (currentCount >= maxBetaTenants(env)) {
-     return renderSimplePage(
-      'Beta capacity reached',
-      `This hosted OrbitDesk beta is currently capped at ${maxBetaTenants(env)} tenants. You can self-host OrbitDesk free on Cloudflare Workers.`,
-      403
-     );
-    }
-   }
    tenantId = 't_' + (await sha256Hex('google:' + identity.sub)).slice(0, 24);
-   await env.DB.prepare(
-    'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
-   )
-    .bind(tenantId, email, identity.name ?? null, iso, iso, iso)
-    .run();
+   if (mode === 'beta_multi_tenant') {
+    const cap = maxBetaTenants(env);
+    const insertRes = await env.DB.prepare(
+     'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM tenants) < ?'
+    )
+     .bind(tenantId, email, identity.name ?? null, iso, iso, iso, cap)
+     .run();
+    if ((insertRes.meta?.changes ?? 0) === 0) {
+     const raceTenant = await env.DB.prepare(
+      'SELECT tenant_id, email, name, created_at, updated_at, last_seen_at FROM tenants WHERE email = ?'
+     )
+      .bind(email)
+      .first<TenantRow>();
+     if (raceTenant) {
+      tenantId = raceTenant.tenant_id;
+      await env.DB.prepare('UPDATE tenants SET updated_at = ?, last_seen_at = ? WHERE tenant_id = ?')
+       .bind(iso, iso, tenantId)
+       .run();
+     } else {
+      return renderSimplePage(
+       'Beta capacity reached',
+       `This hosted OrbitDesk beta is currently capped at ${cap} tenants. You can self-host OrbitDesk free on Cloudflare Workers.`,
+       403
+      );
+     }
+    }
+   } else {
+    await env.DB.prepare(
+     'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+     .bind(tenantId, email, identity.name ?? null, iso, iso, iso)
+     .run();
+   }
   }
  }
 
