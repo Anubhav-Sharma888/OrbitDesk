@@ -4,14 +4,14 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v2.2.0--quiet--studio-171614?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases)
+[![Release](https://img.shields.io/badge/release-v2.3.1--hotfix-171614?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v2.3.1-hotfix)
 [![Design](https://img.shields.io/badge/design-Quiet%20Studio-C2412D?style=flat-square)](#uiux--screenshots)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
 [![MCP](https://img.shields.io/badge/MCP-32%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
 [![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-2E6F5E?style=flat-square)](docs/deploy-cloudflare-free.md)
 
-[Chat-First Agent](#chat-first-live-agent) · [BYOK Key Vault](#per-user-encrypted-byok-key-vault) · [Scheduled Routines](#scheduled-agent-routines) · [UI/UX & Screenshots](#uiux--screenshots) · [User Guide](docs/user-guide.md) · [Download Android APK](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
+[Chat-First Agent](#chat-first-live-agent) · [AI Usage Meter](#ai-usage--context-meter) · [BYOK Key Vault](#per-user-encrypted-byok-key-vault) · [Scheduled Routines](#scheduled-agent-routines) · [UI/UX & Screenshots](#uiux--screenshots) · [User Guide](docs/user-guide.md) · [Download Android APK](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
 
 </div>
 
@@ -34,7 +34,7 @@ Everything happens in one focused, decluttered conversation screen across Deskto
 - **Per-Chat Account Access Chips:** Interactive pills above the composer let you toggle each connected Google account ON/OFF per chat (scales smoothly to **4, 5, or 10+ accounts**). Selection persists per conversation in D1 and is enforced **fail-closed** across every live tool, the 6 Workspace app tools, `list_calendars`, `list_tasks`, `preview_route`, and `search_messages`. Paused or disconnected accounts are blocked automatically.
 - **1-Tap AI Activation Banner:** When a BYOK key is already configured on your Worker (e.g., `GEMINI_API_KEY`), Chat shows a clean one-tap activation & consent card right in the workspace instead of burying setup in Settings.
 - **Real-Time Full-Context Gmail + Attachments:**
-  - `gmail_list_live` & `gmail_read_live` fetch full decoded email bodies (up to **16 KB**, plain-text preferred with HTML-stripped fallback) and attachment manifests on demand.
+  - `gmail_list_live` fetches recent/matching metadata, and OrbitDesk's agent prompt instructs the model to follow up with `gmail_read_live` (full decoded bodies up to **16 KB**, plain-text preferred with HTML-stripped fallback, plus attachment manifests) whenever you ask to summarize emails, inspect details, or extract deadlines (bounded by the 35-subrequest safety cap).
   - `gmail_read_attachment` decodes UTF-8 text attachments (`text/*`, JSON, CSV, XML, ICS, Markdown, up to **24 KB**), extracts readable text from **`.docx`** archives using pure Web `DecompressionStream`, and forwards small **PDF/image** attachments (`<= 1.5 MB`) inline to multimodal providers (**Gemini**, **Anthropic**, **OpenAI**)—with a streaming **2 MB** pre-parse byte cap protecting Cloudflare's 128 MB RAM.
 - **Real Gmail Drafts — Never Auto-Send:**
   - `gmail_create_draft` creates both OrbitDesk D1 drafts and real **Gmail Drafts** (`gmail.compose`) for replies and standalone new emails. Existing `gmail.send`-only tokens continue working gracefully via D1-only drafts until reconnected.
@@ -47,8 +47,20 @@ Everything happens in one focused, decluttered conversation screen across Deskto
   - `calendar_list_events_live` reads upcoming events across allowed accounts.
   - `calendar_upsert_event_live` creates new OrbitDesk-tagged events (`orbitdesk: 'v1'`) **and** edits/reschedules existing manually created events via `patchCalendarEventLiveAsync` (restricted to `writable === true` calendars, `If-Match: etag` conflict checks, no guests/conferencing/recurrence, preserving existing `extendedProperties`). Automated background sync remains strictly locked to OrbitDesk-managed events.
   - Every create/update renders an inline **Calendar Updated** card (`View in Calendar`) plus a subtle in-app toast notification.
-- **Universal 11-Provider BYOK AI + Multi-Key Failover:** Supports **Gemini**, **OpenAI**, **Anthropic (Claude)**, **Groq**, **OpenRouter**, **DeepSeek**, **Mistral**, **xAI (Grok)**, **Together AI**, **Fireworks AI**, and SSRF-guarded **Custom HTTPS** OpenAI-compatible endpoints—with comma-separated key pools (`*_API_KEYS`) and `AI_FALLBACK_PROVIDERS` automatic `429` failover.
+- **Universal 11-Provider BYOK AI + Multi-Key & Model Fallback:** Supports **Gemini**, **OpenAI**, **Anthropic (Claude)**, **Groq**, **OpenRouter**, **DeepSeek**, **Mistral**, **xAI (Grok)**, **Together AI**, **Fireworks AI**, and SSRF-guarded **Custom HTTPS** OpenAI-compatible endpoints—with comma-separated key pools (`*_API_KEYS`), `AI_FALLBACK_PROVIDERS` automatic `429` failover, Gemini 3 `thoughtSignature` preservation & `v1beta` tool-schema sanitization, and automatic Gemini `502`/`503` capacity fallback (`gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`) with sticky model reuse across multi-round tool calls.
+- **Collapsed Tool Action Traces:** Each assistant reply groups its live tool calls into a single calm disclosure pill (e.g., `4 actions · View details`, collapsed by default; vermilion cue only when a call errors or needs confirmation). Expanding reveals individual trace rows and `Args >`.
 - **Cloudflare Free-Tier Subrequest Budget:** Enforces `MAX_AGENT_SUBREQUESTS = 35` per agent turn (below Cloudflare's 50-subrequest free cap) with per-invocation token caching and parallel bounded multi-account merging so 4–5+ connected accounts work smoothly for **₹0**.
+
+---
+
+## AI Usage & Context Meter
+
+Track both **free** and **paid** API usage directly inside OrbitDesk (`ai.usage.get` / session-only `ai.usage.budget.save`):
+
+- **Real Provider Token Accounting:** Extracts exact prompt, completion, total, and optional reasoning/thought token counts returned by **Gemini** (`usageMetadata`), **Anthropic** (`usage`), and **OpenAI-compatible / Groq** (`usage`) responses—never storing prompts, email bodies, or API keys.
+- **Bounded D1 Usage Ledger:** Aggregates daily (`ai_usage_daily`, max 45 entries) and monthly (`ai_usage_monthly`, max 24 entries) buckets per provider/model/tier, including `429` and `503` error counts, plus the last turn's context usage (`ai_usage_meta/last_turn`).
+- **Chat Usage Ring + Settings Budget Card:** Shows a compact 20px SVG circular ring pill right in Chat (turns vermilion at `>= 85%`) linking straight to **Settings → Usage & Soft Budgets**, with a 56px ring, 3 hairline progress bars (**Daily requests**, **Monthly tokens**, **Last turn context**), per-provider breakdown, and editable soft caps.
+- **Honest Billing Note:** *"Tracked from provider token responses; exact billing balance lives in your provider console."*
 
 ---
 
@@ -75,7 +87,7 @@ Also added in `d6c80fd+` under **Routines** in the navigation drawer (`routine.s
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v2.2.0-quiet-studio`** uses the **Quiet Studio** editorial design system—zero gradients, zero neon glows, crisp `1px` hairlines, warm paper light mode (`#FAF9F7`), warm graphite dark mode (`#111110`), and restrained vermilion reserved for unsent drafts and final send approval:
+OrbitDesk **`v2.3.1-hotfix`** uses the **Quiet Studio** editorial design system—zero gradients, zero neon glows, crisp `1px` hairlines, warm paper light mode (`#FAF9F7`), warm graphite dark mode (`#111110`), and restrained vermilion reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
 
 - **Typography:** `Instrument Serif` (display headings & modal titles) · `Geist` (UI & body) · `JetBrains Mono` (eyebrows, timestamps & metadata with `tabular-nums`).
 - **WCAG AA Contrast Tokens:** Tuned muted/subtle inks (`--subtle`: `#635F57` light / `#959087` dark) and dark-mode vermilion (`--tertiary`: `#C44530` with `#FFFFFF` text) alongside unchanged secondary ink (`--muted`: `#5A5750` light / `#A8A49B` dark).
@@ -104,29 +116,38 @@ OrbitDesk **`v2.2.0-quiet-studio`** uses the **Quiet Studio** editorial design s
 - **Slide-out Drawer (`[☰]`):** `+ New chat`, recent conversations, top-level utility links (**Accounts**, **Pending Drafts**, **Routines**, **AI & Settings**), and a collapsed **Workspace Views** section (`Dashboard`, `Tasks`, `Routing`, `Activity`) keeping secondary views one tap away without cluttering Chat.
 - **Zero-`innerHTML` Rendering & Strict URL Safety:** Every card, trace, markdown element, and link builds via DOM nodes (`createElement` / `textContent`), rejecting non-`https://` and embedded-userinfo URLs on both server and client.
 
-> *Note: Screenshots below capture the previous layout prior to the `v2.2.0-quiet-studio` editorial redesign and `d6c80fd+` Key Vault / Routines views.*
+### Chat-First Agent & AI Usage Meter (Mobile Light & Dark, `390×844`)
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/mobile-chat-light.png" alt="OrbitDesk Mobile Chat Light Mode with AI Usage Ring and Collapsed Traces" /><br /><sub><b>Mobile Chat (Light)</b> — compact 20px usage ring, exact model &amp; token badge, collapsed <code>4 actions · View details</code> pill</sub></td>
+    <td width="50%"><img src="docs/screenshots/mobile-chat-dark.png" alt="OrbitDesk Mobile Chat Dark Mode with AI Usage Ring and Collapsed Traces" /><br /><sub><b>Mobile Chat (Dark)</b> — warm graphite palette, WCAG AA vermilion warning cue, zero horizontal overflow</sub></td>
+  </tr>
+</table>
 
-### Workspace Views (Light & Dark Themes)
+### Usage & Soft Budgets (Settings)
+<p align="center"><img src="docs/screenshots/settings-usage-budget.png" alt="OrbitDesk Settings Usage and Soft Budgets Card" /><br /><sub><b>Settings → Usage &amp; Soft Budgets</b> — 56px circular ring, hairline bars for daily requests / monthly tokens / context window, per-provider <code>429</code>/<code>503</code> breakdown, editable soft caps, honest billing note</sub></p>
+
+### Desktop Chat & 9-App Selective Permission Picker
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/ai-agent-chat.png" alt="OrbitDesk Desktop Chat-First Agent" /><br /><sub><b>Chat-First Home (Desktop Light)</b> — clean composer, starter chips, per-chat account chips, zero clutter</sub></td>
+    <td width="50%"><img src="docs/screenshots/workspace-9app-picker.png" alt="OrbitDesk 9-App Permission Picker" /><br /><sub><b>Accounts → Manage apps &amp; permissions</b> — 3×3 selective permission grid, 4 presets, write-access warning</sub></td>
+  </tr>
+</table>
+
+### Workspace Dashboard Views (Light & Dark Themes)
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/dashboard-light.png" alt="OrbitDesk Dashboard Light Mode" /><br /><sub><b>Dashboard (Light)</b> — Living Orbit Hub, 7-day strip, momentum ring, 9-app quick-access strip (in drawer → Workspace Views)</sub></td>
-    <td width="50%"><img src="docs/screenshots/dashboard-dark.png" alt="OrbitDesk Dashboard Dark Mode" /><br /><sub><b>Dashboard (Dark)</b> — one-click theme toggle matching Stitch dark tokens</sub></td>
+    <td width="50%"><img src="docs/screenshots/dashboard-dark.png" alt="OrbitDesk Dashboard Dark Mode" /><br /><sub><b>Dashboard (Dark)</b> — one-click theme toggle in Quiet Studio dark tokens</sub></td>
   </tr>
 </table>
 
-### AI Agent Chat & 9-App Selective Permission Picker
+### BYOK Settings & Mobile Dashboard (`390×844`)
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ai-agent-chat.png" alt="OrbitDesk AI Agent Chat" /><br /><sub><b>AI Agent Chat (previous layout)</b> — collapsible tool traces &amp; human-approval reply card (now expanded to full Chat-First home screen)</sub></td>
-    <td width="50%"><img src="docs/screenshots/workspace-9app-picker.png" alt="OrbitDesk 9-App Permission Picker" /><br /><sub><b>Accounts → Apps &amp; access</b> — 3×3 selective permission grid, 4 presets, write-access warning</sub></td>
-  </tr>
-</table>
-
-### BYOK Settings & Mobile Experience (`390×844`)
-<table>
-  <tr>
-    <td width="68%"><img src="docs/screenshots/settings-byok-ai.png" alt="OrbitDesk BYOK AI Provider Settings" /><br /><sub><b>Settings → AI Agent Configuration</b> — 11 providers, billing tier gate, copyable secret names (zero raw key inputs)</sub></td>
-    <td width="32%"><img src="docs/screenshots/mobile-dashboard.png" alt="OrbitDesk Mobile Dashboard" /><br /><sub><b>Mobile View</b> — responsive safe-area layout, zero horizontal overflow</sub></td>
+    <td width="68%"><img src="docs/screenshots/settings-byok-ai.png" alt="OrbitDesk BYOK AI Provider Settings" /><br /><sub><b>Settings → AI Agent Configuration</b> — 11 providers, billing tier gate, copyable secret names alongside the Encrypted Vault</sub></td>
+    <td width="32%"><img src="docs/screenshots/mobile-dashboard.png" alt="OrbitDesk Mobile Dashboard" /><br /><sub><b>Mobile Dashboard</b> — responsive safe-area layout, zero horizontal overflow</sub></td>
   </tr>
 </table>
 
@@ -158,8 +179,8 @@ Moving the runtime from **Google Apps Script + Google Sheets** to **Cloudflare W
 
 | Metric | Legacy Apps Script + Sheets | Cloudflare Workers + D1 (`dist/edge/worker.mjs`) |
 | :--- | :--- | :--- |
-| Bundle size | `Code.gs` 1.07 MB + `Index.html` 188 KB | **1000.7 KiB raw / 236.6 KiB gzipped** |
-| Worker startup time | N/A | **48 ms** (live Cloudflare deploy) |
+| Bundle size | `Code.gs` 1.07 MB + `Index.html` 188 KB | **1098.1 KiB raw / 261.0 KiB gzipped** |
+| Worker startup time | N/A | **58 ms** (live Cloudflare deploy) |
 | `POST /api/rpc` `task.create` | ~1.5–3.5 s (lock + full sheet) | **1.63 ms** local (`d1-load 0.12 ms`, `app 0.44 ms`, `d1-flush 0.17 ms`)* |
 | `POST /api/rpc` `state.get` | ~1.0–2.5 s | **1.19 ms** local* |
 | `POST /mcp` `orbitdesk_list_tasks` | N/A | **0.42–0.70 ms** local* |
@@ -211,9 +232,9 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK (GitHub Release download):**
-   - Download `OrbitDesk-android-debug.apk` from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases) (built automatically on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
-   - Supports Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, and automatically loads the latest **Chat-First Live Agent** UI from your deployed Cloudflare Worker HTTPS URL (`usesCleartextTraffic="false"`).
+1. **Android APK ([`v2.3.1-hotfix`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v2.3.1-hotfix) download):**
+   - Download `OrbitDesk-android-debug.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v2.3.1-hotfix) (built automatically on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, fixed `401` `clearSession()` reload loop (`versionName "2.3.1"`, `versionCode 4`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
 2. **Installable PWA (Android Chrome & iOS Safari):**
    - Open your deployed Cloudflare Worker URL on your phone and tap **Add to Home Screen / Install OrbitDesk** — powered by `/manifest.webmanifest`, `/sw.js`, and `/icon.svg`.
 
@@ -223,10 +244,10 @@ OrbitDesk offers **two ways** to run cleanly on your phone:
 
 ```sh
 npm run typecheck    # 0 errors
-npm test             # 33/33 files, 316/316 passed
+npm test             # 36/36 files, 340/340 passed
 npm run build        # Apps Script + web bundle (0 secret/edge/demo leaks)
-npm run build:edge   # Cloudflare Workers + Node edge server (1000.7 KiB / 236.6 KiB gz)
-npm run test:browser # 35/35 Playwright tests passed in 34.6s (6 workers)
+npm run build:edge   # Cloudflare Workers + Node edge server (1098.1 KiB / 261.0 KiB gz)
+npm run test:browser # 42/42 Playwright tests passed in 38.9s
 ```
 
 ---
