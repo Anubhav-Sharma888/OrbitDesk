@@ -814,12 +814,14 @@ function handleUnauthenticated(message: string) {
     hadNativeToken = false;
   }
   const hadSession = Boolean(state) || hadNativeToken;
-  try {
-    (window as unknown as { OrbitDeskNative?: { clearSession?: () => void } }).OrbitDeskNative?.clearSession?.();
-  } catch {
-    // ignore native bridge errors
+  if (hadNativeToken) {
+    try {
+      nativeBridge?.clearSession?.();
+    } catch {
+      // ignore native bridge errors
+    }
   }
-  sessionExpired = hadSession || true;
+  sessionExpired = hadSession;
   document.querySelectorAll('dialog[open]').forEach(dlg => {
     try {
       (dlg as HTMLDialogElement).close();

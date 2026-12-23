@@ -874,7 +874,6 @@ public class MainActivity extends Activity {
                     return;
                 }
                 clearStoredTokens();
-                loadCurrentTarget();
             });
         }
 

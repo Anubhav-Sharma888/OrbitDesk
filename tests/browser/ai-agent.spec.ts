@@ -384,6 +384,55 @@ test('unauthenticatedEdge401RendersSignInWithGoogleScreen', async ({ page, conte
   await expect(page.getByRole('heading', { name: 'Sign in with Google', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
   await expect(page.getByText('Workspace unavailable', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Your session expired — please sign in again.')).toHaveCount(0);
+});
+
+test('unauthenticatedNativeBridgeOnlyClearsStoredSession', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic 401 RPC fixture');
+  await context.route('**/api/rpc', async route => {
+    await route.fulfill({
+      status: 401,
+      json: {
+        ok: false,
+        error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google at /oauth/login to open your OrbitDesk workspace.' },
+      },
+    });
+  });
+
+  // Case 1: No stored token -> clearSession must NOT be called (avoids reload loop on Android)
+  await page.addInitScript(() => {
+    (window as any).__clearCalls = 0;
+    (window as any).OrbitDeskNative = {
+      isNative: () => true,
+      getServerUrl: () => location.origin,
+      getSessionToken: () => '',
+      clearSession: () => {
+        (window as any).__clearCalls += 1;
+      },
+    };
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Sign in with Google', exact: true })).toBeVisible();
+  await expect(page.getByText('Your session expired — please sign in again.')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__clearCalls)).toBe(0);
+
+  // Case 2: Stored token rejected with 401 -> clearSession called once and expired notice shown
+  await page.addInitScript(() => {
+    (window as any).__clearCalls = 0;
+    (window as any).__token = 'stale-token';
+    (window as any).OrbitDeskNative = {
+      isNative: () => true,
+      getServerUrl: () => location.origin,
+      getSessionToken: () => (window as any).__token,
+      clearSession: () => {
+        (window as any).__clearCalls += 1;
+        (window as any).__token = '';
+      },
+    };
+  });
+  await page.goto('/');
+  await expect(page.getByText('Your session expired — please sign in again.')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__clearCalls)).toBe(1);
 });
 
 test('settingsSavesTimeZoneWhenAiDisabledAndCustomModelEmpty', async ({ page, context }) => {
