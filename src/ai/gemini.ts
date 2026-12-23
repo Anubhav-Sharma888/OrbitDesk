@@ -3,6 +3,7 @@ import {proposalJsonSchema} from './proposals.js';
 import {
  PROPOSAL_SYSTEM_PROMPT,
  clampMaxOutputTokens,
+ extractGeminiUsage,
  parseToolArgs,
  sanitizeAiStatusError,
  validateAiConfig,
@@ -64,6 +65,12 @@ interface GeminiResponseBody {
   };
   finishReason?: unknown;
  }[];
+ usageMetadata?: {
+  promptTokenCount?: unknown;
+  candidatesTokenCount?: unknown;
+  totalTokenCount?: unknown;
+  thoughtsTokenCount?: unknown;
+ };
 }
 
 function parseToolResultPayload(content: string): unknown {
@@ -523,12 +530,14 @@ export class GeminiClient implements AiProvider {
   const candidate = data?.candidates?.[0];
   const { text, toolCalls } = parseGeminiParts(candidate?.content?.parts);
   const finishReason = mapFinishReason(candidate?.finishReason, toolCalls.length > 0);
+  const usage = extractGeminiUsage(data);
   return {
    text,
    toolCalls,
    ...(finishReason ? { finishReason } : {}),
    model,
-   provider: 'gemini'
+   provider: 'gemini',
+   ...(usage ? { usage } : {})
   };
  }
 }

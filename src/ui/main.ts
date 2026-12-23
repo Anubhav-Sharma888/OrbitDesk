@@ -60,10 +60,62 @@ type ToolTraceLike = {
   summary: string;
   status: 'ok' | 'error' | 'needs_confirmation';
 };
+type AiUsageBudgetLike = {
+  dailyRequestLimit: number;
+  monthlyTokenLimit: number;
+  contextWindowOverride?: number;
+};
+type AiProviderUsageRowLike = {
+  provider: string;
+  model: string;
+  tier: AiBillingTier;
+  requestsToday: number;
+  tokensToday: number;
+  requestsMonth: number;
+  tokensMonth: number;
+  promptTokensMonth: number;
+  completionTokensMonth: number;
+  thoughtsTokensMonth: number;
+  errors429Today: number;
+  errors503Today: number;
+};
+type AiUsageSummaryLike = {
+  dateKey: string;
+  monthKey: string;
+  activeProvider: string;
+  activeModel: string;
+  activeTier: AiBillingTier;
+  contextWindowLimit: number;
+  lastTurnTokens: number;
+  lastPromptTokens: number;
+  lastCompletionTokens: number;
+  requestsToday: number;
+  tokensToday: number;
+  requestsMonth: number;
+  tokensMonth: number;
+  dailyRequestLimit: number;
+  monthlyTokenLimit: number;
+  dailyRequestPct: number;
+  monthlyTokenPct: number;
+  contextPct: number;
+  budget: AiUsageBudgetLike;
+  providers: AiProviderUsageRowLike[];
+  note: string;
+};
+type UiStateWithUsage = UiState & {
+  aiUsage?: AiUsageSummaryLike;
+};
+type AgentUsageMetaLike = {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  thoughtsTokens?: number;
+};
 type AgentMetaLike = {
   provider: string;
   model: string;
   mode: 'live' | 'demo';
+  usage?: AgentUsageMetaLike;
 };
 type SettingsWithAi = Omit<Settings, 'aiProvider'> & {
   aiProvider?: AiProviderId;
@@ -395,6 +447,9 @@ const toastedCalendarEvents = new Set<string>();
 let agentPendingText = '';
 let agentRunning = false;
 let focusAiSettings = false;
+let focusAiUsage = false;
+
+const AI_USAGE_HONEST_NOTE = 'Tracked from provider token responses; exact billing balance lives in your provider console.';
 
 type ThemeMode = 'light' | 'dark';
 function getTheme(): ThemeMode {
@@ -1094,6 +1149,100 @@ function availableModelsFor(provider: AiProviderId, ai?: AiStatusLike): string[]
 function jumpToAiSettings() {
   focusAiSettings = true;
   navigate('Settings');
+}
+
+function jumpToUsageSettings() {
+  focusAiUsage = true;
+  navigate('Settings');
+}
+
+function getAiUsage(s: UiState): AiUsageSummaryLike | undefined {
+  return (s as UiStateWithUsage).aiUsage;
+}
+
+function clampedPct(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, value));
+}
+
+function formatPctLabel(value: number): string {
+  const safe = clampedPct(value);
+  if (safe > 0 && safe < 1) return '<1%';
+  return `${Math.round(safe)}%`;
+}
+
+function formatTokensCompact(value: number): string {
+  const safe = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  if (safe < 1000) return formatCount(safe);
+  if (safe < 1_000_000) {
+    const k = safe / 1000;
+    const digits = k >= 100 || safe % 1000 === 0 ? 0 : 1;
+    return `${k.toFixed(digits)}k`;
+  }
+  const m = safe / 1_000_000;
+  const digits = m >= 10 || safe % 1_000_000 === 0 ? 0 : 1;
+  return `${m.toFixed(digits)}M`;
+}
+
+function createUsageRingSvg(pct: number, size: number, strokeWidth: number, warn: boolean): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const clamped = clampedPct(pct);
+  const r = (size - strokeWidth) / 2;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - clamped / 100);
+  const center = size / 2;
+
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.setAttribute('class', warn ? 'usage-ring-svg is-warn' : 'usage-ring-svg');
+
+  const track = document.createElementNS(ns, 'circle');
+  track.setAttribute('cx', String(center));
+  track.setAttribute('cy', String(center));
+  track.setAttribute('r', String(r));
+  track.setAttribute('stroke', 'var(--border-strong)');
+  track.setAttribute('stroke-width', String(strokeWidth));
+  svg.append(track);
+
+  const arc = document.createElementNS(ns, 'circle');
+  arc.setAttribute('cx', String(center));
+  arc.setAttribute('cy', String(center));
+  arc.setAttribute('r', String(r));
+  arc.setAttribute('stroke', warn ? 'var(--tertiary)' : 'var(--primary)');
+  arc.setAttribute('stroke-width', String(strokeWidth));
+  arc.setAttribute('stroke-linecap', 'round');
+  arc.setAttribute('stroke-dasharray', c.toFixed(3));
+  arc.setAttribute('stroke-dashoffset', offset.toFixed(3));
+  arc.setAttribute('transform', `rotate(-90 ${center} ${center})`);
+  arc.setAttribute('class', 'usage-ring-arc');
+  svg.append(arc);
+
+  return svg;
+}
+
+function buildChatUsagePill(usage: AiUsageSummaryLike): HTMLButtonElement {
+  const dailyPct = clampedPct(usage.dailyRequestPct);
+  const ctxPct = clampedPct(usage.contextPct);
+  const ringPct = Math.max(dailyPct, ctxPct);
+  const isWarn = ringPct >= 85;
+  const pill = button(
+    '',
+    jumpToUsageSettings,
+    isWarn ? 'chat-usage-pill is-warn' : 'chat-usage-pill',
+    `AI usage: ${formatCount(usage.requestsToday)} of ${formatCount(usage.dailyRequestLimit)} daily requests (${formatPctLabel(dailyPct)}), context ${formatPctLabel(ctxPct)}. Open usage settings.`
+  );
+  pill.dataset.testid = 'chat-usage-pill';
+  pill.dataset.warn = isWarn ? 'true' : 'false';
+  const ringWrap = el('span', 'chat-usage-ring');
+  ringWrap.append(createUsageRingSvg(ringPct, 20, 2.2, isWarn));
+  const labelText = `${formatCount(usage.requestsToday)} / ${formatCount(usage.dailyRequestLimit)} req · Ctx ${formatPctLabel(ctxPct)}`;
+  add(pill, ringWrap, el('span', 'chat-usage-label', labelText));
+  return pill;
 }
 
 function renderAlerts() {
@@ -2067,6 +2216,11 @@ function renderRichText(text: string): HTMLParagraphElement {
   return p;
 }
 
+function formatCount(value: number): string {
+  const safe = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  return new Intl.NumberFormat('en-US').format(safe);
+}
+
 function renderToolTrace(trace: ToolTraceLike): HTMLElement {
   const details = el('details', `trace-card status-${trace.status}`);
   const summary = el('summary', 'trace-summary');
@@ -2091,6 +2245,49 @@ function renderToolTrace(trace: ToolTraceLike): HTMLElement {
     argsJson = '{}';
   }
   add(body, el('pre', 'trace-args', argsJson));
+  add(details, summary, body);
+  return details;
+}
+
+function renderToolTraceGroup(traces: ToolTraceLike[]): HTMLElement {
+  const details = el('details', 'trace-group');
+  details.setAttribute('aria-label', 'Tool action traces');
+  const errorCount = traces.filter(t => t.status === 'error').length;
+  const confirmCount = traces.filter(t => t.status === 'needs_confirmation').length;
+  const hasIssue = errorCount > 0 || confirmCount > 0;
+  if (hasIssue) details.classList.add('has-issue');
+
+  const summary = el('summary', 'trace-group-summary');
+  const left = el('span', 'trace-group-left');
+  if (hasIssue) {
+    const dot = el('span', 'trace-group-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    left.append(dot);
+  } else {
+    left.append(icon('check', 12, 'trace-group-check'));
+  }
+
+  const countLabel = traces.length === 1 ? '1 action' : `${traces.length} actions`;
+  left.append(el('span', 'trace-group-count', countLabel));
+  if (hasIssue) {
+    const issueParts: string[] = [];
+    if (errorCount > 0) issueParts.push(errorCount === 1 ? '1 error' : `${errorCount} errors`);
+    if (confirmCount > 0) issueParts.push(`${confirmCount} pending`);
+    add(left, el('span', 'trace-group-sep', '·'), el('span', 'trace-group-issue', issueParts.join(', ')));
+  }
+
+  const cue = el('span', 'trace-group-cue');
+  add(
+    cue,
+    el('span', 'trace-group-sep', '·'),
+    el('span', 'trace-group-cue-closed', 'View details'),
+    el('span', 'trace-group-cue-open', 'Hide details'),
+    icon('chevron', 12, 'trace-group-chevron')
+  );
+  add(summary, left, cue);
+
+  const body = el('div', 'trace-group-body');
+  traces.forEach(tr => body.append(renderToolTrace(tr)));
   add(details, summary, body);
   return details;
 }
@@ -2343,10 +2540,16 @@ function chat(host: HTMLElement) {
   );
   add(headLeft, botTile, headCopy);
 
+  const headRight = el('div', 'agent-header-right');
+  const aiUsage = getAiUsage(s);
+  if (aiUsage) {
+    headRight.append(buildChatUsagePill(aiUsage));
+  }
   const statusPill = el('span', `agent-status-pill tone-${statusInfo.tone}`);
   statusPill.dataset.testid = 'agent-status-pill';
   add(statusPill, el('span', `agent-dot dot-${statusInfo.dot}`), el('span', '', statusInfo.label));
-  add(agentHead, headLeft, statusPill);
+  headRight.append(statusPill);
+  add(agentHead, headLeft, headRight);
   main.append(agentHead);
 
   // 1-Tap AI Activation Banner when a provider key is already configured
@@ -2411,15 +2614,22 @@ function chat(host: HTMLElement) {
     add(metaRow, el('p', 'eyebrow', m.role === 'user' ? 'You' : 'OrbitDesk Agent'));
     if (m.role === 'assistant' && m.agentMeta) {
       const modeTag = m.agentMeta.mode === 'demo' ? 'Demo' : 'Live';
-      metaRow.append(badge(`${providerLabel(m.agentMeta.provider)} · ${m.agentMeta.model} · ${modeTag}`, m.agentMeta.mode === 'demo' ? 'purple' : 'teal'));
+      const totalTokens = m.agentMeta.usage?.totalTokens;
+      const tokenPart =
+        typeof totalTokens === 'number' && Number.isFinite(totalTokens) && totalTokens > 0
+          ? ` · ${formatCount(totalTokens)} tok`
+          : '';
+      const metaBadge = badge(
+        `${providerLabel(m.agentMeta.provider)} · ${m.agentMeta.model} · ${modeTag}${tokenPart}`,
+        m.agentMeta.mode === 'demo' ? 'purple' : 'teal'
+      );
+      metaBadge.classList.add('agent-meta-badge');
+      metaRow.append(metaBadge);
     }
     add(bubble, metaRow, m.role === 'assistant' ? renderRichText(m.text) : el('p', 'prewrap', m.text));
 
     if (m.toolTraces?.length) {
-      const traceWrap = el('div', 'trace-list');
-      traceWrap.setAttribute('aria-label', 'Tool action traces');
-      m.toolTraces.forEach(tr => traceWrap.append(renderToolTrace(tr)));
-      bubble.append(traceWrap);
+      bubble.append(renderToolTraceGroup(m.toolTraces));
     }
 
     if (m.pendingActions?.length) {
@@ -4283,6 +4493,260 @@ function buildApiKeyVaultPanel(s: UiState): HTMLElement {
   return card;
 }
 
+function buildUsageBar(labelText: string, valueText: string, pct: number, barKey: string): HTMLElement {
+  const safePct = clampedPct(pct);
+  const isWarn = safePct >= 85;
+  const row = el('div', isWarn ? 'usage-bar-row is-warn' : 'usage-bar-row');
+  row.dataset.meter = barKey;
+  const meta = el('div', 'usage-bar-meta');
+  add(meta, el('span', 'usage-bar-label', labelText), el('span', 'usage-bar-value', valueText));
+  const track = el('div', 'usage-bar-track');
+  track.setAttribute('role', 'progressbar');
+  track.setAttribute('aria-label', labelText);
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', '100');
+  track.setAttribute('aria-valuenow', String(Math.round(safePct)));
+  const fill = el('div', isWarn ? 'usage-bar-fill is-warn' : 'usage-bar-fill');
+  fill.style.width = `${safePct}%`;
+  if (safePct > 0 && safePct < 1) fill.style.minWidth = '3px';
+  track.append(fill);
+  add(row, meta, track);
+  return row;
+}
+
+function buildAiUsageCard(s: UiState): HTMLElement {
+  const usage = getAiUsage(s);
+  const card = el('section', 'panel ai-usage-card');
+  card.id = 'ai-usage-card';
+
+  if (!usage) {
+    const head = el('div', 'ai-usage-head');
+    const headLeft = el('div', 'ai-usage-head-left');
+    const ringWrap = el('div', 'ai-usage-ring-wrap');
+    add(ringWrap, createUsageRingSvg(0, 56, 4.5, false), el('span', 'ai-usage-ring-val', '—'));
+    const headCopy = el('div', 'ai-usage-head-copy');
+    add(
+      headCopy,
+      el('p', 'eyebrow', 'AI Usage & Context Meter'),
+      el('h2', '', 'Usage & Soft Budgets'),
+      el('p', 'xs muted', s.app.mode === 'demo' ? 'Usage metering activates on live deployments with real provider token counts.' : 'No usage telemetry recorded yet. Run the agent to populate token and request counts.')
+    );
+    add(headLeft, ringWrap, headCopy);
+    add(head, headLeft, badge(s.app.mode === 'demo' ? 'DEMO' : 'Pending', ''));
+    add(card, head, el('p', 'xs subtle ai-usage-note', AI_USAGE_HONEST_NOTE));
+    return card;
+  }
+
+  const dailyPct = clampedPct(usage.dailyRequestPct);
+  const monthlyPct = clampedPct(usage.monthlyTokenPct);
+  const ctxPct = clampedPct(usage.contextPct);
+  const heroPct = Math.max(dailyPct, monthlyPct, ctxPct);
+  const heroWarn = heroPct >= 85;
+  const dailyRemaining = Math.max(0, usage.dailyRequestLimit - usage.requestsToday);
+  const monthlyRemaining = Math.max(0, usage.monthlyTokenLimit - usage.tokensMonth);
+
+  const head = el('div', 'ai-usage-head');
+  const headLeft = el('div', 'ai-usage-head-left');
+  const ringWrap = el('div', heroWarn ? 'ai-usage-ring-wrap is-warn' : 'ai-usage-ring-wrap');
+  ringWrap.dataset.warn = heroWarn ? 'true' : 'false';
+  add(ringWrap, createUsageRingSvg(heroPct, 56, 4.5, heroWarn), el('span', 'ai-usage-ring-val', formatPctLabel(heroPct)));
+
+  const headCopy = el('div', 'ai-usage-head-copy');
+  add(
+    headCopy,
+    el('p', 'eyebrow', 'AI Usage & Context Meter'),
+    el('h2', '', 'Usage & Soft Budgets'),
+    el(
+      'p',
+      'xs muted ai-usage-active-meta',
+      `${providerLabel(usage.activeProvider)} · ${usage.activeModel} · ${tierLabel(usage.activeTier)} · ${usage.dateKey}`
+    )
+  );
+  add(headLeft, ringWrap, headCopy);
+
+  const headBadges = el('div', 'ai-usage-head-badges');
+  add(
+    headBadges,
+    badge(heroWarn ? 'Near soft limit' : 'Within budget', heroWarn ? 'coral' : 'teal'),
+    badge(`Month ${usage.monthKey}`, '')
+  );
+  add(head, headLeft, headBadges);
+
+  const meters = el('div', 'ai-usage-meters');
+  add(
+    meters,
+    buildUsageBar(
+      'Daily requests',
+      `${formatCount(usage.requestsToday)} / ${formatCount(usage.dailyRequestLimit)} · ${formatCount(dailyRemaining)} remaining`,
+      dailyPct,
+      'daily-requests'
+    ),
+    buildUsageBar(
+      'Monthly tokens',
+      `${formatCount(usage.tokensMonth)} / ${formatCount(usage.monthlyTokenLimit)} · ${formatCount(monthlyRemaining)} remaining`,
+      monthlyPct,
+      'monthly-tokens'
+    ),
+    buildUsageBar(
+      'Last turn context',
+      `${formatCount(usage.lastPromptTokens)} + ${formatCount(usage.lastCompletionTokens)} / ${formatCount(usage.contextWindowLimit)} tok (${formatPctLabel(ctxPct)})`,
+      ctxPct,
+      'context'
+    )
+  );
+
+  // Per-provider/model breakdown
+  const breakdown = el('div', 'ai-usage-breakdown');
+  breakdown.append(el('p', 'eyebrow', 'Breakdown by provider & model'));
+  const rows = Array.isArray(usage.providers) ? usage.providers : [];
+  if (!rows.length) {
+    breakdown.append(el('p', 'xs muted', `No provider requests recorded yet for ${usage.monthKey}.`));
+  } else {
+    const list = el('div', 'usage-breakdown-list');
+    rows.forEach(r => {
+      const hasRateErrors = r.errors429Today > 0 || r.errors503Today > 0;
+      const item = el('div', 'usage-breakdown-row');
+      const top = el('div', 'usage-breakdown-top');
+      const titleGroup = el('div', 'usage-breakdown-title');
+      add(
+        titleGroup,
+        el('span', 'usage-provider-name', `${providerLabel(r.provider)} · ${r.model}`),
+        badge(tierLabel(r.tier), '')
+      );
+      if (hasRateErrors) {
+        titleGroup.append(badge(`429: ${formatCount(r.errors429Today)} · 503: ${formatCount(r.errors503Today)}`, 'coral'));
+      }
+      add(top, titleGroup);
+
+      const stats = el('div', 'usage-provider-stats');
+      const mkStat = (labelText: string, valText: string) => {
+        const cell = el('div', 'usage-stat');
+        add(cell, el('span', 'usage-stat-label', labelText), el('span', 'usage-stat-value', valText));
+        return cell;
+      };
+      add(
+        stats,
+        mkStat('Today', `${formatCount(r.requestsToday)} req · ${formatTokensCompact(r.tokensToday)} tok`),
+        mkStat('Month', `${formatCount(r.requestsMonth)} req · ${formatTokensCompact(r.tokensMonth)} tok`),
+        mkStat(
+          'Tokens (month)',
+          `${formatCount(r.promptTokensMonth)} in · ${formatCount(r.completionTokensMonth)} out · ${formatCount(r.thoughtsTokensMonth)} thought`
+        ),
+        mkStat('Errors today', `429: ${formatCount(r.errors429Today)} · 503: ${formatCount(r.errors503Today)}`)
+      );
+      add(item, top, stats);
+      list.append(item);
+    });
+    breakdown.append(list);
+  }
+
+  // Editable soft budget form wired to RPC ai.usage.budget.save
+  const budgetSection = el('div', 'ai-usage-budget');
+  budgetSection.append(el('p', 'eyebrow', 'Soft budget limits'));
+  const budgetForm = el('form', 'form-stack');
+  budgetForm.noValidate = true;
+  const budgetGrid = el('div', 'ai-usage-budget-grid');
+
+  const dailyInput = field('Daily request limit', 'number', String(usage.budget.dailyRequestLimit), true);
+  dailyInput.input.min = '1';
+  dailyInput.input.step = '1';
+  dailyInput.input.name = 'dailyRequestLimit';
+
+  const monthlyInput = field('Monthly token limit', 'number', String(usage.budget.monthlyTokenLimit), true);
+  monthlyInput.input.min = '1';
+  monthlyInput.input.step = '1';
+  monthlyInput.input.name = 'monthlyTokenLimit';
+
+  const contextInput = field(
+    'Context window override (optional)',
+    'number',
+    usage.budget.contextWindowOverride ? String(usage.budget.contextWindowOverride) : '',
+    false,
+    `Auto (${formatCount(usage.contextWindowLimit)})`
+  );
+  contextInput.input.min = '1';
+  contextInput.input.step = '1';
+  contextInput.input.name = 'contextWindowOverride';
+
+  add(budgetGrid, dailyInput.wrap, monthlyInput.wrap, contextInput.wrap);
+
+  const budgetError = createModalErrorSlot();
+  const budgetStatus = el('p', 'xs usage-budget-status');
+  budgetStatus.setAttribute('role', 'status');
+  budgetStatus.hidden = true;
+
+  [dailyInput.input, monthlyInput.input, contextInput.input].forEach(ctrl => {
+    ctrl.addEventListener('input', () => {
+      budgetError.clear();
+      budgetStatus.hidden = true;
+    });
+  });
+
+  const parsePositiveInt = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= 1 ? n : null;
+  };
+
+  const budgetActions = el('div', 'form-actions');
+  const saveBudgetBtn = formSubmit(
+    budgetForm,
+    'Save budget',
+    () => {
+      budgetError.clear();
+      budgetStatus.hidden = true;
+      const dailyVal = parsePositiveInt(dailyInput.input.value);
+      if (dailyVal === null) {
+        budgetError.show('Enter a whole number of 1 or more for Daily request limit.');
+        return;
+      }
+      const monthlyVal = parsePositiveInt(monthlyInput.input.value);
+      if (monthlyVal === null) {
+        budgetError.show('Enter a whole number of 1 or more for Monthly token limit.');
+        return;
+      }
+      const overrideRaw = contextInput.input.value.trim();
+      let overrideVal: number | null = null;
+      if (overrideRaw !== '') {
+        const parsedOverride = parsePositiveInt(overrideRaw);
+        if (parsedOverride === null) {
+          budgetError.show('Context window override must be a positive whole number or left blank.');
+          return;
+        }
+        overrideVal = parsedOverride;
+      }
+      perform(
+        'ai.usage.budget.save',
+        {
+          dailyRequestLimit: dailyVal,
+          monthlyTokenLimit: monthlyVal,
+          contextWindowOverride: overrideVal,
+        },
+        () => {
+          budgetStatus.textContent = 'Budget limits saved.';
+          budgetStatus.hidden = false;
+        },
+        'Soft AI usage budget saved.',
+        true,
+        errMsg => budgetError.show(errMsg)
+      );
+    },
+    'button primary'
+  );
+  saveBudgetBtn.disabled = s.app.mode === 'demo';
+  budgetActions.append(saveBudgetBtn);
+
+  add(budgetForm, budgetGrid, budgetError.box, budgetStatus, budgetActions);
+  budgetSection.append(budgetForm);
+
+  const noteText = usage.note && usage.note.trim() ? usage.note.trim() : AI_USAGE_HONEST_NOTE;
+  const noteEl = el('p', 'xs subtle ai-usage-note', noteText);
+
+  add(card, head, meters, breakdown, budgetSection, noteEl);
+  return card;
+}
+
 function settings(host: HTMLElement) {
   const s = state!;
   const ai = getAiStatus(s);
@@ -4641,9 +5105,15 @@ function settings(host: HTMLElement) {
 
   add(grid, p, data);
   const vaultCard = buildApiKeyVaultPanel(s);
-  host.append(vaultCard, aiCard, grid);
+  const usageCard = buildAiUsageCard(s);
+  host.append(vaultCard, aiCard, usageCard, grid);
 
-  if (focusAiSettings) {
+  if (focusAiUsage) {
+    focusAiUsage = false;
+    queueMicrotask(() => {
+      usageCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  } else if (focusAiSettings) {
     focusAiSettings = false;
     queueMicrotask(() => {
       aiCard.scrollIntoView({ behavior: 'smooth', block: 'start' });

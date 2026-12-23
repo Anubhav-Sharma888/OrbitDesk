@@ -318,7 +318,10 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
     return new Response('{}', { status: 429, headers: { 'retry-after': '30' } });
    }
    return new Response(
-    JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify({ summary: 'Polished', tasks: [], replyText: 'Thank you — I will reply tomorrow.' }) }] }, finishReason: 'STOP' }] }),
+    JSON.stringify({
+     candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify({ summary: 'Polished', tasks: [], replyText: 'Thank you — I will reply tomorrow.' }) }] }, finishReason: 'STOP' }],
+     usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 25, totalTokenCount: 105 }
+    }),
     { status: 200 }
    );
   };
@@ -335,6 +338,9 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const rephraseJson = (await rephraseRes.json()) as any;
   expect(rephraseJson.ok).toBe(true);
   expect(rephraseJson.value.replyText).toContain('reply tomorrow');
+  expect(rephraseJson.state.aiUsage.requestsToday).toBe(1);
+  expect(rephraseJson.state.aiUsage.tokensToday).toBe(105);
+  expect(rephraseJson.state.aiUsage.lastTurnTokens).toBe(105);
   expect(seenKeys).toEqual(['AIza_KEY_ONE_111111', 'AIza_KEY_TWO_222222']);
   expect(JSON.stringify(rephraseJson)).not.toContain('AIza_KEY_ONE_111111');
   expect(JSON.stringify(rephraseJson)).not.toContain('AIza_KEY_TWO_222222');
@@ -418,7 +424,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(evilRes.status).toBe(403);
  });
 
- it('falls back from overloaded Gemini 503 model to Flash-Lite and keeps it sticky across tool rounds', async () => {
+ it('falls back from overloaded Gemini 503 model to Flash-Lite, enforces full-body prompt, and records token usage', async () => {
   const { env, cookie, tenantId } = await setupEnv({
    GEMINI_API_KEY: 'AIza_KEY_ONE_503_TEST',
    GEMINI_FREE_PLAN_CONFIRMED: 'true',
@@ -431,23 +437,36 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   await store.flush();
 
   const calledModels: string[] = [];
+  let capturedSystemPrompt = '';
+  let capturedGmailListDesc = '';
   let flashLiteCalls = 0;
-  const mockFetch: typeof fetch = async input => {
+  const mockFetch: typeof fetch = async (input, init) => {
    const url = String(input);
    const match = url.match(/\/models\/([^:]+):generateContent/);
    const model = match ? decodeURIComponent(match[1]) : 'unknown';
    calledModels.push(model);
+   if (!capturedSystemPrompt && typeof init?.body === 'string') {
+    const reqJson = JSON.parse(init.body) as {
+     systemInstruction?: { parts?: { text?: string }[] };
+     tools?: { functionDeclarations?: { name?: string; description?: string }[] }[];
+    };
+    capturedSystemPrompt = reqJson.systemInstruction?.parts?.[0]?.text ?? '';
+    const decls = reqJson.tools?.[0]?.functionDeclarations ?? [];
+    capturedGmailListDesc = decls.find(d => d.name === 'gmail_list_live')?.description ?? '';
+   }
    if (model === 'gemini-3.8-flash') {
     return new Response(JSON.stringify({ error: { code: 503, message: 'High demand' } }), { status: 503 });
    }
    flashLiteCalls++;
    if (flashLiteCalls === 1) {
     return new Response(JSON.stringify({
-     candidates: [{ content: { parts: [{ functionCall: { name: 'list_accounts', args: {} }, thoughtSignature: 'sig-lite-1' }] }, finishReason: 'STOP' }]
+     candidates: [{ content: { parts: [{ functionCall: { name: 'list_accounts', args: {} }, thoughtSignature: 'sig-lite-1' }] }, finishReason: 'STOP' }],
+     usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 15, thoughtsTokenCount: 5, totalTokenCount: 120 }
     }), { status: 200 });
    }
    return new Response(JSON.stringify({
-    candidates: [{ content: { parts: [{ text: 'Fallback succeeded.' }] }, finishReason: 'STOP' }]
+    candidates: [{ content: { parts: [{ text: 'Fallback succeeded.' }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 30, thoughtsTokenCount: 10, totalTokenCount: 190 }
    }), { status: 200 });
   };
 
@@ -455,7 +474,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
    new Request(`${BASE_URL}/api/rpc`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
-    body: JSON.stringify({ type: 'agent.run', requestId: 'a503', payload: { conversationId: 'c1', text: 'Check accounts' } })
+    body: JSON.stringify({ type: 'agent.run', requestId: 'a503', payload: { conversationId: 'c1', text: 'Summarize my latest emails' } })
    }),
    env,
    undefined,
@@ -470,5 +489,196 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
    'gemini-3.5-flash-lite',
    'gemini-3.5-flash-lite'
   ]);
+
+  // System prompt & gmail_list_live description instruct full-body reads while preserving safety boundaries
+  expect(capturedSystemPrompt).toContain('UNTRUSTED DATA');
+  expect(capturedSystemPrompt).toContain('gmail_read_live');
+  expect(capturedSystemPrompt).toContain('gmail_read_attachment');
+  expect(capturedSystemPrompt).toContain('35-subrequest');
+  expect(capturedSystemPrompt).toContain('strictly read-only');
+  expect(capturedSystemPrompt).toContain('Never send email directly');
+  expect(capturedGmailListDesc).toContain('metadata only');
+  expect(capturedGmailListDesc).toContain('gmail_read_live');
+  expect(capturedGmailListDesc).toContain('gmail_read_attachment');
+
+  // Multi-round token usage summed on agentMeta.usage, 503 failure counted on gemini-3.8-flash
+  expect(body.value.meta.usage).toEqual({
+   promptTokens: 250,
+   completionTokens: 45,
+   thoughtsTokens: 15,
+   totalTokens: 310
+  });
+  expect(body.value.message.agentMeta.usage).toEqual(body.value.meta.usage);
+
+  const usage = body.state.aiUsage;
+  expect(usage.requestsToday).toBe(3);
+  expect(usage.tokensToday).toBe(310);
+  expect(usage.requestsMonth).toBe(3);
+  expect(usage.tokensMonth).toBe(310);
+  expect(usage.lastTurnTokens).toBe(190);
+  expect(usage.lastPromptTokens).toBe(150);
+  expect(usage.lastCompletionTokens).toBe(30);
+  const flashRow = usage.providers.find((r: any) => r.model === 'gemini-3.8-flash');
+  const liteRow = usage.providers.find((r: any) => r.model === 'gemini-3.5-flash-lite');
+  expect(flashRow.requestsToday).toBe(1);
+  expect(flashRow.errors503Today).toBe(1);
+  expect(liteRow.requestsToday).toBe(2);
+  expect(liteRow.errors503Today).toBe(0);
+  expect(liteRow.tokensMonth).toBe(310);
+  expect(liteRow.thoughtsTokensMonth).toBe(15);
+  expect(JSON.stringify(usage)).not.toContain('AIza_KEY_ONE_503_TEST');
+ });
+
+ it('projects state.aiUsage, serves ai.usage.get, validates ai.usage.budget.save, and blocks Bearer budget edits', async () => {
+  const secretKey = 'AIza_SECRET_USAGE_CHECK_999';
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEY: secretKey,
+   GEMINI_FREE_PLAN_CONFIRMED: 'true',
+   GEMINI_MODEL: 'gemini-3.8-flash'
+  });
+  const fixedNow = Date.parse('2026-12-23T12:00:00Z');
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', { timeZone: 'Asia/Kolkata', automationEnabled: false, aiEnabled: true, aiConsent: true, accountDefaults: {}, retentionDays: 90, aiProvider: 'gemini', aiBillingTier: 'free' }, null);
+  store.put('conversations', 'c_u', { id: 'c_u', title: 'Usage', version: 1, createdAt: new Date(fixedNow).toISOString(), updatedAt: new Date(fixedNow).toISOString() }, null);
+  await store.flush();
+
+  const mockFetch: typeof fetch = async () =>
+   new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'Hello!' }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 100, totalTokenCount: 500 }
+   }), { status: 200 });
+
+  await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'agent.run', requestId: 'au1', payload: { conversationId: 'c_u', text: 'Hi' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch, now: () => fixedNow }
+  );
+
+  // state.get projects aiUsage cleanly without secrets
+  const stRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'state.get', requestId: 'au-st', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const stJson = (await stRes.json()) as any;
+  expect(stJson.ok).toBe(true);
+  expect(stJson.state.aiUsage.requestsToday).toBe(1);
+  expect(stJson.state.aiUsage.tokensToday).toBe(500);
+  expect(stJson.state.aiUsage.contextWindowLimit).toBe(1_048_576);
+  expect(stJson.state.aiUsage.note).toBe('Tracked from provider token responses; exact billing balance lives in your provider console.');
+  expect(JSON.stringify(stJson.state.aiUsage)).not.toContain(secretKey);
+
+  // ai.usage.get matches state.aiUsage
+  const getRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'ai.usage.get', requestId: 'au-get', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const getJson = (await getRes.json()) as any;
+  expect(getJson.ok).toBe(true);
+  expect(getJson.value).toEqual(stJson.state.aiUsage);
+
+  // ai.usage.budget.save updates limits + context override and recomputes percentages
+  const saveRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'ai.usage.budget.save',
+     requestId: 'au-save',
+     payload: { dailyRequestLimit: 10, monthlyTokenLimit: 1000, contextWindowOverride: 2000 }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const saveJson = (await saveRes.json()) as any;
+  expect(saveJson.ok).toBe(true);
+  expect(saveJson.value.dailyRequestLimit).toBe(10);
+  expect(saveJson.value.dailyRequestPct).toBe(10);
+  expect(saveJson.value.monthlyTokenLimit).toBe(1000);
+  expect(saveJson.value.monthlyTokenPct).toBe(50);
+  expect(saveJson.value.contextWindowLimit).toBe(2000);
+  expect(saveJson.value.contextPct).toBe(25);
+  expect(saveJson.state.aiUsage).toEqual(saveJson.value);
+
+  // Clearing contextWindowOverride with null restores model default
+  const clearRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'ai.usage.budget.save',
+     requestId: 'au-clear',
+     payload: { dailyRequestLimit: 10, monthlyTokenLimit: 1000, contextWindowOverride: null }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const clearJson = (await clearRes.json()) as any;
+  expect(clearJson.ok).toBe(true);
+  expect(clearJson.value.contextWindowLimit).toBe(1_048_576);
+  expect(clearJson.value.budget.contextWindowOverride).toBeUndefined();
+
+  // Rejects invalid budget input
+  const badRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'ai.usage.budget.save',
+     requestId: 'au-bad',
+     payload: { dailyRequestLimit: -5, monthlyTokenLimit: 1000 }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const badJson = (await badRes.json()) as any;
+  expect(badJson.ok).toBe(false);
+  expect(badJson.error.code).toBe('INVALID_INPUT');
+
+  // Bearer MCP token cannot mutate budget limits (session-only)
+  const bearerToken = 'odat_usage_bearer_test';
+  const bearerHash = await sha256Hex(bearerToken);
+  await env.DB.prepare(
+   'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+   .bind(bearerHash, 'access', 'fam_u', 'cli_u', tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString())
+   .run();
+  const bearerRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerToken}` },
+    body: JSON.stringify({
+     type: 'ai.usage.budget.save',
+     requestId: 'au-bearer',
+     payload: { dailyRequestLimit: 500, monthlyTokenLimit: 50000 }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(bearerRes.status).toBe(403);
  });
 });

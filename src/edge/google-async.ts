@@ -8,6 +8,9 @@ import {
  AI_MODEL_PATTERN,
  PROVIDER_CATALOG,
  clampMaxOutputTokens,
+ extractAnthropicUsage,
+ extractGeminiUsage,
+ extractOpenAiUsage,
  parseApiKeyPool,
  parseRetryAfter,
  parseToolArgs,
@@ -1891,6 +1894,7 @@ export async function callGeminiAsync(options: {
 
  const data = (await readJsonSafe(response)) as {
   candidates?: { content?: { parts?: GeminiPart[] }; finishReason?: unknown }[];
+  usageMetadata?: unknown;
  } | null;
  const candidate = data?.candidates?.[0];
  const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
@@ -1931,12 +1935,15 @@ export async function callGeminiAsync(options: {
          ? 'other'
          : undefined;
 
+ const usage = extractGeminiUsage(data);
+
  return {
   text: texts.join(''),
   toolCalls,
   ...(finishReason ? { finishReason } : {}),
   model,
-  provider: 'gemini'
+  provider: 'gemini',
+  ...(usage ? { usage } : {})
  };
 }
 
@@ -2099,6 +2106,7 @@ export async function callUniversalAiSingleKeyAsync(options: {
   const data = (await readJsonSafe(response)) as {
    content?: { type?: unknown; text?: unknown; id?: unknown; name?: unknown; input?: unknown }[];
    stop_reason?: unknown;
+   usage?: unknown;
   } | null;
   const blocks = Array.isArray(data?.content) ? data.content : [];
   const texts: string[] = [];
@@ -2123,12 +2131,14 @@ export async function callUniversalAiSingleKeyAsync(options: {
         : typeof data?.stop_reason === 'string' && data.stop_reason
           ? 'other'
           : undefined;
+  const usage = extractAnthropicUsage(data);
   return {
    text: texts.join(''),
    toolCalls,
    ...(finishReason ? { finishReason } : {}),
    model,
-   provider: 'anthropic'
+   provider: 'anthropic',
+   ...(usage ? { usage } : {})
   };
  }
 
@@ -2292,6 +2302,7 @@ export async function callUniversalAiSingleKeyAsync(options: {
    };
    finish_reason?: unknown;
   }[];
+  usage?: unknown;
  } | null;
  const choice = data?.choices?.[0];
  const msg = choice?.message;
@@ -2316,12 +2327,14 @@ export async function callUniversalAiSingleKeyAsync(options: {
        : typeof choice?.finish_reason === 'string' && choice.finish_reason
          ? 'other'
          : undefined;
+ const usage = extractOpenAiUsage(data);
  return {
   text,
   toolCalls,
   ...(finishReason ? { finishReason } : {}),
   model,
-  provider: options.provider
+  provider: options.provider,
+  ...(usage ? { usage } : {})
  };
 }
 

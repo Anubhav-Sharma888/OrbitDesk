@@ -3,6 +3,7 @@ import {proposalJsonSchema} from './proposals.js';
 import {
  PROPOSAL_SYSTEM_PROMPT,
  clampMaxOutputTokens,
+ extractOpenAiUsage,
  parseToolArgs,
  sanitizeAiStatusError,
  validateAiConfig,
@@ -42,6 +43,11 @@ interface GroqResponseBody {
   };
   finish_reason?: unknown;
  }[];
+ usage?: {
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  total_tokens?: unknown;
+ };
 }
 
 function toGroqMessages(messages: AiMessage[]): Record<string, unknown>[] {
@@ -203,12 +209,14 @@ export class GroqClient implements AiProvider {
   const text = typeof message?.content === 'string' ? message.content : '';
   const toolCalls = parseGroqToolCalls(message?.tool_calls);
   const finishReason = mapFinishReason(choice?.finish_reason, toolCalls.length > 0);
+  const usage = extractOpenAiUsage(data);
   return {
    text,
    toolCalls,
    ...(finishReason ? { finishReason } : {}),
    model,
-   provider: 'groq'
+   provider: 'groq',
+   ...(usage ? { usage } : {})
   };
  }
 }

@@ -393,6 +393,11 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
   expect(await page.locator('a[href^="javascript:"]').count()).toBe(0);
   expect(await page.locator('a[href^="http://"]').count()).toBe(0);
   expect(await page.locator('a[href*="evil.example"]').count()).toBe(0);
+  const traceGroup = page.locator('.trace-group').first();
+  await expect(traceGroup).toBeVisible();
+  expect(await traceGroup.getAttribute('open')).toBeNull();
+  await expect(traceGroup.locator('.trace-group-summary')).toContainText('1 action');
+  await traceGroup.locator('.trace-group-summary').click();
   await expect(page.getByText(`Parsed attachment notes-${xssImg}.pdf`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Lab update ${xssScript}`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Submit lab ${xssImg}`, { exact: true })).toBeVisible();

@@ -211,10 +211,19 @@ test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ 
     allowedConnectionIds: ['personal'],
   });
 
-  // Collapsible tool traces render cleanly without raw JSON dump by default
+  // Collapsible tool trace group starts collapsed as a calm summary pill
   await expect(page.locator('.message.assistant strong', { hasText: 'Summary:' })).toBeVisible();
   await expect(page.locator('.message.assistant em', { hasText: 'read-only' })).toBeVisible();
   await expect(page.locator('.message.assistant code.inline-code', { hasText: 'list_sources' })).toBeVisible();
+  const traceGroup = page.locator('.trace-group').first();
+  await expect(traceGroup).toBeVisible();
+  expect(await traceGroup.getAttribute('open')).toBeNull();
+  await expect(traceGroup.locator('.trace-group-summary')).toContainText('3 actions');
+  await expect(traceGroup.locator('.trace-group-summary')).toContainText('View details');
+  await expect(page.locator('.trace-card').first()).not.toBeVisible();
+
+  // Expanding the trace group reveals individual traces without raw JSON dump by default
+  await traceGroup.locator('.trace-group-summary').click();
   await expect(page.getByText('list_sources', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('Checked 2 Classroom & Gmail items', { exact: true })).toBeVisible();
   await expect(page.getByText('Blocked write to read-only calendar', { exact: true })).toBeVisible();
@@ -251,6 +260,10 @@ test('mobileChatAgentRendersCleanlyWithoutOverflow', async ({ page, context }) =
   await openView(page, 'Chat');
 
   await page.getByRole('button', { name: 'Draft a reply to the latest email', exact: true }).click();
+  const mobileTraceGroup = page.locator('.trace-group').first();
+  await expect(mobileTraceGroup).toBeVisible();
+  await expect(mobileTraceGroup.locator('.trace-group-summary')).toContainText('3 actions');
+  await mobileTraceGroup.locator('.trace-group-summary').click();
   await expect(page.locator('.trace-card').first()).toBeVisible();
   await expect(page.locator('.approval-card')).toBeVisible();
   expect(rpc.commands.some(c => c.type === 'agent.run')).toBe(true);

@@ -1,4 +1,5 @@
-import {AppError,type HttpPort} from '../shared/contracts.js';
+import {AppError,type AiUsage,type HttpPort} from '../shared/contracts.js';
+export type {AiUsage};
 import {AnthropicClient} from './anthropic.js';
 import {GeminiClient} from './gemini.js';
 import {GroqClient} from './groq.js';
@@ -250,6 +251,7 @@ export interface AiTurnResponse {
  finishReason?: 'stop' | 'tool_calls' | 'length' | 'other';
  model: string;
  provider: AiProviderId;
+ usage?: AiUsage;
 }
 
 export interface AiProvider {
@@ -403,6 +405,68 @@ export function parseRetryAfter(headers?: Record<string, string>): number {
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+ return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function clampTokenInt(value: unknown): number {
+ return isNonNegativeFinite(value) ? Math.floor(value) : 0;
+}
+
+export function extractGeminiUsage(raw: unknown): AiUsage | undefined {
+ if (!isPlainObject(raw) || !isPlainObject(raw.usageMetadata)) return undefined;
+ const meta = raw.usageMetadata;
+ const hasPrompt = isNonNegativeFinite(meta.promptTokenCount);
+ const hasCompletion = isNonNegativeFinite(meta.candidatesTokenCount);
+ const hasTotal = isNonNegativeFinite(meta.totalTokenCount);
+ const hasThoughts = isNonNegativeFinite(meta.thoughtsTokenCount);
+ if (!hasPrompt && !hasCompletion && !hasTotal && !hasThoughts) return undefined;
+ const promptTokens = clampTokenInt(meta.promptTokenCount);
+ const completionTokens = clampTokenInt(meta.candidatesTokenCount);
+ const thoughtsTokens = hasThoughts ? Math.floor(meta.thoughtsTokenCount as number) : undefined;
+ const reportedTotal = clampTokenInt(meta.totalTokenCount);
+ const totalTokens = reportedTotal > 0 ? reportedTotal : promptTokens + completionTokens + (thoughtsTokens ?? 0);
+ return {
+  promptTokens,
+  completionTokens,
+  totalTokens,
+  ...(thoughtsTokens !== undefined ? { thoughtsTokens } : {})
+ };
+}
+
+export function extractAnthropicUsage(raw: unknown): AiUsage | undefined {
+ if (!isPlainObject(raw) || !isPlainObject(raw.usage)) return undefined;
+ const usage = raw.usage;
+ const hasInput = isNonNegativeFinite(usage.input_tokens);
+ const hasOutput = isNonNegativeFinite(usage.output_tokens);
+ if (!hasInput && !hasOutput) return undefined;
+ const promptTokens = clampTokenInt(usage.input_tokens);
+ const completionTokens = clampTokenInt(usage.output_tokens);
+ return {
+  promptTokens,
+  completionTokens,
+  totalTokens: promptTokens + completionTokens
+ };
+}
+
+export function extractOpenAiUsage(raw: unknown): AiUsage | undefined {
+ if (!isPlainObject(raw) || !isPlainObject(raw.usage)) return undefined;
+ const usage = raw.usage;
+ const hasPrompt = isNonNegativeFinite(usage.prompt_tokens);
+ const hasCompletion = isNonNegativeFinite(usage.completion_tokens);
+ const hasTotal = isNonNegativeFinite(usage.total_tokens);
+ if (!hasPrompt && !hasCompletion && !hasTotal) return undefined;
+ const promptTokens = clampTokenInt(usage.prompt_tokens);
+ const completionTokens = clampTokenInt(usage.completion_tokens);
+ const reportedTotal = clampTokenInt(usage.total_tokens);
+ const totalTokens = reportedTotal > 0 ? reportedTotal : promptTokens + completionTokens;
+ return {
+  promptTokens,
+  completionTokens,
+  totalTokens
+ };
 }
 
 export function parseToolArgs(raw: unknown): Record<string, unknown> {

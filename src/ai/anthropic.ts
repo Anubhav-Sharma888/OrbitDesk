@@ -2,6 +2,7 @@ import {AppError,type HttpPort,type HttpResponse} from '../shared/contracts.js';
 import {
  PROPOSAL_SYSTEM_PROMPT,
  clampMaxOutputTokens,
+ extractAnthropicUsage,
  parseToolArgs,
  sanitizeAiStatusError,
  validateAiConfig,
@@ -38,6 +39,10 @@ interface AnthropicContentBlock {
 interface AnthropicResponseBody {
  content?: AnthropicContentBlock[];
  stop_reason?: unknown;
+ usage?: {
+  input_tokens?: unknown;
+  output_tokens?: unknown;
+ };
 }
 
 function toAnthropicMessages(messages: AiMessage[]): {
@@ -216,12 +221,14 @@ export class AnthropicClient implements AiProvider {
   const data = response.json as AnthropicResponseBody | null;
   const { text, toolCalls } = parseAnthropicBlocks(data?.content);
   const finishReason = mapFinishReason(data?.stop_reason, toolCalls.length > 0);
+  const usage = extractAnthropicUsage(data);
   return {
    text,
    toolCalls,
    ...(finishReason ? { finishReason } : {}),
    model,
-   provider: 'anthropic'
+   provider: 'anthropic',
+   ...(usage ? { usage } : {})
   };
  }
 }

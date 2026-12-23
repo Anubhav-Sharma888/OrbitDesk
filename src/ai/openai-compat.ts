@@ -4,6 +4,7 @@ import {
  PROPOSAL_SYSTEM_PROMPT,
  PROVIDER_CATALOG,
  clampMaxOutputTokens,
+ extractOpenAiUsage,
  parseToolArgs,
  sanitizeAiStatusError,
  validateAiConfig,
@@ -46,6 +47,11 @@ interface OpenAiResponseBody {
   };
   finish_reason?: unknown;
  }[];
+ usage?: {
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  total_tokens?: unknown;
+ };
 }
 
 function toOpenAiMessages(messages: AiMessage[]): Record<string, unknown>[] {
@@ -289,12 +295,14 @@ export class OpenAiCompatClient implements AiProvider {
   const text = typeof message?.content === 'string' ? message.content : '';
   const toolCalls = parseOpenAiToolCalls(message?.tool_calls);
   const finishReason = mapFinishReason(choice?.finish_reason, toolCalls.length > 0);
+  const usage = extractOpenAiUsage(data);
   return {
    text,
    toolCalls,
    ...(finishReason ? { finishReason } : {}),
    model,
-   provider: this.id
+   provider: this.id,
+   ...(usage ? { usage } : {})
   };
  }
 }
