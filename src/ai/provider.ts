@@ -228,6 +228,8 @@ export interface AiToolCall {
  id: string;
  name: string;
  args: Record<string, unknown>;
+ providerCallId?: string;
+ thoughtSignature?: string;
 }
 
 export interface AiInlineAttachment {

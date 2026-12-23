@@ -324,7 +324,10 @@ describe('Gemini and Groq tool-calling round-trips', () => {
         content: {
          parts: [
           { thought: true, text: 'Let me inspect tasks and calendars first.' },
-          { functionCall: { id: 'call-t1', name: 'list_tasks', args: { status: 'open' } } },
+          {
+           functionCall: { id: 'call-t1', name: 'list_tasks', args: { status: 'open' } },
+           thoughtSignature: 'sig-opaque-1'
+          },
           { functionCall: { name: 'list_calendars', args: {} } }
          ]
         },
@@ -371,7 +374,13 @@ describe('Gemini and Groq tool-calling round-trips', () => {
   expect(first.model).toBe('gemini-3.5-flash-lite');
   expect(first.provider).toBe('gemini');
   expect(first.toolCalls).toEqual([
-   { id: 'call-t1', name: 'list_tasks', args: { status: 'open' } },
+   {
+    id: 'call-t1',
+    providerCallId: 'call-t1',
+    thoughtSignature: 'sig-opaque-1',
+    name: 'list_tasks',
+    args: { status: 'open' }
+   },
    { id: 'gemini-call-1', name: 'list_calendars', args: {} }
   ]);
 
@@ -426,8 +435,11 @@ describe('Gemini and Groq tool-calling round-trips', () => {
    {
     role: 'model',
     parts: [
-     { functionCall: { id: 'call-t1', name: 'list_tasks', args: { status: 'open' } } },
-     { functionCall: { id: 'gemini-call-1', name: 'list_calendars', args: {} } }
+     {
+      functionCall: { id: 'call-t1', name: 'list_tasks', args: { status: 'open' } },
+      thoughtSignature: 'sig-opaque-1'
+     },
+     { functionCall: { name: 'list_calendars', args: {} } }
     ]
    },
    {
@@ -442,7 +454,6 @@ describe('Gemini and Groq tool-calling round-trips', () => {
      },
      {
       functionResponse: {
-       id: 'gemini-call-1',
        name: 'list_calendars',
        response: { result: 'calendar-summary-text' }
       }
@@ -684,9 +695,7 @@ describe('Gemini schema sanitization and HTTP 400 classification', () => {
     spreadsheetId: { type: 'string' },
     values: {
      type: 'array',
-     items: { type: 'string', nullable: true },
-     minItems: 1,
-     maxItems: 100
+     items: { type: 'string', nullable: true }
     }
    },
    required: ['spreadsheetId', 'values']
@@ -695,16 +704,43 @@ describe('Gemini schema sanitization and HTTP 400 classification', () => {
   expect(sanitizeGeminiSchema({ type: 'object', properties: {} })).toBeUndefined();
  });
 
- it('classifies API_KEY_INVALID HTTP 400 without leaking raw provider text', () => {
-  const err = classifyGeminiHttp400({
+ it('classifies allowlisted Gemini HTTP 400 errors without leaking raw provider text', () => {
+  const keyErr = classifyGeminiHttp400({
    error: {
     code: 400,
     message: 'API key not valid. Please pass a valid API key. secret-abc',
     details: [{ reason: 'API_KEY_INVALID' }]
    }
   });
-  expect(err?.code).toBe('AI_AUTH_FAILED');
-  expect(err?.message).not.toContain('secret-abc');
+  expect(keyErr?.code).toBe('AI_AUTH_FAILED');
+  expect(keyErr?.message).not.toContain('secret-abc');
+
+  const sigErr = classifyGeminiHttp400({
+   error: {
+    code: 400,
+    message: 'Function call is missing a thought_signature in functionCall parts. secret-xyz'
+   }
+  });
+  expect(sigErr?.code).toBe('AI_BAD_REQUEST');
+  expect(sigErr?.message).toContain('thought signature');
+  expect(sigErr?.message).not.toContain('secret-xyz');
+
+  const fieldErr = classifyGeminiHttp400({
+   error: {
+    code: 400,
+    message: 'Invalid JSON payload received. Unknown name "id" at contents[1].parts[0].function_call'
+   }
+  });
+  expect(fieldErr?.message).toContain('unknown field "id"');
+
+  const secretFieldErr = classifyGeminiHttp400({
+   error: {
+    code: 400,
+    message: 'Unknown name "AIzaNotARealField" at root'
+   }
+  });
+  expect(secretFieldErr?.message).toBe('AI provider rejected an unknown request field (HTTP 400: unknown field)');
+
   expect(classifyGeminiHttp400({ error: { code: 400, message: 'something else' } })).toBeUndefined();
  });
 });

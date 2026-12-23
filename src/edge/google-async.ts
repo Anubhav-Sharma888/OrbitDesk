@@ -1758,6 +1758,7 @@ export async function sendGmailReplyAsync(options: {
 interface GeminiPart {
  text?: unknown;
  thought?: unknown;
+ thoughtSignature?: unknown;
  inlineData?: { mimeType: string; data: string };
  functionCall?: { id?: unknown; name?: unknown; args?: unknown };
  functionResponse?: { id?: string; name: string; response: Record<string, unknown> };
@@ -1780,6 +1781,7 @@ export async function callGeminiAsync(options: {
  const systemParts: string[] = [];
  const contents: { role: 'user' | 'model'; parts: GeminiPart[] }[] = [];
  const callIdToName = new Map<string, string>();
+ const callIdToProviderId = new Map<string, string>();
 
  for (const message of options.messages) {
   if (message.role === 'system') {
@@ -1800,19 +1802,25 @@ export async function callGeminiAsync(options: {
    const parts: GeminiPart[] = [];
    if (message.content) parts.push({ text: message.content });
    for (const call of message.toolCalls ?? []) {
-    if (call.id) callIdToName.set(call.id, call.name);
+    if (call.id) {
+     callIdToName.set(call.id, call.name);
+     if (call.providerCallId) callIdToProviderId.set(call.id, call.providerCallId);
+    }
     const fc: { id?: string; name: string; args: Record<string, unknown> } = {
      name: call.name,
      args: call.args
     };
-    if (call.id) fc.id = call.id;
-    parts.push({ functionCall: fc });
+    if (call.providerCallId) fc.id = call.providerCallId;
+    const part: GeminiPart = { functionCall: fc };
+    if (call.thoughtSignature) part.thoughtSignature = call.thoughtSignature;
+    parts.push(part);
    }
    if (parts.length > 0) contents.push({ role: 'model', parts });
    continue;
   }
   if (message.role === 'tool') {
    const resolvedName = callIdToName.get(message.toolCallId) ?? message.name;
+   const providerId = callIdToProviderId.get(message.toolCallId);
    let parsed: unknown;
    try {
     parsed = JSON.parse(message.content);
@@ -1823,7 +1831,7 @@ export async function callGeminiAsync(options: {
     name: resolvedName,
     response: { result: parsed }
    };
-   if (message.toolCallId) fr.id = message.toolCallId;
+   if (providerId) fr.id = providerId;
    const part: GeminiPart = { functionResponse: fr };
    const prev = contents[contents.length - 1];
    if (prev && prev.role === 'user' && prev.parts.every(p => p.functionResponse !== undefined)) {
@@ -1895,12 +1903,19 @@ export async function callGeminiAsync(options: {
   if (typeof part.text === 'string') texts.push(part.text);
   if (part.functionCall && typeof part.functionCall === 'object' && typeof part.functionCall.name === 'string' && part.functionCall.name) {
    const rawId = part.functionCall.id;
-   const id = typeof rawId === 'string' && rawId ? rawId : `gemini-call-${callIndex}`;
+   const providerCallId = typeof rawId === 'string' && rawId ? rawId : undefined;
+   const id = providerCallId ?? `gemini-call-${callIndex}`;
+   const thoughtSignature =
+    typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0
+     ? part.thoughtSignature
+     : undefined;
    callIndex++;
    toolCalls.push({
     id,
     name: part.functionCall.name,
-    args: parseToolArgs(part.functionCall.args)
+    args: parseToolArgs(part.functionCall.args),
+    ...(providerCallId ? { providerCallId } : {}),
+    ...(thoughtSignature ? { thoughtSignature } : {})
    });
   }
  }

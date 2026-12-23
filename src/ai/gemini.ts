@@ -39,6 +39,7 @@ export interface GeminiConfiguration {
 interface GeminiPart {
  text?: unknown;
  thought?: unknown;
+ thoughtSignature?: unknown;
  functionCall?: {
   id?: unknown;
   name?: unknown;
@@ -80,6 +81,7 @@ function toGeminiContents(messages: AiMessage[]): {
  const systemParts: string[] = [];
  const contents: GeminiContent[] = [];
  const callIdToName = new Map<string, string>();
+ const callIdToProviderId = new Map<string, string>();
 
  for (const message of messages) {
   if (message.role === 'system') {
@@ -94,24 +96,30 @@ function toGeminiContents(messages: AiMessage[]): {
    const parts: GeminiPart[] = [];
    if (message.content) parts.push({ text: message.content });
    for (const call of message.toolCalls ?? []) {
-    if (call.id) callIdToName.set(call.id, call.name);
+    if (call.id) {
+     callIdToName.set(call.id, call.name);
+     if (call.providerCallId) callIdToProviderId.set(call.id, call.providerCallId);
+    }
     const functionCall: { id?: string; name: string; args: Record<string, unknown> } = {
      name: call.name,
      args: call.args
     };
-    if (call.id) functionCall.id = call.id;
-    parts.push({ functionCall });
+    if (call.providerCallId) functionCall.id = call.providerCallId;
+    const part: GeminiPart = { functionCall };
+    if (call.thoughtSignature) part.thoughtSignature = call.thoughtSignature;
+    parts.push(part);
    }
    if (parts.length > 0) contents.push({ role: 'model', parts });
    continue;
   }
   if (message.role === 'tool') {
    const resolvedName = callIdToName.get(message.toolCallId) ?? message.name;
+   const providerId = callIdToProviderId.get(message.toolCallId);
    const functionResponse: { id?: string; name: string; response: Record<string, unknown> } = {
     name: resolvedName,
     response: { result: parseToolResultPayload(message.content) }
    };
-   if (message.toolCallId) functionResponse.id = message.toolCallId;
+   if (providerId) functionResponse.id = providerId;
    const part: GeminiPart = { functionResponse };
    const previous = contents[contents.length - 1];
    if (previous && previous.role === 'user' && previous.parts.every(p => p.functionResponse !== undefined)) {
@@ -142,12 +150,19 @@ function parseGeminiParts(parts: unknown): { text: string; toolCalls: AiToolCall
    const name = part.functionCall.name;
    if (typeof name === 'string' && name.length > 0) {
     const rawId = part.functionCall.id;
-    const id = typeof rawId === 'string' && rawId.length > 0 ? rawId : `gemini-call-${callIndex}`;
+    const providerCallId = typeof rawId === 'string' && rawId.length > 0 ? rawId : undefined;
+    const id = providerCallId ?? `gemini-call-${callIndex}`;
+    const thoughtSignature =
+     typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0
+      ? part.thoughtSignature
+      : undefined;
     callIndex++;
     toolCalls.push({
      id,
      name,
-     args: parseToolArgs(part.functionCall.args)
+     args: parseToolArgs(part.functionCall.args),
+     ...(providerCallId ? { providerCallId } : {}),
+     ...(thoughtSignature ? { thoughtSignature } : {})
     });
    }
   }
@@ -174,11 +189,7 @@ const GEMINI_ALLOWED_SCHEMA_KEYS = new Set([
  'properties',
  'required',
  'minimum',
- 'maximum',
- 'minItems',
- 'maxItems',
- 'minLength',
- 'maxLength'
+ 'maximum'
 ]);
 
 const GEMINI_VALID_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object']);
@@ -267,6 +278,49 @@ export function toGeminiFunctionDeclarations(
  });
 }
 
+const KNOWN_GEMINI_FIELD_NAMES = new Set([
+ 'id',
+ 'additionalProperties',
+ 'minItems',
+ 'maxItems',
+ 'minLength',
+ 'maxLength',
+ 'minimum',
+ 'maximum',
+ 'default',
+ 'pattern',
+ 'oneOf',
+ 'anyOf',
+ 'allOf',
+ '$schema',
+ '$ref',
+ '$defs',
+ 'thoughtSignature',
+ 'thought_signature',
+ 'parameters',
+ 'parametersJsonSchema',
+ 'responseSchema',
+ 'responseJsonSchema',
+ 'functionCall',
+ 'functionResponse',
+ 'functionDeclarations',
+ 'systemInstruction',
+ 'inlineData',
+ 'response',
+ 'type',
+ 'items',
+ 'properties',
+ 'required',
+ 'nullable',
+ 'enum',
+ 'format',
+ 'contents',
+ 'tools',
+ 'generationConfig',
+ 'role',
+ 'parts'
+]);
+
 export function classifyGeminiHttp400(errorBody: unknown): AppError | undefined {
  if (!errorBody || typeof errorBody !== 'object') return undefined;
  const err = (errorBody as { error?: unknown }).error;
@@ -289,6 +343,63 @@ export function classifyGeminiHttp400(errorBody: unknown): AppError | undefined 
   return new AppError(
    'AI_AUTH_FAILED',
    'AI provider rejected the configured API key (HTTP 400: API_KEY_INVALID); update your Gemini API key in Settings or Worker secrets'
+  );
+ }
+ if (/thought_signature|thoughtSignature/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected the tool turn (HTTP 400: missing thought signature)'
+  );
+ }
+ const unknownMatch = message.match(/Unknown name "([a-zA-Z0-9_$]+)"/);
+ if (unknownMatch) {
+  const field = unknownMatch[1];
+  const label = KNOWN_GEMINI_FIELD_NAMES.has(field) ? ` "${field}"` : '';
+  return new AppError(
+   'AI_BAD_REQUEST',
+   `AI provider rejected an unknown request field (HTTP 400: unknown field${label})`
+  );
+ }
+ if (/should be non-empty/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected an empty schema field (HTTP 400: empty schema properties)'
+  );
+ }
+ if (/function_?response|function_?call|number of function response/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected the tool call/response history (HTTP 400: tool turn mismatch)'
+  );
+ }
+ if (/function_?declarations|parameters|schema/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected a tool parameter schema (HTTP 400: invalid tool schema)'
+  );
+ }
+ if (/alternate|turn order|valid role|contents are not specified|must end with|must start with/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected the conversation turn order (HTTP 400: invalid contents/roles)'
+  );
+ }
+ if (/thinking/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected the model thinking configuration (HTTP 400: thinking config)'
+  );
+ }
+ if (/developer instruction|not enabled|not supported/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected an unsupported feature for this model (HTTP 400: unsupported feature)'
+  );
+ }
+ if (/Invalid JSON payload/i.test(message)) {
+  return new AppError(
+   'AI_BAD_REQUEST',
+   'AI provider rejected the JSON payload format (HTTP 400: invalid JSON payload)'
   );
  }
  return undefined;

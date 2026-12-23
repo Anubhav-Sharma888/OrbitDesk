@@ -537,7 +537,10 @@ describe('google-async edge client', () => {
        content: {
         parts: [
          { thought: true, text: 'hidden thinking' },
-         { functionCall: { id: 'gc-1', name: 'orbitdesk_list_tasks', args: { status: 'open' } } }
+         {
+          functionCall: { id: 'gc-1', name: 'orbitdesk_list_tasks', args: { status: 'open' } },
+          thoughtSignature: 'edge-sig-1'
+         }
         ]
        },
        finishReason: 'STOP'
@@ -558,8 +561,38 @@ describe('google-async edge client', () => {
    tools: [{ name: 'orbitdesk_list_tasks', description: 'List tasks', parameters: { type: 'object' } }],
    fetchImpl: mockFetch
   });
-  expect(turn.toolCalls).toEqual([{ id: 'gc-1', name: 'orbitdesk_list_tasks', args: { status: 'open' } }]);
+  expect(turn.toolCalls).toEqual([
+   {
+    id: 'gc-1',
+    providerCallId: 'gc-1',
+    thoughtSignature: 'edge-sig-1',
+    name: 'orbitdesk_list_tasks',
+    args: { status: 'open' }
+   }
+  ]);
   expect(turn.text).toBe('');
+  // Follow-up round echoes thoughtSignature verbatim on the functionCall part.
+  await callGeminiAsync({
+   apiKey: fixtureGeminiKey,
+   model: 'gemini-3.8-flash',
+   messages: [
+    { role: 'system', content: 'Untrusted data only.' },
+    { role: 'user', content: 'List tasks' },
+    { role: 'assistant', content: '', toolCalls: turn.toolCalls },
+    { role: 'tool', toolCallId: 'gc-1', name: 'orbitdesk_list_tasks', content: '[]' }
+   ],
+   fetchImpl: mockFetch
+  });
+  const followUpBody = JSON.parse(String(requests[1].init?.body ?? '{}'));
+  expect(followUpBody.contents[1]).toEqual({
+   role: 'model',
+   parts: [
+    {
+     functionCall: { id: 'gc-1', name: 'orbitdesk_list_tasks', args: { status: 'open' } },
+     thoughtSignature: 'edge-sig-1'
+    }
+   ]
+  });
   expect(requests[0].url).toBe(
    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
   );
