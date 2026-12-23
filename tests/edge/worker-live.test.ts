@@ -417,4 +417,58 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   );
   expect(evilRes.status).toBe(403);
  });
+
+ it('falls back from overloaded Gemini 503 model to Flash-Lite and keeps it sticky across tool rounds', async () => {
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEY: 'AIza_KEY_ONE_503_TEST',
+   GEMINI_FREE_PLAN_CONFIRMED: 'true',
+   GEMINI_MODEL: 'gemini-3.8-flash'
+  });
+  await seedConnection(env, tenantId, 'g_1', OWNER, ['mail.read']);
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', { timeZone: 'Asia/Kolkata', automationEnabled: false, aiEnabled: true, aiConsent: true, accountDefaults: {}, retentionDays: 90, aiProvider: 'gemini', aiBillingTier: 'free' }, null);
+  store.put('conversations', 'c1', { id: 'c1', title: 'Test', allowedConnectionIds: ['g_1'], version: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, null);
+  await store.flush();
+
+  const calledModels: string[] = [];
+  let flashLiteCalls = 0;
+  const mockFetch: typeof fetch = async input => {
+   const url = String(input);
+   const match = url.match(/\/models\/([^:]+):generateContent/);
+   const model = match ? decodeURIComponent(match[1]) : 'unknown';
+   calledModels.push(model);
+   if (model === 'gemini-3.8-flash') {
+    return new Response(JSON.stringify({ error: { code: 503, message: 'High demand' } }), { status: 503 });
+   }
+   flashLiteCalls++;
+   if (flashLiteCalls === 1) {
+    return new Response(JSON.stringify({
+     candidates: [{ content: { parts: [{ functionCall: { name: 'list_accounts', args: {} }, thoughtSignature: 'sig-lite-1' }] }, finishReason: 'STOP' }]
+    }), { status: 200 });
+   }
+   return new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'Fallback succeeded.' }] }, finishReason: 'STOP' }]
+   }), { status: 200 });
+  };
+
+  const res = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'agent.run', requestId: 'a503', payload: { conversationId: 'c1', text: 'Check accounts' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch }
+  );
+  const body = (await res.json()) as any;
+  expect(body.ok).toBe(true);
+  expect(body.value.meta.model).toBe('gemini-3.5-flash-lite');
+  expect(body.value.message.text).toBe('Fallback succeeded.');
+  expect(calledModels).toEqual([
+   'gemini-3.8-flash',
+   'gemini-3.5-flash-lite',
+   'gemini-3.5-flash-lite'
+  ]);
+ });
 });

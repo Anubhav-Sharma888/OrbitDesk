@@ -432,6 +432,15 @@ function buildAiStatus(
   };
 }
 
+const GEMINI_CAPACITY_FALLBACK_MODELS: readonly string[] = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+];
+
+function isCapacityOverloadError(err: unknown): boolean {
+  return err instanceof AppError && err.code === 'AI_UNAVAILABLE' && /\bHTTP (?:502|503)\b/i.test(err.message);
+}
+
 async function callWorkerAiWithFailover(
   env: EdgeEnv,
   settings: Settings,
@@ -485,23 +494,33 @@ async function callWorkerAiWithFailover(
   let lastErr: unknown;
   for (let i = 0; i < candidates.length; i++) {
     const cand = candidates[i];
-    try {
-      return await callUniversalAiAsync({
-        provider: cand.id,
-        apiKey: cand.info.apiKeys[0],
-        apiKeys: cand.info.apiKeys.slice(1),
-        model: cand.model,
-        ...(cand.info.baseUrl ? { baseUrl: cand.info.baseUrl } : {}),
-        messages,
-        tools,
-        maxOutputTokens,
-        fetchImpl: options.fetchImpl,
-        now: options.now,
-      });
-    } catch (err) {
-      lastErr = err;
-      if (!isRetryableQuotaError(err) || i === candidates.length - 1) {
-        throw err;
+    const modelsToTry =
+      cand.id === 'gemini'
+        ? [cand.model, ...GEMINI_CAPACITY_FALLBACK_MODELS.filter(m => m !== cand.model)]
+        : [cand.model];
+    for (let m = 0; m < modelsToTry.length; m++) {
+      const targetModel = modelsToTry[m];
+      try {
+        return await callUniversalAiAsync({
+          provider: cand.id,
+          apiKey: cand.info.apiKeys[0],
+          apiKeys: cand.info.apiKeys.slice(1),
+          model: targetModel,
+          ...(cand.info.baseUrl ? { baseUrl: cand.info.baseUrl } : {}),
+          messages,
+          tools,
+          maxOutputTokens,
+          fetchImpl: options.fetchImpl,
+          now: options.now,
+        });
+      } catch (err) {
+        lastErr = err;
+        const canTryNextModel = m < modelsToTry.length - 1 && isCapacityOverloadError(err);
+        if (canTryNextModel) continue;
+        if (!isRetryableQuotaError(err) || i === candidates.length - 1) {
+          throw err;
+        }
+        break;
       }
     }
   }
@@ -1324,12 +1343,16 @@ async function runEdgeAgentCommand(
 
   for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
     roundsUsed = round + 1;
+    const roundAiStatus =
+      round > 0 && usedProvider === aiStatus.provider && usedModel !== aiStatus.model
+        ? { ...aiStatus, model: usedModel }
+        : aiStatus;
     let turn: AiTurnResponse;
     try {
       turn = await callWorkerAiWithFailover(
         env,
         settings,
-        aiStatus,
+        roundAiStatus,
         history,
         availableTools,
         budgetedLlmOptions,
