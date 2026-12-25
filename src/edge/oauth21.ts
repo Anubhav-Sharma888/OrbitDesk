@@ -38,7 +38,7 @@ export const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 export const PENDING_GOOGLE_TTL_MS = 10 * 60 * 1000;
 export const ACCESS_TOKEN_TTL_SECONDS = 3600;
 export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600;
-export const SESSION_TTL_SECONDS = 7 * 24 * 3600;
+export const SESSION_TTL_SECONDS = 30 * 24 * 3600;
 export const SESSION_COOKIE_NAME = 'orbitdesk_session';
 export const CSRF_COOKIE_NAME = 'orbitdesk_csrf';
 const CSRF_TTL_SECONDS = 15 * 60;
@@ -342,6 +342,55 @@ function sessionCookie(token: string, maxAgeSeconds: number, baseUrl: string): s
  return `${SESSION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
+export function clearSessionCookieHeader(env: EdgeEnv): string {
+ return sessionCookie('', 0, normalizedBaseUrl(env));
+}
+
+export async function revokeRequestAuth(
+ request: Request,
+ env: EdgeEnv,
+ nowMs = Date.now()
+): Promise<{ revoked: boolean; familiesRevoked: number }> {
+ const tokens: string[] = [];
+ const cookies = parseCookieHeader(request.headers.get('cookie'));
+ const cookieToken = (cookies[SESSION_COOKIE_NAME] ?? '').trim();
+ if (cookieToken) tokens.push(cookieToken);
+
+ const authHeader = request.headers.get('authorization') ?? '';
+ if (/^bearer\s+/i.test(authHeader)) {
+  const bearerToken = authHeader.replace(/^bearer\s+/i, '').trim();
+  if (bearerToken && !tokens.includes(bearerToken)) tokens.push(bearerToken);
+ }
+
+ let familiesRevoked = 0;
+ const revokedFamilies = new Set<string>();
+ for (const token of tokens) {
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+   'SELECT token_hash, family_id, tenant_id FROM oauth_tokens WHERE token_hash = ?'
+  )
+   .bind(tokenHash)
+   .first<Pick<TokenRow, 'token_hash' | 'family_id' | 'tenant_id'>>();
+  if (row) {
+   const key = `${row.tenant_id}:${row.family_id}`;
+   if (!revokedFamilies.has(key)) {
+    revokedFamilies.add(key);
+    await env.DB.prepare(
+     'UPDATE oauth_tokens SET revoked_at = ? WHERE tenant_id = ? AND family_id = ? AND revoked_at IS NULL'
+    )
+     .bind(nowMs, row.tenant_id, row.family_id)
+     .run();
+    familiesRevoked++;
+   }
+  } else {
+   await env.DB.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL')
+    .bind(nowMs, tokenHash)
+    .run();
+  }
+ }
+ return { revoked: tokens.length > 0, familiesRevoked };
+}
+
 async function parseBodyParams(request: Request): Promise<Record<string, string>> {
  const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
  const text = await request.text();
@@ -472,6 +521,343 @@ export async function authenticateMcpRequest(
  return { ok: true, tenant };
 }
 
+const QUIET_STUDIO_FONTS_HTML = `<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />`;
+
+const GOOGLE_G_MARK_SVG = `<span class="google-g" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg></span>`;
+
+const QUIET_STUDIO_BASE_CSS = `
+  :root {
+    color-scheme: light dark;
+    --font-display: "Instrument Serif", Georgia, "Times New Roman", serif;
+    --font-body: "Geist", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    --bg: #FAF9F7;
+    --surface: #FFFFFF;
+    --surface-low: #F5F3EE;
+    --text: #171614;
+    --muted: #5A5750;
+    --subtle: #635F57;
+    --border: #E3E0D8;
+    --border-strong: #D3CFC4;
+    --primary: #171614;
+    --primary-hover: #2D2B27;
+    --on-primary: #FAF9F7;
+    --success-bg: #EEF4F2;
+    --success-fg: #245749;
+    --success-line: rgba(46, 111, 94, 0.28);
+    --error-bg: #FCECEB;
+    --error-fg: #8E1B12;
+    --error-line: rgba(180, 35, 24, 0.28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111110;
+      --surface: #181816;
+      --surface-low: #151514;
+      --text: #F2F0EA;
+      --muted: #A8A49B;
+      --subtle: #959087;
+      --border: #2B2A26;
+      --border-strong: #3B3934;
+      --primary: #F2F0EA;
+      --primary-hover: #DFDCD4;
+      --on-primary: #111110;
+      --success-bg: #162420;
+      --success-fg: #87CCB8;
+      --success-line: rgba(104, 180, 158, 0.28);
+      --error-bg: #2B1716;
+      --error-fg: #F6AEA7;
+      --error-line: rgba(240, 128, 118, 0.30);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: var(--font-body);
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    width: 100%;
+    max-width: 520px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 28px;
+  }
+  .eyebrow-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+  .brand-label {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  .badge {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-family: var(--font-display);
+    font-weight: 400;
+    font-size: 32px;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  p {
+    margin: 0 0 18px;
+    color: var(--muted);
+    line-height: 1.55;
+    font-size: 14px;
+  }
+  .redirect-target {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 16px;
+  }
+  .redirect-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--subtle);
+  }
+  .redirect-host {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    word-break: break-all;
+  }
+  ul.scope-list {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 16px;
+    display: grid;
+    gap: 8px;
+  }
+  ul.scope-list li {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .scope-pill {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text);
+    font-weight: 500;
+  }
+  .summary-box {
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    margin: 0 0 14px;
+  }
+  .summary-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    margin: 0 0 8px;
+  }
+  .summary-items {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .summary-items li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .summary-items strong { color: var(--text); font-weight: 500; }
+  .summary-tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--subtle);
+    white-space: nowrap;
+  }
+  details.perm-details {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin: 0 0 16px;
+    background: var(--surface);
+  }
+  details.perm-details summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  details.perm-details summary::-webkit-details-marker { display: none; }
+  details.perm-details summary::after {
+    content: "+";
+    font-family: var(--font-mono);
+    font-size: 14px;
+    color: var(--muted);
+  }
+  details.perm-details[open] summary::after { content: "−"; }
+  .perm-list {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 8px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  fieldset {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    margin: 0 0 16px;
+  }
+  legend {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    padding: 0 6px;
+  }
+  .app-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-low);
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .app-row input[type="checkbox"] {
+    margin-top: 2px;
+    accent-color: var(--primary);
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+  .app-row strong { font-weight: 500; }
+  .app-row small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 2px;
+  }
+  .safety {
+    background: var(--success-bg);
+    border: 1px solid var(--success-line);
+    border-radius: 10px;
+    padding: 11px 13px;
+    font-size: 13px;
+    color: var(--success-fg);
+    margin-bottom: 18px;
+  }
+  .err {
+    background: var(--error-bg);
+    border: 1px solid var(--error-line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: var(--error-fg);
+    font-size: 13px;
+    margin-bottom: 14px;
+  }
+  .actions {
+    display: flex;
+    gap: 10px;
+  }
+  button {
+    min-height: 44px;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-family: var(--font-body);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .approve {
+    flex: 1;
+    background: var(--primary);
+    color: var(--on-primary);
+    border: 1px solid var(--primary);
+  }
+  .approve:hover { background: var(--primary-hover); }
+  .deny {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    flex: 0 0 104px;
+  }
+  .deny:hover { background: var(--surface-low); }
+  .full-cta { width: 100%; }
+  .google-g {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    background: #FFFFFF;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+`;
+
 function renderConsentPage(params: {
  clientName: string;
  mode: EdgeMode;
@@ -487,7 +873,9 @@ function renderConsentPage(params: {
  error?: string;
 }): Response {
  const csrfToken = params.csrfToken ?? randomToken(24);
+ const isAndroid = params.clientId === ANDROID_CLIENT_ID;
  const redirectHost = (() => {
+  if (isAndroid) return params.redirectUri;
   try {
    const parsed = new URL(params.redirectUri);
    return parsed.host || `${parsed.protocol}//${parsed.pathname.replace(/^\/+/, '')}`;
@@ -496,7 +884,7 @@ function renderConsentPage(params: {
   }
  })();
  const modeLabel =
-  params.mode === 'beta_multi_tenant' ? 'Beta multi-tenant (up to 100 users)' : 'Self-hosted owner workspace';
+  params.mode === 'beta_multi_tenant' ? 'Beta multi-tenant' : 'Self-hosted workspace';
  const scopeItems = parseScopes(params.scope)
   .map(s => {
    const desc =
@@ -509,59 +897,7 @@ function renderConsentPage(params: {
   })
   .join('');
 
- const html = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Authorize ${escapeHtml(params.clientName)} — OrbitDesk</title>
-<style>
-  :root { color-scheme: dark; }
-  body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: radial-gradient(circle at top, #1f1b4b 0%, #090b16 58%); color: #f4f6ff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-  .card { width: 100%; max-width: 520px; background: rgba(17, 21, 39, 0.92); border: 1px solid rgba(139, 152, 255, 0.25); border-radius: 20px; padding: 28px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); }
-  .badge { display: inline-block; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #a5b4fc; background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.35); border-radius: 999px; padding: 4px 10px; margin-bottom: 12px; }
-  h1 { margin: 0 0 8px; font-size: 22px; }
-  p { margin: 0 0 16px; color: #b9c1df; line-height: 1.5; font-size: 14px; }
-  .redirect-target { display: flex; flex-direction: column; gap: 4px; background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(129, 140, 248, 0.35); border-radius: 12px; padding: 10px 12px; margin-bottom: 16px; }
-  .redirect-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #a5b4fc; }
-  .redirect-host { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 14px; font-weight: 600; color: #f8fafc; word-break: break-all; }
-  ul { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 8px; }
-  li { display: flex; flex-direction: column; gap: 4px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: #d6dcf5; }
-  .scope-pill { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #7dd3fc; font-weight: 600; }
-  fieldset { border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 12px; padding: 14px; margin: 0 0 18px; }
-  legend { font-size: 12px; font-weight: 600; color: #cbd5f5; padding: 0 6px; }
-  .app-row { display: flex; align-items: flex-start; gap: 10px; margin: 10px 0; font-size: 13px; color: #e2e8f0; }
-  .app-row small { display: block; color: #94a3b8; font-size: 12px; margin-top: 2px; }
-  .safety { background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 12px; padding: 12px; font-size: 13px; color: #a7f3d0; margin-bottom: 18px; }
-  .err { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(248, 113, 113, 0.4); border-radius: 10px; padding: 10px 12px; color: #fecaca; font-size: 13px; margin-bottom: 14px; }
-  .actions { display: flex; gap: 10px; }
-  button { flex: 1; border-radius: 12px; border: 0; padding: 12px 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
-  .approve { background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff; }
-  .deny { background: rgba(255, 255, 255, 0.08); color: #e2e8f0; flex: 0 0 110px; }
-</style>
-</head>
-<body>
-  <main class="card">
-    <span class="badge">${escapeHtml(modeLabel)}</span>
-    <h1>Authorize ${escapeHtml(params.clientName)}</h1>
-    <p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace.</p>
-    <div class="redirect-target">
-      <span class="redirect-label">Authorization code will be sent to</span>
-      <code class="redirect-host">${escapeHtml(redirectHost)}</code>
-    </div>
-    ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
-    <ul>${scopeItems}</ul>
-    <form method="post" action="/oauth/authorize">
-      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
-      <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
-      <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
-      <input type="hidden" name="scope" value="${escapeHtml(params.scope)}" />
-      <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}" />
-      <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}" />
-      <input type="hidden" name="state" value="${escapeHtml(params.state)}" />
-      <input type="hidden" name="resource" value="${escapeHtml(params.resource)}" />
-      <fieldset>
-        <legend>Selective Google Workspace access</legend>
+ const capabilityCheckboxesHtml = `
         <label class="app-row">
           <input type="checkbox" name="cap_gmail_read" value="1" checked />
           <span><strong>Gmail (read-only)</strong><small>Import messages and deadlines for triage and draft context.</small></span>
@@ -613,14 +949,80 @@ function renderConsentPage(params: {
         <label class="app-row">
           <input type="checkbox" name="cap_slides_read" value="1" />
           <span><strong>Google Slides (strictly read-only)</strong><small>Extract slide text, tables, and speaker notes.</small></span>
-        </label>
-      </fieldset>
-      <div class="safety">
-        <strong>Human-approval boundary:</strong> MCP clients can create reply drafts, but <strong>never</strong> send email directly. Sending always requires explicit confirmation in OrbitDesk.
+        </label>`;
+
+ const pageTitle = isAndroid
+  ? 'Sign in to OrbitDesk Android — OrbitDesk'
+  : `Authorize ${escapeHtml(params.clientName)} — OrbitDesk`;
+ const headingText = isAndroid
+  ? 'Sign in to OrbitDesk Android'
+  : `Authorize ${escapeHtml(params.clientName)}`;
+ const subtitleHtml = isAndroid
+  ? '<p>Connect your Google account to the OrbitDesk Android app using OAuth 2.1 + PKCE. You can add more accounts or adjust permissions anytime in Accounts.</p>'
+  : '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace.</p>';
+ const redirectLabel = isAndroid ? 'Returns to mobile app' : 'Authorization code will be sent to';
+ const permissionsSection = isAndroid
+  ? `<div class="summary-box">
+        <div class="summary-title">Default workspace permissions</div>
+        <ul class="summary-items">
+          <li><strong>Gmail</strong><span class="summary-tag">Read-only · drafts only</span></li>
+          <li><strong>Google Calendar</strong><span class="summary-tag">Writable calendars</span></li>
+          <li><strong>Google Classroom</strong><span class="summary-tag">Strictly read-only</span></li>
+        </ul>
       </div>
+      <details class="perm-details">
+        <summary>Customize individual Google Workspace permissions</summary>
+        <div class="perm-list">${capabilityCheckboxesHtml}
+        </div>
+      </details>`
+  : `<fieldset>
+        <legend>Selective Google Workspace access</legend>
+        <div class="perm-list" style="margin-top:0;padding-top:0;border-top:0;">${capabilityCheckboxesHtml}
+        </div>
+      </fieldset>`;
+ const safetyHtml = isAndroid
+  ? '<strong>Human-approval boundary:</strong> OrbitDesk can create reply drafts, but <strong>never</strong> sends email directly. Sending always requires explicit confirmation inside OrbitDesk.'
+  : '<strong>Human-approval boundary:</strong> MCP clients can create reply drafts, but <strong>never</strong> send email directly. Sending always requires explicit confirmation in OrbitDesk.';
+ const denyLabel = isAndroid ? 'Cancel' : 'Deny';
+ const approveLabel = isAndroid ? 'Continue with Google' : 'Approve &amp; continue with Google';
+
+ const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${pageTitle}</title>
+${QUIET_STUDIO_FONTS_HTML}
+<style>${QUIET_STUDIO_BASE_CSS}</style>
+</head>
+<body>
+  <main class="card">
+    <div class="eyebrow-row">
+      <span class="brand-label">OrbitDesk</span>
+      <span class="badge">${escapeHtml(modeLabel)}</span>
+    </div>
+    <h1>${headingText}</h1>
+    ${subtitleHtml}
+    <div class="redirect-target">
+      <span class="redirect-label">${escapeHtml(redirectLabel)}</span>
+      <code class="redirect-host">${escapeHtml(redirectHost)}</code>
+    </div>
+    ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
+    ${isAndroid ? '' : `<ul class="scope-list">${scopeItems}</ul>`}
+    <form method="post" action="/oauth/authorize">
+      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
+      <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
+      <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
+      <input type="hidden" name="scope" value="${escapeHtml(params.scope)}" />
+      <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}" />
+      <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}" />
+      <input type="hidden" name="state" value="${escapeHtml(params.state)}" />
+      <input type="hidden" name="resource" value="${escapeHtml(params.resource)}" />
+      ${permissionsSection}
+      <div class="safety">${safetyHtml}</div>
       <div class="actions">
-        <button class="deny" type="submit" name="decision" value="deny">Deny</button>
-        <button class="approve" type="submit" name="decision" value="approve">Approve &amp; continue with Google</button>
+        <button class="deny" type="submit" name="decision" value="deny">${denyLabel}</button>
+        <button class="approve" type="submit" name="decision" value="approve">${GOOGLE_G_MARK_SVG}<span>${approveLabel}</span></button>
       </div>
     </form>
   </main>
@@ -637,9 +1039,21 @@ function renderSimplePage(
 ): Response {
  const html = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>${escapeHtml(title)} — OrbitDesk</title>
-<style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#090b16;color:#f4f6ff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}.card{max-width:460px;background:#111527;border:1px solid rgba(139,152,255,.25);border-radius:16px;padding:28px}h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#b9c1df;line-height:1.5;font-size:14px}</style>
-</head><body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></main></body></html>`;
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(title)} — OrbitDesk</title>
+${QUIET_STUDIO_FONTS_HTML}
+<style>${QUIET_STUDIO_BASE_CSS}</style>
+</head>
+<body>
+  <main class="card" style="max-width:460px">
+    <div class="eyebrow-row"><span class="brand-label">OrbitDesk</span></div>
+    <h1>${escapeHtml(title)}</h1>
+    <p style="margin-bottom:0">${escapeHtml(message)}</p>
+  </main>
+</body>
+</html>`;
  return htmlResponse(html, status, extraHeaders);
 }
 
@@ -1054,31 +1468,22 @@ function renderWebLoginPage(baseUrl: string, error?: string, existingCsrf?: stri
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Sign in — OrbitDesk</title>
-<style>
-  :root { color-scheme: dark; }
-  body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: radial-gradient(circle at top, #1f1b4b 0%, #090b16 58%); color: #f4f6ff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-  .card { width: 100%; max-width: 520px; background: rgba(17, 21, 39, 0.92); border: 1px solid rgba(139, 152, 255, 0.25); border-radius: 20px; padding: 28px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); }
-  h1 { margin: 0 0 8px; font-size: 22px; }
-  p { margin: 0 0 16px; color: #b9c1df; line-height: 1.5; font-size: 14px; }
-  fieldset { border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 12px; padding: 14px; margin: 0 0 18px; }
-  legend { font-size: 12px; font-weight: 600; color: #cbd5f5; padding: 0 6px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
-  .app-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: #e2e8f0; background: rgba(255,255,255,.03); border-radius: 10px; padding: 8px 10px; }
-  .app-row small { display: block; color: #94a3b8; font-size: 11px; margin-top: 2px; }
-  .safety { background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 12px; padding: 10px 12px; font-size: 12px; color: #a7f3d0; margin-bottom: 16px; }
-  .err { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(248, 113, 113, 0.4); border-radius: 10px; padding: 10px 12px; color: #fecaca; font-size: 13px; margin-bottom: 14px; }
-  button { width: 100%; border-radius: 12px; border: 0; padding: 12px 16px; font-size: 14px; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #006194, #006a61); color: #fff; }
-</style>
+${QUIET_STUDIO_FONTS_HTML}
+<style>${QUIET_STUDIO_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
+    <div class="eyebrow-row">
+      <span class="brand-label">OrbitDesk</span>
+      <span class="badge">OAuth 2.1 + PKCE</span>
+    </div>
     <h1>Sign in to OrbitDesk</h1>
-    <p>Choose which Google Workspace apps to connect on this sign-in. You can connect additional accounts later inside <strong>Accounts</strong>.</p>
+    <p>Connect your Google Workspace account to open your unified inbox, calendar, and Classroom workspace. You can link additional accounts anytime in <strong>Accounts</strong>.</p>
     ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
     <form method="post" action="/oauth/login">
       <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
-      <fieldset>
-        <legend>Google Workspace apps (all 9 available)</legend>
+      <details class="perm-details" open>
+        <summary>Customize Google Workspace apps (all 9 available)</summary>
         <div class="grid">
           <label class="app-row"><input type="checkbox" name="cap_gmail_read" value="1" checked /><span><strong>Gmail (read)</strong><small>Sync messages &amp; deadlines</small></span></label>
           <label class="app-row"><input type="checkbox" name="cap_gmail_send" value="1" checked /><span><strong>Gmail (send*)</strong><small>Human-approved replies only</small></span></label>
@@ -1091,9 +1496,9 @@ function renderWebLoginPage(baseUrl: string, error?: string, existingCsrf?: stri
           <label class="app-row"><input type="checkbox" name="cap_contacts_read" value="1" checked /><span><strong>Contacts (RO)</strong><small>Read-only People lookup</small></span></label>
           <label class="app-row"><input type="checkbox" name="cap_slides_read" value="1" checked /><span><strong>Slides (RO)</strong><small>Read-only deck text</small></span></label>
         </div>
-      </fieldset>
+      </details>
       <div class="safety">Classroom, Drive, Contacts, and Slides are strictly read-only. Email sending always requires explicit human approval inside OrbitDesk.</div>
-      <button type="submit">Continue with Google</button>
+      <button class="approve full-cta" type="submit">${GOOGLE_G_MARK_SVG}<span>Continue with Google</span></button>
     </form>
   </main>
 </body>
@@ -1631,19 +2036,24 @@ async function handleLogout(request: Request, env: EdgeEnv, nowMs: number): Prom
  if (!isSameOriginPost(request, env)) {
   return jsonResponse({ error: 'csrf_blocked', error_description: 'Cross-site logout rejected' }, 403);
  }
- const cookies = parseCookieHeader(request.headers.get('cookie'));
- const token = cookies[SESSION_COOKIE_NAME];
- if (token) {
-  const tokenHash = await sha256Hex(token);
-  await env.DB.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ?')
-   .bind(nowMs, tokenHash)
-   .run();
+ await revokeRequestAuth(request, env, nowMs);
+ const clearCookie = clearSessionCookieHeader(env);
+ const accept = (request.headers.get('accept') ?? '').toLowerCase();
+ const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
+ const wantsJson = accept.includes('application/json') || contentType.includes('application/json');
+ if (wantsJson) {
+  return jsonResponse({ ok: true }, 200, { 'Set-Cookie': clearCookie });
  }
- return jsonResponse(
-  { ok: true },
-  200,
-  { 'Set-Cookie': sessionCookie('', 0, normalizedBaseUrl(env)) }
- );
+ return new Response(null, {
+  status: 302,
+  headers: {
+   Location: '/',
+   'Set-Cookie': clearCookie,
+   'Cache-Control': 'no-store',
+   Pragma: 'no-cache',
+   'X-Content-Type-Options': 'nosniff'
+  }
+ });
 }
 
 export async function handleOAuthRequest(

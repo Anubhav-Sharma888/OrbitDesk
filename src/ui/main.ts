@@ -1,6 +1,10 @@
 import type {
   AgentPendingAction,
+  AiCurrency,
   AiKeyPoolEntryMeta,
+  AiSpendAlert,
+  AiUsageBudget,
+  AiUsageSummary,
   Capability,
   Category,
   ChatMessage,
@@ -8,13 +12,14 @@ import type {
   Due,
   ReplyDraft,
   RoutineFrequency,
+  RoutineRunHistoryEntry,
   RoutingRule,
   ScheduledRoutine,
   Settings,
   Task,
   UiState,
 } from '../shared/contracts';
-import { icon, momentumRing, orbitMark, type IconName } from './icons.js';
+import { googleMark, icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call, getNativeBridge, safeUuid } from './rpc-client.js';
 
 type AiProviderId =
@@ -60,48 +65,7 @@ type ToolTraceLike = {
   summary: string;
   status: 'ok' | 'error' | 'needs_confirmation';
 };
-type AiUsageBudgetLike = {
-  dailyRequestLimit: number;
-  monthlyTokenLimit: number;
-  contextWindowOverride?: number;
-};
-type AiProviderUsageRowLike = {
-  provider: string;
-  model: string;
-  tier: AiBillingTier;
-  requestsToday: number;
-  tokensToday: number;
-  requestsMonth: number;
-  tokensMonth: number;
-  promptTokensMonth: number;
-  completionTokensMonth: number;
-  thoughtsTokensMonth: number;
-  errors429Today: number;
-  errors503Today: number;
-};
-type AiUsageSummaryLike = {
-  dateKey: string;
-  monthKey: string;
-  activeProvider: string;
-  activeModel: string;
-  activeTier: AiBillingTier;
-  contextWindowLimit: number;
-  lastTurnTokens: number;
-  lastPromptTokens: number;
-  lastCompletionTokens: number;
-  requestsToday: number;
-  tokensToday: number;
-  requestsMonth: number;
-  tokensMonth: number;
-  dailyRequestLimit: number;
-  monthlyTokenLimit: number;
-  dailyRequestPct: number;
-  monthlyTokenPct: number;
-  contextPct: number;
-  budget: AiUsageBudgetLike;
-  providers: AiProviderUsageRowLike[];
-  note: string;
-};
+type AiUsageSummaryLike = AiUsageSummary;
 type UiStateWithUsage = UiState & {
   aiUsage?: AiUsageSummaryLike;
 };
@@ -396,7 +360,7 @@ const viewIcons: Record<View, IconName> = {
   Tasks: 'tasks',
   Chat: 'chat',
   Replies: 'replies',
-  Routines: 'calendar',
+  Routines: 'clock',
   Accounts: 'accounts',
   Routing: 'routing',
   Activity: 'activity',
@@ -407,18 +371,18 @@ const viewEyebrows: Record<View, string> = {
   Tasks: 'Official deadlines · separate personal plans',
   Chat: 'AI agent · saved privately across devices',
   Replies: 'Your words · explicit exact-version send',
-  Routines: 'Background schedule · drafts only',
+  Routines: 'Background schedule · drafts only · optional Calendar',
   Accounts: 'Explicit grants · safe defaults',
   Routing: 'Overrides → priority rules → account defaults',
   Activity: 'Immutable workspace log · no credentials shown',
-  Settings: 'Preferences · encrypted vault · BYOK AI · backup',
+  Settings: 'AI keys · spending caps · workspace · session',
 };
 const viewHeadings: Record<View, string> = {
   Dashboard: 'Your Living Orbit',
   Tasks: 'Tasks & Triage',
   Chat: 'AI Agent Chat',
   Replies: 'Replies',
-  Routines: 'Scheduled Routines',
+  Routines: 'Scheduled Tasks',
   Accounts: 'Connected Orbit',
   Routing: 'Routing',
   Activity: 'Activity',
@@ -426,8 +390,27 @@ const viewHeadings: Record<View, string> = {
 };
 const legacyDrawerViews: View[] = ['Dashboard', 'Tasks', 'Routing', 'Activity'];
 
+function parseHashView(rawHash: string): View {
+  const clean = rawHash.replace(/^#/, '');
+  if (clean === 'ScheduledTasks') return 'Routines';
+  return views.includes(clean as View) ? (clean as View) : 'Chat';
+}
+
+type SettingsTab = 'ai' | 'usage' | 'workspace' | 'session';
+interface SettingsAiDraft {
+  provider: AiProviderId;
+  model: string;
+  customModel: string;
+  tier: AiBillingTier;
+  enabled: boolean;
+  consent: boolean;
+  autoExtract: boolean;
+}
+
 let state: UiState | undefined;
-let view: View = views.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : 'Chat';
+let view: View = parseHashView(location.hash);
+let settingsTab: SettingsTab = 'ai';
+let settingsAiDraft: SettingsAiDraft | null = null;
 let notice = '';
 let noticeAction: { label: string; run: () => void } | null = null;
 let problem = '';
@@ -442,12 +425,68 @@ let selectedDraft = '';
 let selectedRule = '';
 let importPreview = '';
 let drawerOpen = false;
+let starterPromptsOpen = false;
 let chatAccountOverrides: Record<string, string[]> = {};
+const composerDrafts = new Map<string, string>();
 const toastedCalendarEvents = new Set<string>();
 let agentPendingText = '';
 let agentRunning = false;
 let focusAiSettings = false;
 let focusAiUsage = false;
+
+const COMMON_TIMEZONES = [
+  'Asia/Kolkata',
+  'UTC',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'Europe/London',
+  'Europe/Berlin',
+  'Europe/Paris',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Australia/Sydney',
+  'Pacific/Auckland',
+];
+
+function getDeviceTimeZone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) return tz;
+  } catch {
+    // ignore
+  }
+  return 'UTC';
+}
+
+function ensureTimezoneDatalist(): string {
+  const id = 'orbitdesk-tz-list';
+  if (document.getElementById(id)) return id;
+  const list = document.createElement('datalist');
+  list.id = id;
+  let zones = COMMON_TIMEZONES;
+  try {
+    const intlAny = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
+    if (typeof intlAny.supportedValuesOf === 'function') {
+      const supported = intlAny.supportedValuesOf('timeZone');
+      if (Array.isArray(supported) && supported.length) {
+        const seen = new Set<string>(COMMON_TIMEZONES);
+        zones = [...COMMON_TIMEZONES, ...supported.filter(z => !seen.has(z))];
+      }
+    }
+  } catch {
+    // fallback to common list
+  }
+  zones.forEach(z => {
+    const opt = document.createElement('option');
+    opt.value = z;
+    list.append(opt);
+  });
+  document.body.append(list);
+  return id;
+}
 
 const AI_USAGE_HONEST_NOTE = 'Tracked from provider token responses; exact billing balance lives in your provider console.';
 
@@ -464,6 +503,11 @@ function applyTheme(mode: ThemeMode) {
   }
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', mode === 'dark' ? '#111110' : '#FAF9F7');
+  try {
+    getNativeBridge()?.setThemeMode?.(mode);
+  } catch {
+    // ignore native bridge errors
+  }
 }
 function themeToggleBtn(cls = 'icon-button theme-toggle'): HTMLButtonElement {
   const isDark = getTheme() === 'dark';
@@ -476,7 +520,8 @@ function themeToggleBtn(cls = 'icon-button theme-toggle'): HTMLButtonElement {
     },
     label,
     cls,
-    16
+    16,
+    true
   );
   btn.dataset.testid = 'theme-toggle';
   return btn;
@@ -498,24 +543,24 @@ function add<T extends HTMLElement>(parent: T, ...children: (Node | undefined | 
   return parent;
 }
 
-function button(text: string, action: () => unknown, cls = 'button', aria?: string): HTMLButtonElement {
+function button(text: string, action: () => unknown, cls = 'button', aria?: string, allowWhileBusy = false): HTMLButtonElement {
   const n = el('button', cls, text);
   n.type = 'button';
   if (aria) n.setAttribute('aria-label', aria);
   n.addEventListener('click', () => {
-    if (!busy) action();
+    if (allowWhileBusy || !busy) action();
   });
   return n;
 }
 
-function iconBtn(name: IconName, action: () => unknown, aria: string, cls = 'icon-button', size = 16): HTMLButtonElement {
+function iconBtn(name: IconName, action: () => unknown, aria: string, cls = 'icon-button', size = 16, allowWhileBusy = false): HTMLButtonElement {
   const n = el('button', cls);
   n.type = 'button';
   n.setAttribute('aria-label', aria);
   n.title = aria;
   n.append(icon(name, size));
   n.addEventListener('click', () => {
-    if (!busy) action();
+    if (allowWhileBusy || !busy) action();
   });
   return n;
 }
@@ -568,7 +613,13 @@ function select(label: string, options: { value: string; text: string }[], value
     opt.value = o.value;
     input.append(opt);
   });
-  input.value = value;
+  if (value !== '' && options.some(o => o.value === value)) {
+    input.value = value;
+  } else if (options.some(o => o.value === '')) {
+    input.value = '';
+  } else if (options.length > 0) {
+    input.selectedIndex = 0;
+  }
   add(wrap, el('span', 'field-label', label), input);
   return { wrap, input };
 }
@@ -764,7 +815,27 @@ function externalActionLink(label: string, url?: string, cls = 'button secondary
   return a;
 }
 
+function formatDateOnlyUtc(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return dateStr;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(dt);
+}
+
 function formatEventWindow(start: string, end: string, timeZone: string): string {
+  const dateOnlyRe = /^\d{4}-\d{2}-\d{2}$/;
+  const cleanStart = (start || '').trim();
+  const cleanEnd = (end || '').trim();
+  if (dateOnlyRe.test(cleanStart) && (!cleanEnd || dateOnlyRe.test(cleanEnd))) {
+    const startMs = Date.parse(`${cleanStart}T00:00:00Z`);
+    const endMs = cleanEnd ? Date.parse(`${cleanEnd}T00:00:00Z`) : Number.NaN;
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs + 86_400_000) {
+      const inclusiveEnd = new Date(endMs - 86_400_000).toISOString().slice(0, 10);
+      return `${formatDateOnlyUtc(cleanStart)} – ${formatDateOnlyUtc(inclusiveEnd)} (All day)`;
+    }
+    return `${formatDateOnlyUtc(cleanStart)} (All day)`;
+  }
+
   const tz = timeZone || state?.settings.timeZone || 'UTC';
   const fmt = (iso: string): string => {
     const dt = new Date(iso);
@@ -787,7 +858,7 @@ function formatEventWindow(start: string, end: string, timeZone: string): string
       }).format(dt);
     }
   };
-  return end ? `${fmt(start)} – ${fmt(end)} (${tz})` : `${fmt(start)} (${tz})`;
+  return cleanEnd ? `${fmt(cleanStart)} – ${fmt(cleanEnd)} (${tz})` : `${fmt(cleanStart)} (${tz})`;
 }
 
 function showToast(message: string) {
@@ -860,6 +931,61 @@ function openExternalAuthUrl(url: string) {
   location.href = url;
 }
 
+function closeOpenDialogs() {
+  document.querySelectorAll('dialog[open]').forEach(dlg => {
+    try {
+      (dlg as HTMLDialogElement).close();
+    } catch {
+      dlg.remove();
+    }
+  });
+}
+
+function getConnectedServerHost(): string {
+  const nativeBridge = getNativeBridge();
+  const raw = nativeBridge?.getServerUrl?.() || location.origin;
+  try {
+    const parsed = new URL(raw);
+    return parsed.host || raw;
+  } catch {
+    return raw;
+  }
+}
+
+async function signOutWorkspace() {
+  const nativeBridge = getNativeBridge();
+  drawerOpen = false;
+  closeOpenDialogs();
+  let rpcOk = false;
+  try {
+    const res = await call('auth.logout', {});
+    rpcOk = Boolean(res?.ok);
+  } catch {
+    rpcOk = false;
+  }
+  if (nativeBridge?.signOut) {
+    try {
+      nativeBridge.signOut();
+      return;
+    } catch {
+      // fall through
+    }
+  } else if (!rpcOk) {
+    try {
+      await fetch('/oauth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // ignore offline/demo errors
+    }
+  }
+  state = undefined;
+  sessionExpired = false;
+  problem = '';
+  problemCode = 'UNAUTHENTICATED';
+  settingsAiDraft = null;
+  composerDrafts.clear();
+  render();
+}
+
 function handleUnauthenticated(message: string) {
   const nativeBridge = getNativeBridge();
   let hadNativeToken = false;
@@ -877,13 +1003,7 @@ function handleUnauthenticated(message: string) {
     }
   }
   sessionExpired = hadSession;
-  document.querySelectorAll('dialog[open]').forEach(dlg => {
-    try {
-      (dlg as HTMLDialogElement).close();
-    } catch {
-      dlg.remove();
-    }
-  });
+  closeOpenDialogs();
   state = undefined;
   problem = message;
   problemCode = 'UNAUTHENTICATED';
@@ -984,6 +1104,7 @@ function closeDrawer(restoreFocus = false) {
 }
 
 function navigate(next: View, resetTask = true) {
+  closeOpenDialogs();
   view = next;
   location.hash = next === 'Chat' ? '' : next;
   problem = '';
@@ -994,26 +1115,16 @@ function navigate(next: View, resetTask = true) {
   window.scrollTo({ top: 0 });
 }
 
-function openNewConversationDialog() {
+function createQuickConversation() {
   drawerOpen = false;
-  const d = modal('New conversation');
-  const f = el('form', 'form-stack');
-  const title = field('Conversation title', 'text', '', true, 'e.g. Exam week planning');
-  const acts = el('div', 'modal-actions');
-  add(
-    acts,
-    button('Cancel', () => d.close(), 'button secondary'),
-    formSubmit(f, 'Create conversation', () =>
-      perform('conversation.create', { title: title.input.value.trim() }, value => {
-        selectedChat = (value as { id?: string } | undefined)?.id || '';
-        d.close();
-        navigate('Chat');
-      })
-    )
-  );
-  add(f, title.wrap, acts);
-  d.append(f);
-  title.input.focus();
+  closeOpenDialogs();
+  const count = (state?.conversations.length ?? 0) + 1;
+  const title = `Chat ${count}`;
+  perform('conversation.create', { title }, value => {
+    selectedChat = (value as { id?: string } | undefined)?.id || '';
+    starterPromptsOpen = false;
+    navigate('Chat');
+  });
 }
 
 function triggerSync() {
@@ -1087,11 +1198,129 @@ function getRoutinesList(s: UiState): ScheduledRoutine[] {
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WEEKDAY_FULL_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+interface RoutineStarterTemplate {
+  id: string;
+  label: string;
+  desc: string;
+  title: string;
+  prompt: string;
+  frequency: RoutineFrequency;
+  timeOfDay: string;
+  dayOfWeek?: number;
+  allowCalendarWrite: boolean;
+}
+
+const ROUTINE_TEMPLATES: RoutineStarterTemplate[] = [
+  {
+    id: 'morning-brief',
+    label: 'Morning Email & Classroom Brief',
+    desc: 'Daily · 08:00 · Drafts & read-only',
+    title: 'Morning Email & Classroom Brief',
+    prompt: 'Summarize unread priority emails and upcoming Classroom assignments due in the next 48 hours. Draft replies only — never send.',
+    frequency: 'daily',
+    timeOfDay: '08:00',
+    allowCalendarWrite: false,
+  },
+  {
+    id: 'deadline-sync',
+    label: 'Deadline Calendar Sync',
+    desc: 'Weekdays · 09:00 · Calendar opt-in',
+    title: 'Deadline Calendar Sync',
+    prompt: 'Check recent Gmail messages and Classroom posts for exams, assignments, or meetings with confirmed dates and add them to my writable calendar.',
+    frequency: 'weekdays',
+    timeOfDay: '09:00',
+    allowCalendarWrite: true,
+  },
+  {
+    id: 'weekly-digest',
+    label: 'Weekly Digest',
+    desc: 'Weekly · Sun 18:00 · Read-only digest',
+    title: 'Weekly Digest',
+    prompt: 'Compile a concise weekly digest of completed items, next week’s upcoming deadlines, and any pending reply drafts waiting for my review.',
+    frequency: 'weekly',
+    timeOfDay: '18:00',
+    dayOfWeek: 0,
+    allowCalendarWrite: false,
+  },
+];
+
+function ordinalDay(day: number): string {
+  const mod100 = day % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+  switch (day % 10) {
+    case 1:
+      return `${day}st`;
+    case 2:
+      return `${day}nd`;
+    case 3:
+      return `${day}rd`;
+    default:
+      return `${day}th`;
+  }
+}
+
 function formatRoutineSchedule(r: ScheduledRoutine): string {
   const tz = r.timeZone || state?.settings.timeZone || 'UTC';
+  if (r.frequency === 'once') {
+    return `One-time · ${r.runDate || 'TBD'} · ${r.timeOfDay} · ${tz}`;
+  }
+  if (r.frequency === 'hourly') {
+    const hrs = r.intervalHours && r.intervalHours >= 1 ? r.intervalHours : 1;
+    return `Every ${hrs} ${hrs === 1 ? 'hour' : 'hours'} · ${tz}`;
+  }
   if (r.frequency === 'weekdays') return `Weekdays · ${r.timeOfDay} · ${tz}`;
   if (r.frequency === 'weekly') return `Weekly · ${WEEKDAY_NAMES[r.dayOfWeek ?? 1] ?? 'Mon'} · ${r.timeOfDay} · ${tz}`;
+  if (r.frequency === 'monthly') {
+    const dom = r.dayOfMonth && r.dayOfMonth >= 1 ? r.dayOfMonth : 1;
+    return `Monthly · ${ordinalDay(dom)} · ${r.timeOfDay} · ${tz}`;
+  }
   return `Daily · ${r.timeOfDay} · ${tz}`;
+}
+
+function formatNextRunCountdown(r: ScheduledRoutine): string {
+  if (!r.enabled) return 'Paused';
+  if (!r.nextRunAt) return r.frequency === 'once' && r.lastRunStatus === 'success' ? 'Completed' : 'Schedule pending';
+  const targetMs = Date.parse(r.nextRunAt);
+  if (Number.isNaN(targetMs)) return '';
+  const diffMs = targetMs - Date.now();
+  if (diffMs <= 60_000) return 'Next run in <1m';
+  const totalMins = Math.round(diffMs / 60_000);
+  if (totalMins < 60) return `Next run in ${totalMins}m`;
+  const totalHours = Math.floor(totalMins / 60);
+  const remMins = totalMins % 60;
+  if (totalHours < 24) return remMins > 0 ? `Next run in ${totalHours}h ${remMins}m` : `Next run in ${totalHours}h`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `Next run in ${days}d ${remHours}h` : `Next run in ${days}d`;
+}
+
+function formatSpendAmount(amountUsd: number, currency: AiCurrency, inrPerUsd: number): string {
+  const safeUsd = Number.isFinite(amountUsd) ? Math.max(0, amountUsd) : 0;
+  const fx = Number.isFinite(inrPerUsd) && inrPerUsd > 0 ? inrPerUsd : 85;
+  if (currency === 'INR') {
+    const inr = safeUsd * fx;
+    if (inr === 0) return '₹0';
+    if (inr >= 10) return `₹${formatCount(Math.round(inr))}`;
+    return `₹${inr.toFixed(2)}`;
+  }
+  return `$${safeUsd.toFixed(2)}`;
+}
+
+function formatCapAmount(amount: number, currency: AiCurrency): string {
+  const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  if (currency === 'INR') {
+    return `₹${formatCount(Math.round(safe))}`;
+  }
+  return safe % 1 === 0 ? `$${formatCount(safe)}` : `$${safe.toFixed(2)}`;
+}
+
+function formatMilestoneText(milestoneUsd: number, currency: AiCurrency, inrPerUsd: number): string {
+  const safeUsd = Number.isFinite(milestoneUsd) ? Math.max(0, milestoneUsd) : 1;
+  const fx = Number.isFinite(inrPerUsd) && inrPerUsd > 0 ? inrPerUsd : 85;
+  if (currency === 'INR') {
+    return `$${formatCount(safeUsd)} (≈ ₹${formatCount(Math.round(safeUsd * fx))})`;
+  }
+  return `$${formatCount(safeUsd)}`;
 }
 
 function splitApiKeysInput(raw: string): string[] {
@@ -1147,11 +1376,13 @@ function availableModelsFor(provider: AiProviderId, ai?: AiStatusLike): string[]
 }
 
 function jumpToAiSettings() {
+  settingsTab = 'ai';
   focusAiSettings = true;
   navigate('Settings');
 }
 
 function jumpToUsageSettings() {
+  settingsTab = 'usage';
   focusAiUsage = true;
   navigate('Settings');
 }
@@ -1228,19 +1459,29 @@ function createUsageRingSvg(pct: number, size: number, strokeWidth: number, warn
 function buildChatUsagePill(usage: AiUsageSummaryLike): HTMLButtonElement {
   const dailyPct = clampedPct(usage.dailyRequestPct);
   const ctxPct = clampedPct(usage.contextPct);
-  const ringPct = Math.max(dailyPct, ctxPct);
-  const isWarn = ringPct >= 85;
+  const weeklyPct = usage.weeklyCapEnabled ? clampedPct(usage.weeklySpendPct ?? 0) : 0;
+  const ringPct = Math.max(dailyPct, ctxPct, weeklyPct);
+  const isWarn = ringPct >= 85 || Boolean(usage.weeklyCapReached);
+  const isPayg = usage.activeTier === 'byok_payg';
+  const cur: AiCurrency = usage.currency === 'USD' ? 'USD' : 'INR';
+  const fx = Number.isFinite(usage.inrPerUsd) && usage.inrPerUsd > 0 ? usage.inrPerUsd : 85;
+  const spentLabel = formatSpendAmount(usage.weeklySpendUsd ?? 0, cur, fx);
+  const labelText = isPayg
+    ? usage.weeklyCapEnabled && usage.weeklyCapAmount !== null && usage.weeklyCapAmount !== undefined
+      ? `${spentLabel} / ${formatCapAmount(usage.weeklyCapAmount, cur)} wk`
+      : `${spentLabel} wk · ${formatCount(usage.requestsToday)} req`
+    : `${formatCount(usage.requestsToday)} / ${formatCount(usage.dailyRequestLimit)} req · Ctx ${formatPctLabel(ctxPct)}`;
   const pill = button(
     '',
     jumpToUsageSettings,
     isWarn ? 'chat-usage-pill is-warn' : 'chat-usage-pill',
-    `AI usage: ${formatCount(usage.requestsToday)} of ${formatCount(usage.dailyRequestLimit)} daily requests (${formatPctLabel(dailyPct)}), context ${formatPctLabel(ctxPct)}. Open usage settings.`
+    `AI usage: ${labelText}. Open usage and spending cap settings.`,
+    true
   );
   pill.dataset.testid = 'chat-usage-pill';
   pill.dataset.warn = isWarn ? 'true' : 'false';
   const ringWrap = el('span', 'chat-usage-ring');
   ringWrap.append(createUsageRingSvg(ringPct, 20, 2.2, isWarn));
-  const labelText = `${formatCount(usage.requestsToday)} / ${formatCount(usage.dailyRequestLimit)} req · Ctx ${formatPctLabel(ctxPct)}`;
   add(pill, ringWrap, el('span', 'chat-usage-label', labelText));
   return pill;
 }
@@ -1283,42 +1524,74 @@ function render() {
     if (problemCode === 'UNAUTHENTICATED') {
       const nativeBridge = getNativeBridge();
       const loginUrl = `${location.origin}/oauth/login`;
+      const serverHost = getConnectedServerHost();
       const screen = el('div', 'auth-screen');
+      const cornerBar = el('div', 'auth-corner');
+      cornerBar.append(themeToggleBtn('topbar-icon-btn theme-toggle auth-theme-btn'));
+
       const card = el('section', 'panel auth-card');
+      const brandRow = el('div', 'auth-brand-row');
       const orb = el('div', 'brand-orb auth-orb');
-      orb.append(orbitMark(28));
+      orb.append(orbitMark(24));
+      add(brandRow, orb, el('span', 'auth-brand-wordmark', 'OrbitDesk'));
+
+      const serverRow = el('div', 'auth-server-row');
+      const hostPill = el('span', 'auth-server-pill');
+      hostPill.dataset.testid = 'auth-server-pill';
+      add(hostPill, icon('server', 13), el('span', '', serverHost));
+      serverRow.append(hostPill);
+      if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
+        const switchBtn = button(
+          'Switch server',
+          () => nativeBridge.openServerDialog?.(),
+          'text-button auth-switch-server',
+          'Switch server',
+          true
+        );
+        serverRow.append(switchBtn);
+      }
+
       const actions = el('div', 'auth-actions');
       const signInBtn = button(
         '',
         () => openExternalAuthUrl(loginUrl),
-        'button primary full auth-signin-btn',
-        'Sign in with Google'
+        'button google-signin-btn full auth-signin-btn',
+        'Continue with Google',
+        true
       );
-      add(signInBtn, icon('shield', 16), el('span', '', 'Sign in with Google'));
+      add(signInBtn, googleMark(18), el('span', '', 'Continue with Google'));
       actions.append(signInBtn);
-      if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
-        actions.append(
-          button('Change server URL', () => nativeBridge.openServerDialog?.(), 'button secondary full')
-        );
-      }
+
+      const trustList = el('ul', 'auth-trust-list');
+      [
+        'Google Classroom stays strictly read-only.',
+        'Email replies always wait for your explicit approval.',
+        'API keys stay encrypted server-side — never in your browser.',
+      ].forEach(line => {
+        const li = el('li', 'auth-trust-item');
+        add(li, icon('check', 13), el('span', '', line));
+        trustList.append(li);
+      });
+
       add(
         card,
-        orb,
-        el('p', 'eyebrow', 'OrbitDesk · Secure Edge Workspace'),
+        brandRow,
+        el('p', 'eyebrow', 'Private AI Workspace'),
         el('h1', '', 'Sign in with Google'),
-        el('p', 'muted', 'Authenticate privately via Google OAuth 2.0 + PKCE S256 to open your tasks, calendars, Classroom, and BYOK AI agent.')
+        el(
+          'p',
+          'muted auth-subtitle',
+          'Connect your Gmail, Calendar, Classroom, and Workspace apps with a private, bring-your-own-key AI agent.'
+        ),
+        serverRow
       );
       if (sessionExpired) {
         const expiredNotice = el('div', 'alert warn', 'Your session expired — please sign in again.');
         expiredNotice.setAttribute('role', 'status');
         card.append(expiredNotice);
       }
-      add(
-        card,
-        actions,
-        el('p', 'xs subtle', 'Classroom stays strictly read-only. Email replies require explicit human confirmation. Zero API keys are stored in your browser.')
-      );
-      screen.append(card);
+      add(card, actions, trustList);
+      add(screen, cornerBar, card);
       root.replaceChildren(screen);
       return;
     }
@@ -1331,10 +1604,10 @@ function render() {
       wrap.style.paddingTop = '0';
       const tryActs = el('div', 'form-actions');
       tryActs.style.justifyContent = 'center';
-      tryActs.append(button('Try again', () => perform('state.get'), 'button primary'));
+      tryActs.append(button('Try again', () => perform('state.get'), 'button primary', undefined, true));
       const nativeBridge = getNativeBridge();
       if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
-        tryActs.append(button('Change server URL', () => nativeBridge.openServerDialog?.(), 'button secondary'));
+        tryActs.append(button('Switch server', () => nativeBridge.openServerDialog?.(), 'button secondary', undefined, true));
       }
       wrap.append(tryActs);
       root.append(wrap);
@@ -1343,6 +1616,7 @@ function render() {
   }
 
   const s = state;
+  const nativeBridge = getNativeBridge();
   const reviewCount = s.tasks.filter(isReviewTask).length;
   const draftCount = s.drafts.filter(d => d.status === 'draft').length;
   const enabledRoutineCount = getRoutinesList(s).filter(r => r.enabled).length;
@@ -1356,19 +1630,19 @@ function render() {
   // Slim unified top bar: [☰], OrbitDesk, [+ New], theme toggle, settings shortcut
   const topbar = el('header', 'app-topbar');
   const topLeft = el('div', 'app-topbar-left');
-  const menuBtn = iconBtn('menu', openDrawer, 'Open menu', 'topbar-icon-btn', 18);
+  const menuBtn = iconBtn('menu', openDrawer, 'Open menu', 'topbar-icon-btn', 18, true);
   menuBtn.setAttribute('aria-expanded', String(drawerOpen));
   menuBtn.setAttribute('aria-controls', 'chat-drawer');
-  const brandBtn = button('', () => navigate('Chat'), 'topbar-brand', 'OrbitDesk');
+  const brandBtn = button('', () => navigate('Chat'), 'topbar-brand', 'OrbitDesk', true);
   const orb = el('span', 'topbar-orb');
   orb.append(orbitMark(18));
   add(brandBtn, orb, el('span', 'topbar-brand-name', 'OrbitDesk'));
   add(topLeft, menuBtn, brandBtn);
 
   const topRight = el('div', 'app-topbar-right');
-  const newChatBtn = button('', openNewConversationDialog, 'topbar-new-btn', 'New chat');
+  const newChatBtn = button('', createQuickConversation, 'topbar-new-btn', 'New chat');
   add(newChatBtn, icon('plus', 14), el('span', 'topbar-new-label', 'New'));
-  const settingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'topbar-icon-btn', 16);
+  const settingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'topbar-icon-btn', 16, true);
   add(topRight, newChatBtn, themeToggleBtn('topbar-icon-btn theme-toggle'), settingsBtn);
   add(topbar, topLeft, topRight);
 
@@ -1463,13 +1737,13 @@ function render() {
     const dOrb = el('div', 'brand-orb drawer-orb');
     dOrb.append(orbitMark(18));
     add(dBrand, dOrb, el('span', 'brand-name', 'OrbitDesk'));
-    add(dHead, dBrand, iconBtn('close', () => closeDrawer(true), 'Close menu', 'icon-button', 16));
+    add(dHead, dBrand, iconBtn('close', () => closeDrawer(true), 'Close menu', 'icon-button', 16, true));
 
     const newChatDrawerBtn = button(
       '+ New chat',
       () => {
         closeDrawer(false);
-        openNewConversationDialog();
+        createQuickConversation();
       },
       'button primary full drawer-new-btn'
     );
@@ -1483,9 +1757,12 @@ function render() {
           c.title,
           () => {
             selectedChat = c.id;
+            starterPromptsOpen = false;
             navigate('Chat');
           },
-          `drawer-conv-item ${isChatView && c.id === selectedChat ? 'active' : ''}`
+          `drawer-conv-item ${isChatView && c.id === selectedChat ? 'active' : ''}`,
+          undefined,
+          true
         )
       );
     });
@@ -1497,7 +1774,7 @@ function render() {
     const primaryNav = el('nav', 'drawer-nav');
     primaryNav.setAttribute('aria-label', 'Primary navigation');
     const mkDrawerNavBtn = (target: View, label: string, count = 0, tone = 'purple') => {
-      const b = button('', () => navigate(target), `nav-item ${view === target ? 'active' : ''}`, label);
+      const b = button('', () => navigate(target), `nav-item ${view === target ? 'active' : ''}`, label, true);
       b.append(icon(viewIcons[target], 18), el('span', 'nav-label', label));
       if (count > 0) {
         const c = badge(String(count), tone);
@@ -1511,7 +1788,7 @@ function render() {
       primaryNav,
       mkDrawerNavBtn('Accounts', 'Accounts'),
       mkDrawerNavBtn('Replies', 'Pending Drafts', draftCount, 'purple'),
-      mkDrawerNavBtn('Routines', 'Routines', enabledRoutineCount, 'teal'),
+      mkDrawerNavBtn('Routines', 'Scheduled Tasks', enabledRoutineCount, 'teal'),
       mkDrawerNavBtn('Settings', 'AI & Settings')
     );
 
@@ -1531,12 +1808,48 @@ function render() {
     add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
     add(ownerMeta, el('div', 'owner-copy', s.app.owner), ownerStatus);
     add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
-    const syncDrawerBtn = button('', () => {
-      closeDrawer(false);
-      triggerSync();
-    }, 'sidebar-theme-btn', 'Sync now');
+
+    const drawerFootActions = el('div', 'drawer-footer-actions');
+    const syncDrawerBtn = button(
+      '',
+      () => {
+        closeDrawer(false);
+        triggerSync();
+      },
+      'sidebar-theme-btn',
+      'Sync now'
+    );
     add(syncDrawerBtn, icon('sync', 14), el('span', '', 'Sync now'));
-    add(drawerEnd, ownerRow, syncDrawerBtn);
+    drawerFootActions.append(syncDrawerBtn);
+
+    if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
+      const switchServerBtn = button(
+        '',
+        () => {
+          closeDrawer(false);
+          nativeBridge.openServerDialog?.();
+        },
+        'sidebar-theme-btn',
+        'Switch server',
+        true
+      );
+      add(switchServerBtn, icon('server', 14), el('span', '', 'Switch server'));
+      drawerFootActions.append(switchServerBtn);
+    }
+
+    const signOutDrawerBtn = button(
+      '',
+      () => {
+        void signOutWorkspace();
+      },
+      'sidebar-theme-btn drawer-signout-btn',
+      'Sign out',
+      true
+    );
+    add(signOutDrawerBtn, icon('logout', 14), el('span', '', 'Sign out'));
+    drawerFootActions.append(signOutDrawerBtn);
+
+    add(drawerEnd, ownerRow, drawerFootActions);
 
     add(drawer, dHead, newChatDrawerBtn, convSection, primaryNav, legacyDetails, drawerEnd);
     backdrop.append(drawer);
@@ -1592,9 +1905,25 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
   );
   copy.append(ctas);
 
+  const allCaps = new Set<string>(s.accounts.flatMap(a => a.capabilities));
+  const activeAppsCount = [
+    allCaps.has('mail.read') || allCaps.has('mail.send'),
+    allCaps.has('calendar.list') || allCaps.has('calendar.read') || allCaps.has('calendar.write'),
+    allCaps.has('classroom.read'),
+    allCaps.has('tasks.read') || allCaps.has('tasks.write'),
+    allCaps.has('drive.read'),
+    allCaps.has('docs.read') || allCaps.has('docs.write'),
+    allCaps.has('sheets.read') || allCaps.has('sheets.write'),
+    allCaps.has('contacts.read'),
+    allCaps.has('slides.read'),
+  ].filter(Boolean).length;
+
   // Interactive 3D Orbit Core + clickable satellite nodes
   const stage = el('div', 'orbit-stage');
-  add(stage, el('div', 'orbit-aura'), el('div', 'orbit-ring r1'), el('div', 'orbit-ring r2'), el('div', 'orbit-core-sphere'));
+  const coreSphere = el('div', 'orbit-core-sphere');
+  coreSphere.setAttribute('aria-label', `${activeAppsCount} of 9 Google Workspace apps connected`);
+  add(coreSphere, el('span', 'orbit-core-num', `${activeAppsCount}/9`), el('span', 'orbit-core-sub', 'apps'));
+  add(stage, el('div', 'orbit-aura'), el('div', 'orbit-ring r1'), el('div', 'orbit-ring r2'), coreSphere);
   const mkSat = (label: string, cls: string, onClick: () => void) => {
     const b = button('', onClick, `sat-node ${cls}`);
     add(b, el('span', 'sat-dot'), el('span', '', label));
@@ -1706,7 +2035,6 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
     button('Manage permissions →', () => navigate('Accounts'), 'text-button')
   );
   const appsGrid = el('div', 'workspace-apps-grid');
-  const allCaps = new Set<string>(s.accounts.flatMap(a => a.capabilities));
   const appDefs: { name: string; glyph: IconName; tone: string; active: boolean; mode: string; target: View }[] = [
     { name: 'Gmail', glyph: 'replies', tone: 'coral', active: allCaps.has('mail.read') || allCaps.has('mail.send'), mode: allCaps.has('mail.send') ? 'Read & Send*' : allCaps.has('mail.read') ? 'Read-only' : 'Opt-in', target: 'Replies' },
     { name: 'Calendar', glyph: 'calendar', tone: 'azure', active: allCaps.has('calendar.list') || allCaps.has('calendar.read') || allCaps.has('calendar.write'), mode: allCaps.has('calendar.write') ? 'Read & Write' : allCaps.has('calendar.read') ? 'Read-only' : allCaps.has('calendar.list') ? 'List only' : 'Opt-in', target: 'Routing' },
@@ -1886,7 +2214,8 @@ function tasks(host: HTMLElement) {
         render();
       },
       `tab ${taskFilter === f.value ? 'active' : ''}`,
-      f.label
+      f.label,
+      true
     );
     tBtn.append(el('span', '', f.label));
     const c = el('span', 'tab-count', `(${counts[f.value]})`);
@@ -2154,8 +2483,8 @@ function tasks(host: HTMLElement) {
 
 function modal(title: string): HTMLDialogElement {
   const dialog = el('dialog', 'modal');
-  const header = el('div', 'section-toolbar');
-  add(header, el('h2', '', title), iconBtn('close', () => dialog.close(), 'Close dialog'));
+  const header = el('div', 'section-toolbar modal-head');
+  add(header, el('h2', 'modal-title', title), iconBtn('close', () => dialog.close(), 'Close dialog', 'icon-button modal-close', 16, true));
   dialog.append(header);
   dialog.addEventListener('close', () => dialog.remove());
   document.body.append(dialog);
@@ -2192,28 +2521,99 @@ function taskDialog(task?: Task) {
   title.input.focus();
 }
 
-function renderRichText(text: string): HTMLParagraphElement {
-  const p = el('p', 'prewrap');
-  const pattern = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\*([^*\n]+)\*)/g;
+function appendInlineMarkdown(parent: HTMLElement, text: string) {
+  const pattern = /(\[([^\]\n]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*(?!\s)([^*\n]+?)(?<!\s)\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      p.append(document.createTextNode(text.slice(lastIndex, match.index)));
+      parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
     }
-    if (match[2] !== undefined) {
-      p.append(el('strong', '', match[2]));
-    } else if (match[3] !== undefined) {
-      p.append(el('code', 'inline-code', match[3]));
+    if (match[2] !== undefined && match[3] !== undefined) {
+      const safeHref = safeHttpsUrl(match[3]);
+      if (safeHref) {
+        const a = el('a', 'md-link', match[2]);
+        a.href = safeHref;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        parent.append(a);
+      } else {
+        parent.append(document.createTextNode(match[2]));
+      }
     } else if (match[4] !== undefined) {
-      p.append(el('em', '', match[4]));
+      parent.append(el('code', 'inline-code', match[4]));
+    } else if (match[5] !== undefined) {
+      parent.append(el('strong', '', match[5]));
+    } else if (match[6] !== undefined) {
+      parent.append(el('em', '', match[6]));
     }
     lastIndex = pattern.lastIndex;
   }
   if (lastIndex < text.length) {
-    p.append(document.createTextNode(text.slice(lastIndex)));
+    parent.append(document.createTextNode(text.slice(lastIndex)));
   }
-  return p;
+}
+
+function renderRichText(text: string): HTMLElement {
+  const rootDiv = el('div', 'rich-text');
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(line.trim());
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const h = el(level === 1 ? 'h3' : 'h4', `md-h${level}`);
+      appendInlineMarkdown(h, headingMatch[2].trim());
+      rootDiv.append(h);
+      i += 1;
+      continue;
+    }
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const ul = el('ul', 'md-list');
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        const li = el('li');
+        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*•]\s+/, ''));
+        ul.append(li);
+        i += 1;
+      }
+      rootDiv.append(ul);
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const ol = el('ol', 'md-list');
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const li = el('li');
+        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ''));
+        ol.append(li);
+        i += 1;
+      }
+      rootDiv.append(ol);
+      continue;
+    }
+    const p = el('p', 'prewrap md-p');
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !/^#{1,3}\s+/.test(lines[i].trim()) &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    paraLines.forEach((pl, idx) => {
+      if (idx > 0) p.append(document.createElement('br'));
+      appendInlineMarkdown(p, pl);
+    });
+    rootDiv.append(p);
+  }
+  return rootDiv;
 }
 
 function formatCount(value: number): string {
@@ -2552,6 +2952,43 @@ function chat(host: HTMLElement) {
   add(agentHead, headLeft, headRight);
   main.append(agentHead);
 
+  // Dismissible Spend Milestone Alert Banner (vermilion hairline accent)
+  const activeAlerts = Array.isArray(aiUsage?.activeSpendAlerts) ? aiUsage.activeSpendAlerts.filter(a => !a.dismissed) : [];
+  if (activeAlerts.length > 0) {
+    const latestAlert: AiSpendAlert = activeAlerts[activeAlerts.length - 1];
+    const alertCur: AiCurrency = latestAlert.currency === 'USD' ? 'USD' : 'INR';
+    const alertFx = Number.isFinite(latestAlert.inrPerUsd) && latestAlert.inrPerUsd > 0 ? latestAlert.inrPerUsd : 85;
+    const banner = el('div', 'spend-alert-banner');
+    banner.dataset.testid = 'spend-milestone-banner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    const copy = el('div', 'spend-alert-copy');
+    const titleStr = `Paid API spend crossed ${formatMilestoneText(latestAlert.milestoneUsd, alertCur, alertFx)}`;
+    const detailStr = `Weekly spend is now ${formatSpendAmount(latestAlert.spendUsd, alertCur, alertFx)} (${latestAlert.weekKey}).${
+      activeAlerts.length > 1 ? ` ${activeAlerts.length} milestone alerts active.` : ''
+    }`;
+    add(copy, el('strong', 'spend-alert-title', titleStr), el('span', 'xs spend-alert-detail', detailStr));
+    const bannerActs = el('div', 'spend-alert-actions');
+    add(
+      bannerActs,
+      button('Usage & Caps', jumpToUsageSettings, 'button secondary compact', 'Open Usage and Caps settings', true),
+      button(
+        'Dismiss',
+        () =>
+          perform(
+            'ai.usage.alerts.dismiss',
+            activeAlerts.length === 1 ? { alertId: latestAlert.id } : {},
+            undefined,
+            'Spend alert dismissed.'
+          ),
+        'button secondary compact',
+        'Dismiss spend milestone alert'
+      )
+    );
+    add(banner, copy, bannerActs);
+    main.append(banner);
+  }
+
   // 1-Tap AI Activation Banner when a provider key is already configured
   if (showActivateBanner) {
     const activateBanner = el('div', 'ai-activate-banner');
@@ -2608,10 +3045,11 @@ function chat(host: HTMLElement) {
     messages.append(intro);
   }
 
-  items.forEach(m => {
+  items.forEach((m, idx) => {
     const bubble = el('article', `message ${m.role}`);
     const metaRow = el('div', 'message-meta');
-    add(metaRow, el('p', 'eyebrow', m.role === 'user' ? 'You' : 'OrbitDesk Agent'));
+    const metaLeft = el('div', 'message-meta-left');
+    add(metaLeft, el('p', 'eyebrow', m.role === 'user' ? 'You' : 'OrbitDesk Agent'));
     if (m.role === 'assistant' && m.agentMeta) {
       const modeTag = m.agentMeta.mode === 'demo' ? 'Demo' : 'Live';
       const totalTokens = m.agentMeta.usage?.totalTokens;
@@ -2624,8 +3062,38 @@ function chat(host: HTMLElement) {
         m.agentMeta.mode === 'demo' ? 'purple' : 'teal'
       );
       metaBadge.classList.add('agent-meta-badge');
-      metaRow.append(metaBadge);
+      metaLeft.append(metaBadge);
     }
+
+    // Subtle "Schedule" icon button on user & assistant prompts
+    const sourcePromptText =
+      m.role === 'user'
+        ? m.text
+        : (() => {
+            for (let j = idx - 1; j >= 0; j -= 1) {
+              if (items[j].role === 'user' && items[j].text.trim()) return items[j].text;
+            }
+            return m.text;
+          })();
+    const scheduleBtn = button(
+      '',
+      () => {
+        const cleanPrompt = sourcePromptText.trim().slice(0, 1500);
+        const suggestedTitle = (cleanPrompt.split('\n')[0] || activeConversation?.title || 'Scheduled task').slice(0, 60);
+        routineDialog(undefined, {
+          title: suggestedTitle,
+          prompt: cleanPrompt,
+          allowedConnectionIds: getAllowedConnectionIds(activeConversation, s),
+        });
+      },
+      'msg-schedule-btn',
+      'Schedule this prompt',
+      true
+    );
+    scheduleBtn.title = 'Turn into Scheduled Task';
+    add(scheduleBtn, icon('clock', 12), el('span', '', 'Schedule'));
+    add(metaRow, metaLeft, scheduleBtn);
+
     add(bubble, metaRow, m.role === 'assistant' ? renderRichText(m.text) : el('p', 'prewrap', m.text));
 
     if (m.toolTraces?.length) {
@@ -2664,28 +3132,33 @@ function chat(host: HTMLElement) {
   const dock = el('div', 'chat-composer-dock');
   if (selectedChat) {
     const agentUnavailable = (s.app.mode === 'live' && !isAiLiveConfigured(s)) || (s.app.mode === 'live' && showActivateBanner);
+    const hasConversationTurns = items.length >= 2;
+    const showStarters = !hasConversationTurns || starterPromptsOpen;
 
-    // Starter prompt chips
-    const starters = el('div', 'starter-chips');
-    starters.setAttribute('aria-label', 'Starter prompts');
-    AGENT_STARTER_PROMPTS.forEach(prompt => {
-      const chip = button(
-        '',
-        () => {
-          if (agentUnavailable) {
-            if (!showActivateBanner) jumpToAiSettings();
-            return;
-          }
-          submitAgentRun(prompt);
-        },
-        'starter-chip',
-        prompt
-      );
-      add(chip, icon('spark', 13, 'chip-icon'), el('span', '', prompt));
-      chip.disabled = agentRunning || agentUnavailable;
-      starters.append(chip);
-    });
-    dock.append(starters);
+    // Starter prompt chips (auto-collapsed once conversation has messages, toggled via Prompts chip)
+    if (showStarters) {
+      const starters = el('div', 'starter-chips');
+      starters.setAttribute('aria-label', 'Starter prompts');
+      AGENT_STARTER_PROMPTS.forEach(prompt => {
+        const chip = button(
+          '',
+          () => {
+            if (agentUnavailable) {
+              if (!showActivateBanner) jumpToAiSettings();
+              return;
+            }
+            starterPromptsOpen = false;
+            submitAgentRun(prompt);
+          },
+          'starter-chip',
+          prompt
+        );
+        add(chip, icon('spark', 13, 'chip-icon'), el('span', '', prompt));
+        chip.disabled = agentRunning || agentUnavailable;
+        starters.append(chip);
+      });
+      dock.append(starters);
+    }
 
     // Per-chat Account Access Chips bar above composer
     const accessBar = el('div', 'account-access-bar');
@@ -2707,7 +3180,9 @@ function chat(host: HTMLElement) {
           }
           render();
         },
-        `access-chip ${enabled ? 'active' : 'off'}`
+        `access-chip ${enabled ? 'active' : 'off'}`,
+        undefined,
+        true
       );
       chip.dataset.acctIdx = String(idx % 6);
       chip.setAttribute('aria-pressed', String(enabled));
@@ -2718,44 +3193,76 @@ function chat(host: HTMLElement) {
     if (!activeAccounts.length) {
       accessBar.append(el('span', 'xs subtle', 'No active accounts'));
     }
-    const addAccChip = button('+ Add', () => navigate('Accounts'), 'access-chip add-chip');
+    const addAccChip = button('+ Add', () => navigate('Accounts'), 'access-chip add-chip', undefined, true);
     accessBar.append(addAccChip);
+    if (hasConversationTurns) {
+      const promptsToggle = button(
+        '',
+        () => {
+          starterPromptsOpen = !starterPromptsOpen;
+          render();
+        },
+        `access-chip prompts-toggle-chip ${starterPromptsOpen ? 'active' : ''}`,
+        starterPromptsOpen ? 'Hide starter prompts' : 'Show starter prompts',
+        true
+      );
+      promptsToggle.setAttribute('aria-expanded', String(starterPromptsOpen));
+      add(promptsToggle, icon('spark', 12), el('span', '', 'Prompts'));
+      accessBar.append(promptsToggle);
+    }
     dock.append(accessBar);
 
     const form = el('form', 'chat-compose');
-    const text = area('Message', '', 2, 'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…');
+    const savedDraftText = composerDrafts.get(selectedChat) ?? '';
+    const text = area('Message', savedDraftText, 2, 'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…');
     text.input.required = true;
+    const chatIdForDraft = selectedChat;
+    text.input.addEventListener('input', () => {
+      if (text.input.value) {
+        composerDrafts.set(chatIdForDraft, text.input.value);
+      } else {
+        composerDrafts.delete(chatIdForDraft);
+      }
+    });
     text.input.addEventListener('keydown', e => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.input.value.trim()) {
         e.preventDefault();
         if (agentUnavailable) {
           perform('message.append', { conversationId: selectedChat, text: text.input.value.trim() }, () => {
+            composerDrafts.delete(chatIdForDraft);
             text.input.value = '';
           }, 'Message saved.');
           return;
         }
-        submitAgentRun(text.input.value, () => {
+        const toSend = text.input.value;
+        composerDrafts.delete(chatIdForDraft);
+        submitAgentRun(toSend, () => {
           text.input.value = '';
         });
       }
     });
 
     const composeFoot = el('div', 'chat-compose-actions');
-    const saveOnly = button(
-      'Save message',
-      () => {
-        const msg = text.input.value.trim();
-        if (!msg) {
-          showError('Enter a message first.');
-          return;
-        }
-        perform('message.append', { conversationId: selectedChat, text: msg }, () => {
-          text.input.value = '';
-        }, 'Message saved.');
-      },
-      agentUnavailable ? 'button primary' : 'button secondary'
-    );
-    saveOnly.disabled = agentRunning;
+    const showSaveMessageBtn = s.app.mode === 'demo' || agentUnavailable;
+    if (showSaveMessageBtn) {
+      const saveOnly = button(
+        'Save message',
+        () => {
+          const msg = text.input.value.trim();
+          if (!msg) {
+            showError('Enter a message first.');
+            return;
+          }
+          perform('message.append', { conversationId: selectedChat, text: msg }, () => {
+            composerDrafts.delete(chatIdForDraft);
+            text.input.value = '';
+          }, 'Message saved.');
+        },
+        agentUnavailable ? 'button primary' : 'button secondary'
+      );
+      saveOnly.disabled = agentRunning;
+      composeFoot.append(saveOnly);
+    }
 
     const sendBtn = formSubmit(
       form,
@@ -2766,11 +3273,13 @@ function chat(host: HTMLElement) {
           showError(
             showActivateBanner
               ? 'Tap Enable OrbitDesk Agent above to activate the agent, or tap Save message.'
-              : 'Configure a BYOK API key in Settings → AI Agent Configuration to run live AI, or tap Save message.'
+              : 'Configure a BYOK API key in Settings → AI & Keys to run live AI, or tap Save message.'
           );
           return;
         }
-        submitAgentRun(text.input.value, () => {
+        const toSend = text.input.value;
+        composerDrafts.delete(chatIdForDraft);
+        submitAgentRun(toSend, () => {
           text.input.value = '';
         });
       },
@@ -2780,7 +3289,7 @@ function chat(host: HTMLElement) {
     sendBtn.disabled = agentRunning || agentUnavailable;
     add(sendBtn, icon('send', 14), el('span', '', agentRunning ? 'Thinking…' : 'Ask AI Agent'));
 
-    add(composeFoot, saveOnly, sendBtn);
+    composeFoot.append(sendBtn);
     add(form, text.wrap, composeFoot);
 
     const aiHintText = s.app.mode === 'demo'
@@ -2791,7 +3300,7 @@ function chat(host: HTMLElement) {
     const aiHint = el('p', 'xs subtle chat-hint', aiHintText);
     add(dock, form, aiHint);
   } else {
-    dock.append(button('+ New chat', openNewConversationDialog, 'button primary'));
+    dock.append(button('+ New chat', createQuickConversation, 'button primary'));
   }
 
   main.append(dock);
@@ -3055,7 +3564,8 @@ function accounts(host: HTMLElement) {
     const head = el('div', 'account-card-head');
     const orb = el('div', `acc-orb ${warn ? 'warn' : idx % 2 === 1 ? 'violet' : ''}`, a.email[0]?.toUpperCase() || 'G');
     const meta = el('div', 'account-card-meta');
-    add(meta, el('p', `eyebrow ${warn ? 'amber' : ''}`, a.label || 'Google account'), el('h3', 'account-email', a.email));
+    const distinctLabel = a.label && a.label.trim().toLowerCase() !== a.email.trim().toLowerCase() ? a.label : 'Google account';
+    add(meta, el('p', `eyebrow ${warn ? 'amber' : ''}`, distinctLabel), el('h3', 'account-email', a.email));
     const st = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
     const stKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
     add(head, orb, meta, badge(st, stKind));
@@ -3151,7 +3661,8 @@ function accounts(host: HTMLElement) {
         'button danger'
       )
     );
-    add(foot, actions, button('Authorize background access', () => backgroundDialog(a.email, a.backgroundCapabilities), 'text-button'));
+    const bgBtnLabel = a.backgroundReady ? 'Update background access' : 'Authorize background access';
+    add(foot, actions, button(bgBtnLabel, () => backgroundDialog(a.email, a.backgroundCapabilities), 'text-button'));
     p.append(foot);
     grid.append(p);
   });
@@ -3546,7 +4057,7 @@ function buildAppPermissionPicker(initialCaps: readonly string[]) {
   const note = el(
     'p',
     'xs subtle',
-    'Note: While the OAuth app is in Testing mode, add every Google/work/edu email under GCP Test users first. Drive, Contacts, Slides, and Classroom are strictly read-only here; Microsoft/Outlook and WhatsApp are excluded.'
+    'Drive, Contacts, Slides, and Classroom remain strictly read-only. You can adjust or revoke permissions at any time.'
   );
   add(wrap, presets, rows, writeWarn, scopeLine, note);
   return { wrap, read };
@@ -3798,9 +4309,25 @@ function activity(host: HTMLElement) {
     const list = el('div', 'activity-list');
     [...state!.activity].reverse().forEach(a => {
       const row = el('article', 'activity-row');
+      const statusInfo = (() => {
+        switch (a.status) {
+          case 'success':
+            return { label: 'Success', tone: 'teal' };
+          case 'warning':
+            return { label: 'Warning', tone: 'amber' };
+          case 'error':
+            return { label: 'Error', tone: 'red' };
+          case 'pending':
+            return { label: 'Pending', tone: 'amber' };
+          case 'blocked':
+            return { label: 'Blocked', tone: 'amber' };
+          default:
+            return /warn/i.test(a.message) ? { label: 'Warning', tone: 'amber' } : { label: 'Info', tone: '' };
+        }
+      })();
       add(
         row,
-        badge(a.status, a.status === 'success' ? 'teal' : a.status === 'error' ? 'red' : 'amber'),
+        badge(statusInfo.label, statusInfo.tone),
         el('div', 'activity-copy', a.message),
         el('time', 'subtle', dateLabel(a.at))
       );
@@ -3825,7 +4352,7 @@ function routinesView(host: HTMLElement) {
       el(
         'p',
         'small',
-        'Routines run automatically every 10 minutes via background scheduler when Automation is ON. Emails are drafted only — never sent automatically.'
+        'Scheduled tasks run automatically via background scheduler when Automation is ON. Gmail stays draft-only and Classroom stays read-only.'
       )
     );
     const acts = el('div', 'routine-banner-actions');
@@ -3838,11 +4365,20 @@ function routinesView(host: HTMLElement) {
             'settings.save',
             { settings: { ...s.settings, automationEnabled: true } },
             undefined,
-            'Automation enabled. Scheduled routines will run automatically.'
+            'Automation enabled. Scheduled tasks will run automatically.'
           ),
         'button primary compact'
       ),
-      button('Open Settings', () => navigate('Settings'), 'button secondary compact')
+      button(
+        'Open Settings',
+        () => {
+          settingsTab = 'workspace';
+          navigate('Settings');
+        },
+        'button secondary compact',
+        undefined,
+        true
+      )
     );
     add(banner, copy, acts);
     host.append(banner);
@@ -3854,27 +4390,51 @@ function routinesView(host: HTMLElement) {
     el(
       'p',
       'muted',
-      'Saved prompts run on your chosen local schedule when Automation is ON. Emails are drafted only — never sent automatically.'
+      'Automate recurring or one-time prompts on your local schedule. Gmail stays draft-only · Classroom stays read-only.'
     ),
-    button(
-      'New routine',
-      () => routineDialog(),
-      'button primary'
-    )
+    button('New scheduled task', () => routineDialog(), 'button primary')
   );
   host.append(toolbar);
+
+  // 1-click starter templates strip
+  const tplSection = el('section', 'panel routine-templates-panel');
+  tplSection.dataset.testid = 'routine-templates';
+  add(tplSection, el('p', 'eyebrow', '1-Click Starter Templates'));
+  const tplGrid = el('div', 'routine-templates-grid');
+  ROUTINE_TEMPLATES.forEach(tpl => {
+    const cardBtn = button(
+      '',
+      () =>
+        routineDialog(undefined, {
+          title: tpl.title,
+          prompt: tpl.prompt,
+          frequency: tpl.frequency,
+          timeOfDay: tpl.timeOfDay,
+          ...(tpl.dayOfWeek !== undefined ? { dayOfWeek: tpl.dayOfWeek } : {}),
+          allowCalendarWrite: tpl.allowCalendarWrite,
+        }),
+      'routine-template-card',
+      `Use template: ${tpl.label}`
+    );
+    const tplHead = el('div', 'routine-template-head');
+    add(tplHead, icon('clock', 14), el('span', 'routine-template-title', tpl.label));
+    add(cardBtn, tplHead, el('span', 'xs subtle', tpl.desc));
+    tplGrid.append(cardBtn);
+  });
+  tplSection.append(tplGrid);
+  host.append(tplSection);
 
   const listPanel = el('section', 'panel routine-list-panel');
   if (!items.length) {
     const emptyBox = empty(
-      'No scheduled routines yet',
-      'Create a daily, weekday, or weekly routine to check unread mail, summarize Classroom, or update Calendar automatically.',
-      'calendar'
+      'No scheduled tasks yet',
+      'Pick a starter template above or create a one-time, hourly, daily, weekday, weekly, or monthly schedule.',
+      'clock'
     );
     const ctaWrap = el('div', 'form-actions');
     ctaWrap.style.justifyContent = 'center';
     ctaWrap.style.marginTop = '12px';
-    ctaWrap.append(button('Create first routine', () => routineDialog(), 'button primary compact'));
+    ctaWrap.append(button('Create first scheduled task', () => routineDialog(), 'button primary compact'));
     emptyBox.append(ctaWrap);
     listPanel.append(emptyBox);
     host.append(listPanel);
@@ -3892,9 +4452,15 @@ function routinesView(host: HTMLElement) {
     add(
       titleLine,
       el('h3', 'routine-title', r.title),
-      badge(r.enabled ? 'Enabled' : 'Disabled', r.enabled ? 'teal' : '')
+      badge(r.enabled ? 'Enabled' : 'Disabled', r.enabled ? 'teal' : ''),
+      badge(r.allowCalendarWrite ? 'Calendar writes ON' : 'Drafts & read-only', r.allowCalendarWrite ? 'blue' : '')
     );
-    const sched = el('p', 'routine-schedule', formatRoutineSchedule(r));
+    const countdown = formatNextRunCountdown(r);
+    const sched = el(
+      'p',
+      'routine-schedule',
+      countdown ? `${formatRoutineSchedule(r)} · ${countdown}` : formatRoutineSchedule(r)
+    );
     add(copy, titleLine, sched);
 
     const toggleWrap = el('label', 'routine-toggle-wrap');
@@ -3914,7 +4480,11 @@ function routinesView(host: HTMLElement) {
           enabled: nextEnabled,
           frequency: r.frequency,
           timeOfDay: r.timeOfDay,
+          ...(r.frequency === 'once' && r.runDate ? { runDate: r.runDate } : {}),
+          ...(r.frequency === 'hourly' ? { intervalHours: r.intervalHours ?? 1 } : {}),
           ...(r.frequency === 'weekly' ? { dayOfWeek: r.dayOfWeek ?? 1 } : {}),
+          ...(r.frequency === 'monthly' ? { dayOfMonth: r.dayOfMonth ?? 1 } : {}),
+          allowCalendarWrite: Boolean(r.allowCalendarWrite),
           timeZone: r.timeZone,
           ...(r.allowedConnectionIds ? { allowedConnectionIds: r.allowedConnectionIds } : {}),
         },
@@ -3935,12 +4505,69 @@ function routinesView(host: HTMLElement) {
       : 'Not run yet';
     add(statusLine, dot, el('span', '', statusText));
 
+    // Expandable Last 5 runs history
+    const historyEntries: RoutineRunHistoryEntry[] = Array.isArray(r.runHistory) ? r.runHistory : [];
+    let historyDetails: HTMLDetailsElement | null = null;
+    if (historyEntries.length > 0) {
+      historyDetails = el('details', 'routine-history');
+      const histSummary = el('summary', 'routine-history-summary');
+      add(
+        histSummary,
+        el('span', '', `Run history (${historyEntries.length})`),
+        icon('chevron', 12, 'routine-history-chevron')
+      );
+      const histList = el('div', 'routine-history-list');
+      [...historyEntries].reverse().forEach(entry => {
+        const hRow = el('div', 'routine-history-row');
+        const hDot = el('span', `routine-status-dot ${entry.status === 'ok' ? 'success' : 'error'}`);
+        const hBody = el('div', 'routine-history-copy');
+        add(
+          hBody,
+          el('span', 'routine-history-time', dateLabel(entry.runAt)),
+          el('span', 'routine-history-text', entry.summary || (entry.status === 'ok' ? 'Completed' : 'Error'))
+        );
+        add(hRow, hDot, hBody);
+        if (entry.conversationId) {
+          const cid = entry.conversationId;
+          hRow.append(
+            button(
+              'Thread',
+              () => {
+                selectedChat = cid;
+                navigate('Chat');
+              },
+              'text-button routine-history-link',
+              'Open run thread in Chat',
+              true
+            )
+          );
+        }
+        histList.append(hRow);
+      });
+      add(historyDetails, histSummary, histList);
+    }
+
     const foot = el('div', 'routine-row-foot');
     const scopeText =
       r.allowedConnectionIds && r.allowedConnectionIds.length
         ? `Scope: ${r.allowedConnectionIds.map(id => accountName(id)).join(', ')}`
         : 'Scope: All active accounts';
     const actions = el('div', 'routine-actions');
+    if (r.conversationId) {
+      const threadId = r.conversationId;
+      const openThreadBtn = button(
+        'Open last thread',
+        () => {
+          selectedChat = threadId;
+          navigate('Chat');
+        },
+        'button secondary compact',
+        undefined,
+        true
+      );
+      openThreadBtn.title = `Open last thread for ${r.title}`;
+      actions.append(openThreadBtn);
+    }
     const runBtn = button(
       'Run now',
       () => {
@@ -3970,13 +4597,13 @@ function routinesView(host: HTMLElement) {
     const deleteBtn = button(
       'Delete',
       () => {
-        const d = modal('Delete this routine?');
+        const d = modal('Delete this scheduled task?');
         const acts = el('div', 'modal-actions');
         add(
           acts,
           button('Cancel', () => d.close(), 'button secondary'),
           button(
-            'Delete routine',
+            'Delete task',
             () => {
               d.close();
               perform('routine.delete', { id: r.id, version: r.version }, undefined, `Deleted "${r.title}".`);
@@ -3987,7 +4614,7 @@ function routinesView(host: HTMLElement) {
         add(
           d,
           el('p', '', r.title),
-          el('p', 'muted', 'Scheduled execution for this routine will stop immediately. Existing chat messages remain saved.'),
+          el('p', 'muted', 'Scheduled execution for this task will stop immediately. Existing chat messages remain saved.'),
           acts
         );
       },
@@ -3996,7 +4623,7 @@ function routinesView(host: HTMLElement) {
     add(actions, runBtn, editBtn, deleteBtn);
     add(foot, el('span', 'routine-scope-meta', scopeText), actions);
 
-    add(row, head, promptText, statusLine, foot);
+    add(row, head, promptText, statusLine, historyDetails, foot);
     list.append(row);
   });
 
@@ -4004,53 +4631,113 @@ function routinesView(host: HTMLElement) {
   host.append(listPanel);
 }
 
-function routineDialog(existing?: ScheduledRoutine) {
+function routineDialog(existing?: ScheduledRoutine, prefill?: Partial<ScheduledRoutine>) {
   const s = state!;
   const isEdit = Boolean(existing);
-  const d = modal(isEdit ? 'Edit routine' : 'New scheduled routine');
+  const seed = existing ?? prefill;
+  const d = modal(isEdit ? 'Edit scheduled task' : 'New scheduled task');
   const form = el('form', 'form-stack');
 
-  const title = field('Routine title', 'text', existing?.title || '', true, 'e.g. Morning briefing');
+  const title = field('Task title', 'text', seed?.title || '', true, 'e.g. Morning briefing');
   title.input.maxLength = 80;
   const prompt = area(
     'Prompt',
-    existing?.prompt || '',
+    seed?.prompt || '',
     4,
-    'Check my unread mail and update Calendar'
+    'Summarize unread priority emails and upcoming Classroom deadlines'
   );
   prompt.input.required = true;
   prompt.input.maxLength = 1500;
 
   const freq = select(
-    'Frequency',
+    'Schedule frequency',
     [
+      { value: 'once', text: 'One-time (specific date & time)' },
+      { value: 'hourly', text: 'Hourly (every 1–24 hours)' },
       { value: 'daily', text: 'Daily' },
       { value: 'weekdays', text: 'Weekdays (Mon–Fri)' },
       { value: 'weekly', text: 'Weekly' },
+      { value: 'monthly', text: 'Monthly (day 1–31)' },
     ],
-    existing?.frequency || 'daily'
+    seed?.frequency || 'daily'
   );
+  freq.input.setAttribute('aria-label', 'Schedule frequency');
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const runDateInput = field('Run date', 'date', seed?.runDate || todayIso, false);
+  const intervalHoursInput = field(
+    'Repeat every (hours)',
+    'number',
+    String(seed?.intervalHours ?? 1),
+    false,
+    '1–24'
+  );
+  intervalHoursInput.input.min = '1';
+  intervalHoursInput.input.max = '24';
+  intervalHoursInput.input.step = '1';
+
   const dayOfWeek = select(
     'Day of week',
     WEEKDAY_FULL_NAMES.map((label, idx) => ({ value: String(idx), text: label })),
-    String(existing?.dayOfWeek ?? 1)
+    String(seed?.dayOfWeek ?? 1)
   );
-  const timeInput = field('Time', 'time', existing?.timeOfDay || '08:00', true);
-  const timeZoneInput = field('Time zone', 'text', existing?.timeZone || s.settings.timeZone || 'UTC', true, 'Asia/Kolkata');
+  const dayOfMonthInput = field(
+    'Day of month (1–31)',
+    'number',
+    String(seed?.dayOfMonth ?? 1),
+    false,
+    '1–31 (clamps to month end)'
+  );
+  dayOfMonthInput.input.min = '1';
+  dayOfMonthInput.input.max = '31';
+  dayOfMonthInput.input.step = '1';
 
-  const syncDayVisibility = () => {
-    dayOfWeek.wrap.hidden = freq.input.value !== 'weekly';
+  const timeInput = field('Time', 'time', seed?.timeOfDay || '08:00', true);
+
+  const tzListId = ensureTimezoneDatalist();
+  const tzRow = el('div', 'tz-input-row');
+  const timeZoneInput = field('Time zone', 'text', seed?.timeZone || s.settings.timeZone || 'UTC', true, 'Asia/Kolkata');
+  timeZoneInput.input.setAttribute('list', tzListId);
+  const deviceTzBtn = button(
+    'Use device timezone',
+    () => {
+      timeZoneInput.input.value = getDeviceTimeZone();
+      inlineError.clear();
+    },
+    'button secondary compact tz-device-btn',
+    'Use device timezone',
+    true
+  );
+  add(tzRow, timeZoneInput.wrap, deviceTzBtn);
+
+  const syncScheduleVisibility = () => {
+    const f = freq.input.value as RoutineFrequency;
+    runDateInput.wrap.hidden = f !== 'once';
+    runDateInput.input.required = f === 'once';
+    intervalHoursInput.wrap.hidden = f !== 'hourly';
+    intervalHoursInput.input.required = f === 'hourly';
+    dayOfWeek.wrap.hidden = f !== 'weekly';
+    dayOfMonthInput.wrap.hidden = f !== 'monthly';
+    dayOfMonthInput.input.required = f === 'monthly';
+    timeInput.wrap.hidden = f === 'hourly';
+    timeInput.input.required = f !== 'hourly';
   };
-  freq.input.addEventListener('change', syncDayVisibility);
-  syncDayVisibility();
+  freq.input.addEventListener('change', syncScheduleVisibility);
+  syncScheduleVisibility();
 
   const schedGrid = el('div', 'routine-form-grid');
   add(schedGrid, freq.wrap, timeInput.wrap);
 
+  const calendarOptIn = toggleCard(
+    'Allow Google Calendar updates on writable calendars',
+    'Off by default. Gmail stays draft-only · Classroom stays read-only.',
+    Boolean(seed?.allowCalendarWrite)
+  );
+
   const enabledToggle = toggleCard(
-    'Routine enabled',
+    'Task enabled',
     'Runs automatically when Automation is enabled in Settings.',
-    existing?.enabled ?? true
+    seed?.enabled ?? true
   );
 
   const activeAccounts = s.accounts.filter(a => a.status === 'active' && !a.paused);
@@ -4058,7 +4745,7 @@ function routineDialog(existing?: ScheduledRoutine) {
   scopeBox.append(el('legend', '', 'Account scope (none selected means all active accounts)'));
   const scopeChecks = activeAccounts.map(a => ({
     id: a.id,
-    ...check(`${a.label ? `${a.label} · ` : ''}${a.email}`, Boolean(existing?.allowedConnectionIds?.includes(a.id))),
+    ...check(`${a.label ? `${a.label} · ` : ''}${a.email}`, Boolean(seed?.allowedConnectionIds?.includes(a.id))),
   }));
   if (scopeChecks.length) {
     scopeChecks.forEach(c => scopeBox.append(c.wrap));
@@ -4067,7 +4754,17 @@ function routineDialog(existing?: ScheduledRoutine) {
   }
 
   const inlineError = createModalErrorSlot();
-  [title.input, prompt.input, freq.input, dayOfWeek.input, timeInput.input, timeZoneInput.input].forEach(ctrl => {
+  [
+    title.input,
+    prompt.input,
+    freq.input,
+    runDateInput.input,
+    intervalHoursInput.input,
+    dayOfWeek.input,
+    dayOfMonthInput.input,
+    timeInput.input,
+    timeZoneInput.input,
+  ].forEach(ctrl => {
     ctrl.addEventListener('input', () => inlineError.clear());
     ctrl.addEventListener('change', () => inlineError.clear());
   });
@@ -4076,18 +4773,33 @@ function routineDialog(existing?: ScheduledRoutine) {
   add(
     actions,
     button('Cancel', () => d.close(), 'button secondary'),
-    formSubmit(form, 'Save routine', () => {
+    formSubmit(form, 'Save task', () => {
       inlineError.clear();
       const cleanTitle = title.input.value.trim();
       const cleanPrompt = prompt.input.value.trim();
-      const cleanTime = timeInput.input.value.trim();
+      const chosenFreq = freq.input.value as RoutineFrequency;
+      const cleanTime = chosenFreq === 'hourly' ? '00:00' : timeInput.input.value.trim();
       const cleanTz = timeZoneInput.input.value.trim();
       if (!cleanTitle || !cleanPrompt) {
-        inlineError.show('Enter both a title and a prompt for this routine.');
+        inlineError.show('Enter both a title and a prompt for this scheduled task.');
         return;
       }
-      if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(cleanTime)) {
+      if (chosenFreq !== 'hourly' && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(cleanTime)) {
         inlineError.show('Enter a valid 24-hour time (HH:MM).');
+        return;
+      }
+      if (chosenFreq === 'once' && !/^\d{4}-\d{2}-\d{2}$/.test(runDateInput.input.value.trim())) {
+        inlineError.show('Select a valid run date (YYYY-MM-DD) for a one-time task.');
+        return;
+      }
+      const intervalHrs = Number(intervalHoursInput.input.value);
+      if (chosenFreq === 'hourly' && (!Number.isInteger(intervalHrs) || intervalHrs < 1 || intervalHrs > 24)) {
+        inlineError.show('Hourly interval must be a whole number between 1 and 24.');
+        return;
+      }
+      const dom = Number(dayOfMonthInput.input.value);
+      if (chosenFreq === 'monthly' && (!Number.isInteger(dom) || dom < 1 || dom > 31)) {
+        inlineError.show('Day of month must be a whole number between 1 and 31.');
         return;
       }
       try {
@@ -4097,7 +4809,6 @@ function routineDialog(existing?: ScheduledRoutine) {
         return;
       }
       const selectedIds = scopeChecks.filter(c => c.input.checked).map(c => c.id);
-      const chosenFreq = freq.input.value as RoutineFrequency;
       const payload: Record<string, unknown> = {
         ...(existing ? { id: existing.id, version: existing.version } : {}),
         title: cleanTitle,
@@ -4105,7 +4816,11 @@ function routineDialog(existing?: ScheduledRoutine) {
         enabled: enabledToggle.input.checked,
         frequency: chosenFreq,
         timeOfDay: cleanTime,
+        ...(chosenFreq === 'once' ? { runDate: runDateInput.input.value.trim() } : {}),
+        ...(chosenFreq === 'hourly' ? { intervalHours: intervalHrs } : {}),
         ...(chosenFreq === 'weekly' ? { dayOfWeek: Number(dayOfWeek.input.value) } : {}),
+        ...(chosenFreq === 'monthly' ? { dayOfMonth: dom } : {}),
+        allowCalendarWrite: calendarOptIn.input.checked,
         timeZone: cleanTz,
         ...(selectedIds.length ? { allowedConnectionIds: selectedIds } : { allowedConnectionIds: [] }),
       };
@@ -4125,11 +4840,19 @@ function routineDialog(existing?: ScheduledRoutine) {
     title.wrap,
     prompt.wrap,
     schedGrid,
+    runDateInput.wrap,
+    intervalHoursInput.wrap,
     dayOfWeek.wrap,
-    timeZoneInput.wrap,
+    dayOfMonthInput.wrap,
+    tzRow,
+    calendarOptIn.wrap,
     enabledToggle.wrap,
     scopeBox,
-    el('p', 'xs subtle', 'Safety note: Routines run read, calendar-write (writable calendars only), and email-draft tools only. Emails are never sent automatically.'),
+    el(
+      'p',
+      'xs subtle',
+      'Safety guarantee: Gmail stays draft-only (never sent automatically) and Classroom stays strictly read-only. Calendar writes only occur when explicitly enabled above on writable calendars.'
+    ),
     inlineError.box,
     actions
   );
@@ -4487,7 +5210,35 @@ function buildApiKeyVaultPanel(s: UiState): HTMLElement {
   const groupsWrap = el('div', 'vault-groups');
   renderGroup('Saved in your vault', vaultEntries);
   renderGroup('Server default', serverEntries);
-  renderGroup('Not configured', unsetEntries);
+  if (unsetEntries.length) {
+    const moreDetails = el('details', 'vault-add-details');
+    const moreSummary = el('summary', 'vault-add-summary');
+    add(
+      moreSummary,
+      icon('plus', 14),
+      el('span', '', `Add provider key (${unsetEntries.length} more)`),
+      icon('chevron', 13, 'vault-add-chevron')
+    );
+    const list = el('div', 'vault-list');
+    unsetEntries.forEach(entry => {
+      const cat = getCatalogEntry(entry.provider, ai);
+      const row = el('div', 'vault-row');
+      row.dataset.vaultProvider = entry.provider;
+      const main = el('div', 'vault-row-main');
+      add(main, el('span', 'vault-provider-name', cat.label), el('span', 'vault-row-meta', 'Not configured'));
+      const addBtn = button(
+        'Add key',
+        () => openApiKeyVaultDialog(entry.provider),
+        'button secondary compact',
+        `Add ${cat.label} API key`
+      );
+      addBtn.disabled = isDemo;
+      add(row, main, addBtn);
+      list.append(row);
+    });
+    add(moreDetails, moreSummary, list);
+    groupsWrap.append(moreDetails);
+  }
   card.append(groupsWrap);
 
   return card;
@@ -4527,9 +5278,15 @@ function buildAiUsageCard(s: UiState): HTMLElement {
     const headCopy = el('div', 'ai-usage-head-copy');
     add(
       headCopy,
-      el('p', 'eyebrow', 'AI Usage & Context Meter'),
-      el('h2', '', 'Usage & Soft Budgets'),
-      el('p', 'xs muted', s.app.mode === 'demo' ? 'Usage metering activates on live deployments with real provider token counts.' : 'No usage telemetry recorded yet. Run the agent to populate token and request counts.')
+      el('p', 'eyebrow', 'AI Usage & Spending Caps'),
+      el('h2', '', 'Usage & Spending Caps'),
+      el(
+        'p',
+        'xs muted',
+        s.app.mode === 'demo'
+          ? 'Usage metering activates on live deployments with real provider token counts.'
+          : 'No usage telemetry recorded yet. Run the agent to populate token and spend counts.'
+      )
     );
     add(headLeft, ringWrap, headCopy);
     add(head, headLeft, badge(s.app.mode === 'demo' ? 'DEMO' : 'Pending', ''));
@@ -4540,8 +5297,17 @@ function buildAiUsageCard(s: UiState): HTMLElement {
   const dailyPct = clampedPct(usage.dailyRequestPct);
   const monthlyPct = clampedPct(usage.monthlyTokenPct);
   const ctxPct = clampedPct(usage.contextPct);
-  const heroPct = Math.max(dailyPct, monthlyPct, ctxPct);
-  const heroWarn = heroPct >= 85;
+  const cur: AiCurrency = usage.currency === 'USD' ? 'USD' : 'INR';
+  const fx = Number.isFinite(usage.inrPerUsd) && usage.inrPerUsd > 0 ? usage.inrPerUsd : 85;
+  const weeklySpendUsd = Number.isFinite(usage.weeklySpendUsd) ? Math.max(0, usage.weeklySpendUsd) : 0;
+  const weeklyCapEnabled = Boolean(usage.weeklyCapEnabled);
+  const weeklyCapAmount = usage.weeklyCapAmount ?? usage.budget.weeklySpendCapAmount ?? null;
+  const weeklyRemainingUsd = usage.weeklyRemainingUsd ?? null;
+  const weeklyPct = weeklyCapEnabled ? clampedPct(usage.weeklySpendPct ?? 0) : 0;
+  const weeklyCapReached = Boolean(usage.weeklyCapReached);
+  const nextMilestoneUsd = Number.isFinite(usage.nextMilestoneUsd) && usage.nextMilestoneUsd > 0 ? usage.nextMilestoneUsd : 1;
+  const heroPct = Math.max(dailyPct, monthlyPct, ctxPct, weeklyPct);
+  const heroWarn = heroPct >= 85 || weeklyCapReached;
   const dailyRemaining = Math.max(0, usage.dailyRequestLimit - usage.requestsToday);
   const monthlyRemaining = Math.max(0, usage.monthlyTokenLimit - usage.tokensMonth);
 
@@ -4554,7 +5320,7 @@ function buildAiUsageCard(s: UiState): HTMLElement {
   const headCopy = el('div', 'ai-usage-head-copy');
   add(
     headCopy,
-    el('p', 'eyebrow', 'AI Usage & Context Meter'),
+    el('p', 'eyebrow', 'AI Usage & Spending Caps'),
     el('h2', '', 'Usage & Soft Budgets'),
     el(
       'p',
@@ -4567,10 +5333,94 @@ function buildAiUsageCard(s: UiState): HTMLElement {
   const headBadges = el('div', 'ai-usage-head-badges');
   add(
     headBadges,
-    badge(heroWarn ? 'Near soft limit' : 'Within budget', heroWarn ? 'coral' : 'teal'),
+    badge(
+      weeklyCapReached ? 'Weekly cap reached' : heroWarn ? 'Near soft limit' : 'Within budget',
+      heroWarn ? 'coral' : 'teal'
+    ),
     badge(`Month ${usage.monthKey}`, '')
   );
   add(head, headLeft, headBadges);
+
+  // Weekly Paid API Spending Cap section
+  const weeklyBox = el('div', `weekly-spend-section ${weeklyCapReached ? 'is-capped' : ''}`.trim());
+  weeklyBox.id = 'weekly-spend-section';
+  const weeklyHead = el('div', 'weekly-spend-head');
+  const weeklyGaugePct = weeklyCapEnabled
+    ? weeklyPct
+    : clampedPct((weeklySpendUsd / Math.max(1, nextMilestoneUsd)) * 100);
+  const weeklyWarn = weeklyCapReached || (weeklyCapEnabled && weeklyPct >= 85);
+  const weeklyRingWrap = el('div', weeklyWarn ? 'weekly-ring-wrap is-warn' : 'weekly-ring-wrap');
+  add(
+    weeklyRingWrap,
+    createUsageRingSvg(weeklyGaugePct, 52, 4.2, weeklyWarn),
+    el('span', 'weekly-ring-val', weeklyCapEnabled ? formatPctLabel(weeklyPct) : formatSpendAmount(weeklySpendUsd, cur, fx))
+  );
+
+  const weeklyCopy = el('div', 'weekly-spend-copy');
+  const weeklyTitleRow = el('div', 'weekly-spend-title-row');
+  add(
+    weeklyTitleRow,
+    el('p', 'eyebrow', `Weekly Paid API Spend · ${usage.weekKey || 'This week'}`),
+    badge(
+      weeklyCapReached
+        ? 'Hard stop active'
+        : weeklyCapEnabled
+          ? 'Hard cap enabled'
+          : 'Track spend only',
+      weeklyCapReached ? 'coral' : weeklyCapEnabled ? 'teal' : ''
+    )
+  );
+  const spentText = formatSpendAmount(weeklySpendUsd, cur, fx);
+  const capText = weeklyCapEnabled && weeklyCapAmount !== null ? formatCapAmount(weeklyCapAmount, cur) : 'No cap';
+  const remainingText =
+    weeklyCapEnabled && weeklyRemainingUsd !== null
+      ? formatSpendAmount(weeklyRemainingUsd, cur, fx)
+      : 'Uncapped';
+
+  const weeklyStats = el('div', 'weekly-spend-stats');
+  const mkWStat = (lbl: string, val: string, warnTone = false) => {
+    const cell = el('div', 'weekly-stat');
+    add(
+      cell,
+      el('span', 'usage-stat-label', lbl),
+      el('span', warnTone ? 'weekly-stat-val is-warn' : 'weekly-stat-val', val)
+    );
+    return cell;
+  };
+  add(
+    weeklyStats,
+    mkWStat('Spent this week', spentText, weeklyWarn),
+    mkWStat(weeklyCapEnabled ? 'Weekly cap' : 'Mode', capText),
+    mkWStat(weeklyCapEnabled ? 'Remaining' : 'Next milestone', weeklyCapEnabled ? remainingText : formatMilestoneText(nextMilestoneUsd, cur, fx), weeklyCapReached)
+  );
+  add(weeklyCopy, weeklyTitleRow, weeklyStats);
+  add(weeklyHead, weeklyRingWrap, weeklyCopy);
+
+  const weeklyBarLabel = weeklyCapEnabled ? 'Weekly paid spending cap' : 'Progress to next milestone alert';
+  const weeklyBarValue = weeklyCapEnabled && weeklyCapAmount !== null
+    ? `${spentText} / ${capText} · ${remainingText} remaining`
+    : `${spentText} spent · Next alert at ${formatMilestoneText(nextMilestoneUsd, cur, fx)}`;
+  const weeklyBar = buildUsageBar(weeklyBarLabel, weeklyBarValue, weeklyGaugePct, 'weekly-spend');
+
+  const weeklyMeta = el('div', 'weekly-spend-meta');
+  const milestoneInfo = el(
+    'p',
+    'xs muted weekly-milestone-line',
+    `Next milestone alert: ${formatMilestoneText(nextMilestoneUsd, cur, fx)} · Ladder: $1 → $2 → $5 → $10 → $20 → $50 → $100 → +$100`
+  );
+  const resetRow = el('div', 'weekly-reset-row');
+  const resetLabel = el('span', 'xs subtle', usage.weekResetLabel || 'Auto-resets Monday 00:00');
+  const resetWeekBtn = button(
+    'Mark week cleared · Reset to $0',
+    () => perform('ai.usage.week.reset', {}, undefined, 'Weekly paid spend counter reset to $0.'),
+    'button secondary compact',
+    'Mark week cleared and reset weekly spend to zero'
+  );
+  resetWeekBtn.dataset.testid = 'reset-weekly-spend-btn';
+  resetWeekBtn.disabled = s.app.mode === 'demo';
+  add(resetRow, resetLabel, resetWeekBtn);
+  add(weeklyMeta, milestoneInfo, resetRow);
+  add(weeklyBox, weeklyHead, weeklyBar, weeklyMeta);
 
   const meters = el('div', 'ai-usage-meters');
   add(
@@ -4640,21 +5490,72 @@ function buildAiUsageCard(s: UiState): HTMLElement {
     breakdown.append(list);
   }
 
-  // Editable soft budget form wired to RPC ai.usage.budget.save
+  // Editable Weekly Spending Cap & Soft Budget form wired to RPC ai.usage.budget.save
   const budgetSection = el('div', 'ai-usage-budget');
-  budgetSection.append(el('p', 'eyebrow', 'Soft budget limits'));
+  budgetSection.append(el('p', 'eyebrow', 'Weekly Spending Cap & Soft Budget Limits'));
   const budgetForm = el('form', 'form-stack');
   budgetForm.noValidate = true;
+
+  const currencySel = select(
+    'Spending currency',
+    [
+      { value: 'INR', text: 'INR (₹ · min ₹100)' },
+      { value: 'USD', text: 'USD ($ · min $1)' },
+    ],
+    cur
+  );
+  currencySel.input.name = 'currency';
+  currencySel.input.setAttribute('aria-label', 'Spending currency');
+
+  const fxInput = field('FX rate (₹ per $1 USD)', 'number', String(fx), false, '85');
+  fxInput.input.min = '10';
+  fxInput.input.max = '500';
+  fxInput.input.step = '0.5';
+  fxInput.input.name = 'inrPerUsd';
+
+  const capEnabledToggle = toggleCard(
+    'Enable weekly spending cap (hard stop at 100%)',
+    'When off, OrbitDesk tracks paid spend and milestone alerts only (no cap). Free-tier runs are never blocked.',
+    weeklyCapEnabled
+  );
+  capEnabledToggle.input.name = 'weeklySpendCapEnabled';
+
+  const capAmountInput = field(
+    'Weekly spending cap',
+    'number',
+    weeklyCapAmount !== null && weeklyCapAmount !== undefined ? String(weeklyCapAmount) : '',
+    false,
+    cur === 'INR' ? 'e.g. 200 (min ₹100)' : 'e.g. 5 (min $1)'
+  );
+  capAmountInput.input.name = 'weeklySpendCapAmount';
+  capAmountInput.input.step = 'any';
+
+  const syncSpendInputs = () => {
+    const chosenCur = currencySel.input.value as AiCurrency;
+    capAmountInput.input.placeholder = chosenCur === 'INR' ? 'e.g. 200 (min ₹100)' : 'e.g. 5 (min $1)';
+    capAmountInput.input.min = chosenCur === 'INR' ? '100' : '1';
+    fxInput.wrap.hidden = chosenCur !== 'INR';
+    capAmountInput.wrap.hidden = !capEnabledToggle.input.checked;
+  };
+  currencySel.input.addEventListener('change', syncSpendInputs);
+  capEnabledToggle.input.addEventListener('change', syncSpendInputs);
+  syncSpendInputs();
+
+  const spendGrid = el('div', 'ai-usage-spend-grid');
+  add(spendGrid, currencySel.wrap, fxInput.wrap, capAmountInput.wrap);
+
   const budgetGrid = el('div', 'ai-usage-budget-grid');
 
   const dailyInput = field('Daily request limit', 'number', String(usage.budget.dailyRequestLimit), true);
   dailyInput.input.min = '1';
+  dailyInput.input.max = '100000';
   dailyInput.input.step = '1';
   dailyInput.input.name = 'dailyRequestLimit';
 
   const monthlyInput = field('Monthly token limit', 'number', String(usage.budget.monthlyTokenLimit), true);
-  monthlyInput.input.min = '1';
-  monthlyInput.input.step = '1';
+  monthlyInput.input.min = '1000';
+  monthlyInput.input.max = '1000000000';
+  monthlyInput.input.step = '1000';
   monthlyInput.input.name = 'monthlyTokenLimit';
 
   const contextInput = field(
@@ -4664,8 +5565,9 @@ function buildAiUsageCard(s: UiState): HTMLElement {
     false,
     `Auto (${formatCount(usage.contextWindowLimit)})`
   );
-  contextInput.input.min = '1';
-  contextInput.input.step = '1';
+  contextInput.input.min = '1000';
+  contextInput.input.max = '10000000';
+  contextInput.input.step = '1000';
   contextInput.input.name = 'contextWindowOverride';
 
   add(budgetGrid, dailyInput.wrap, monthlyInput.wrap, contextInput.wrap);
@@ -4675,18 +5577,30 @@ function buildAiUsageCard(s: UiState): HTMLElement {
   budgetStatus.setAttribute('role', 'status');
   budgetStatus.hidden = true;
 
-  [dailyInput.input, monthlyInput.input, contextInput.input].forEach(ctrl => {
+  [
+    currencySel.input,
+    fxInput.input,
+    capEnabledToggle.input,
+    capAmountInput.input,
+    dailyInput.input,
+    monthlyInput.input,
+    contextInput.input,
+  ].forEach(ctrl => {
     ctrl.addEventListener('input', () => {
+      budgetError.clear();
+      budgetStatus.hidden = true;
+    });
+    ctrl.addEventListener('change', () => {
       budgetError.clear();
       budgetStatus.hidden = true;
     });
   });
 
-  const parsePositiveInt = (raw: string): number | null => {
+  const parseIntInRange = (raw: string, min: number, max: number): number | null => {
     const trimmed = raw.trim();
     if (!/^\d+$/.test(trimmed)) return null;
     const n = Number(trimmed);
-    return Number.isSafeInteger(n) && n >= 1 ? n : null;
+    return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
   };
 
   const budgetActions = el('div', 'form-actions');
@@ -4696,33 +5610,76 @@ function buildAiUsageCard(s: UiState): HTMLElement {
     () => {
       budgetError.clear();
       budgetStatus.hidden = true;
-      const dailyVal = parsePositiveInt(dailyInput.input.value);
+
+      const dailyVal = parseIntInRange(dailyInput.input.value, 1, 100_000);
       if (dailyVal === null) {
-        budgetError.show('Enter a whole number of 1 or more for Daily request limit.');
+        budgetError.show('Enter a whole number of 1 or more (up to 100,000) for Daily request limit.');
         return;
       }
-      const monthlyVal = parsePositiveInt(monthlyInput.input.value);
+      const monthlyVal = parseIntInRange(monthlyInput.input.value, 1_000, 1_000_000_000);
       if (monthlyVal === null) {
-        budgetError.show('Enter a whole number of 1 or more for Monthly token limit.');
+        budgetError.show('Monthly token limit must be a whole number between 1,000 and 1,000,000,000.');
         return;
       }
       const overrideRaw = contextInput.input.value.trim();
       let overrideVal: number | null = null;
       if (overrideRaw !== '') {
-        const parsedOverride = parsePositiveInt(overrideRaw);
+        const parsedOverride = parseIntInRange(overrideRaw, 1_000, 10_000_000);
         if (parsedOverride === null) {
-          budgetError.show('Context window override must be a positive whole number or left blank.');
+          budgetError.show('Context window override must be between 1,000 and 10,000,000 or left blank.');
           return;
         }
         overrideVal = parsedOverride;
       }
+
+      const chosenCurrency = (currencySel.input.value === 'USD' ? 'USD' : 'INR') as AiCurrency;
+      const fxParsed = Number(fxInput.input.value.trim() || String(fx));
+      if (!Number.isFinite(fxParsed) || fxParsed < 10 || fxParsed > 500) {
+        budgetError.show('FX rate must be between 10 and 500 ₹ per $1 USD.');
+        return;
+      }
+
+      const capEnabled = capEnabledToggle.input.checked;
+      let capVal: number | undefined;
+      if (capEnabled) {
+        const rawCap = capAmountInput.input.value.trim();
+        const parsedCap = Number(rawCap);
+        if (!rawCap || !Number.isFinite(parsedCap) || parsedCap <= 0) {
+          budgetError.show(
+            chosenCurrency === 'INR'
+              ? 'Enter a positive weekly spending cap (minimum ₹100).'
+              : 'Enter a positive weekly spending cap (minimum $1).'
+          );
+          return;
+        }
+        if (chosenCurrency === 'INR' && parsedCap < 100) {
+          budgetError.show('Minimum weekly spending cap is ₹100 for INR.');
+          return;
+        }
+        if (chosenCurrency === 'USD' && parsedCap < 1) {
+          budgetError.show('Minimum weekly spending cap is $1 for USD.');
+          return;
+        }
+        if (parsedCap > 10_000_000) {
+          budgetError.show('Weekly spending cap cannot exceed 10,000,000.');
+          return;
+        }
+        capVal = parsedCap;
+      }
+
+      const budgetPayload: Record<string, unknown> = {
+        dailyRequestLimit: dailyVal,
+        monthlyTokenLimit: monthlyVal,
+        contextWindowOverride: overrideVal,
+        currency: chosenCurrency,
+        inrPerUsd: fxParsed,
+        weeklySpendCapEnabled: capEnabled,
+        ...(capEnabled && capVal !== undefined ? { weeklySpendCapAmount: capVal } : {}),
+      };
+
       perform(
         'ai.usage.budget.save',
-        {
-          dailyRequestLimit: dailyVal,
-          monthlyTokenLimit: monthlyVal,
-          contextWindowOverride: overrideVal,
-        },
+        budgetPayload,
         () => {
           budgetStatus.textContent = 'Budget limits saved.';
           budgetStatus.hidden = false;
@@ -4737,13 +5694,13 @@ function buildAiUsageCard(s: UiState): HTMLElement {
   saveBudgetBtn.disabled = s.app.mode === 'demo';
   budgetActions.append(saveBudgetBtn);
 
-  add(budgetForm, budgetGrid, budgetError.box, budgetStatus, budgetActions);
+  add(budgetForm, capEnabledToggle.wrap, spendGrid, budgetGrid, budgetError.box, budgetStatus, budgetActions);
   budgetSection.append(budgetForm);
 
   const noteText = usage.note && usage.note.trim() ? usage.note.trim() : AI_USAGE_HONEST_NOTE;
   const noteEl = el('p', 'xs subtle ai-usage-note', noteText);
 
-  add(card, head, meters, breakdown, budgetSection, noteEl);
+  add(card, head, weeklyBox, meters, breakdown, budgetSection, noteEl);
   return card;
 }
 
@@ -4751,11 +5708,405 @@ function settings(host: HTMLElement) {
   const s = state!;
   const ai = getAiStatus(s);
   const aiCfg = getAiSettings(s);
-  const grid = el('div', 'columns');
+  const nativeBridge = getNativeBridge();
 
+  if (focusAiUsage) {
+    settingsTab = 'usage';
+  } else if (focusAiSettings) {
+    settingsTab = 'ai';
+  }
+
+  // Horizontal Quiet Studio Sub-Tabs
+  const tabBar = el('div', 'settings-subtabs');
+  tabBar.dataset.testid = 'settings-tabs';
+  tabBar.setAttribute('role', 'tablist');
+  tabBar.setAttribute('aria-label', 'Settings sections');
+  const tabDefs: { id: SettingsTab; label: string }[] = [
+    { id: 'ai', label: 'AI & Keys' },
+    { id: 'usage', label: 'Usage & Caps' },
+    { id: 'workspace', label: 'Workspace' },
+    { id: 'session', label: 'Session' },
+  ];
+  tabDefs.forEach(t => {
+    const tBtn = button(
+      t.label,
+      () => {
+        settingsTab = t.id;
+        render();
+      },
+      `settings-subtab ${settingsTab === t.id ? 'active' : ''}`,
+      t.label,
+      true
+    );
+    tBtn.setAttribute('role', 'tab');
+    tBtn.setAttribute('aria-selected', String(settingsTab === t.id));
+    tBtn.dataset.settingsTab = t.id;
+    tabBar.append(tBtn);
+  });
+  host.append(tabBar);
+
+  // Build AI draft state (persisted across sub-tab switches)
+  const catalog = resolveProviderCatalog(ai);
+  const defaultProvider: AiProviderId = aiCfg.aiProvider || ai?.provider || 'gemini';
+  const defaultEntry = getCatalogEntry(defaultProvider, ai);
+  const defaultPresets = availableModelsFor(defaultProvider, ai);
+  const defaultModel = aiCfg.aiModel || ai?.model || defaultPresets[0] || defaultEntry.defaultModel;
+  const defaultIsCustom = defaultPresets.length === 0 || !defaultPresets.includes(defaultModel);
+  const draft: SettingsAiDraft = settingsAiDraft ?? {
+    provider: defaultProvider,
+    model: defaultIsCustom ? '__custom__' : defaultModel,
+    customModel: defaultIsCustom ? defaultModel : '',
+    tier: aiCfg.aiBillingTier || ai?.tier || 'free',
+    enabled: s.settings.aiEnabled,
+    consent: s.settings.aiConsent,
+    autoExtract: Boolean(aiCfg.aiAutoExtract),
+  };
+
+  if (settingsTab === 'ai') {
+    const vaultCard = buildApiKeyVaultPanel(s);
+
+    const consent = check('I consent to sending selected content to my configured AI provider for processing', draft.consent);
+    const aiToggle = toggleCard(
+      'Enable AI Agent',
+      isAiLiveConfigured(s)
+        ? 'An API key is configured securely server-side. Any legit free or paid BYOK key works; zero silent fallback.'
+        : 'Requires explicit consent and a verified BYOK key in your encrypted vault or server secrets.',
+      draft.enabled
+    );
+    const providerSel = select(
+      'AI provider',
+      catalog.map(entry => ({ value: entry.id, text: entry.label })),
+      draft.provider
+    );
+    providerSel.input.setAttribute('aria-label', 'AI provider');
+    const currentPresets = availableModelsFor(draft.provider, ai);
+    const modelSel = select(
+      'AI model',
+      [
+        ...currentPresets.map(m => ({ value: m, text: m })),
+        { value: '__custom__', text: 'Custom model…' },
+      ],
+      draft.model
+    );
+    modelSel.input.setAttribute('aria-label', 'AI model');
+    const customModel = field(
+      'Custom model ID',
+      'text',
+      draft.customModel,
+      false,
+      'e.g. meta-llama/llama-3.3-70b-instruct:free'
+    );
+    customModel.wrap.hidden = draft.model !== '__custom__';
+
+    const propsList = el('div', 'script-props-list');
+    const propsSubtitle = el('p', 'xs muted');
+    const customUrlNotice = el('div', 'alert warn custom-url-note');
+
+    const renderPropsForSelection = (providerId: AiProviderId, tier: AiBillingTier) => {
+      const entry = getCatalogEntry(providerId, ai);
+      propsSubtitle.textContent = `For self-hosted deployments, you can also configure ${entry.label} keys in Cloudflare Worker Secrets or Apps Script Properties alongside the encrypted vault above. Keys are never stored in browser storage, Sheets, or exports.`;
+      const showCustomNote = entry.id === 'custom' || Boolean(entry.requiresBaseUrl);
+      customUrlNotice.hidden = !showCustomNote;
+      if (showCustomNote) {
+        const configuredText = ai?.customBaseUrlConfigured ? ' (currently configured server-side)' : '';
+        customUrlNotice.textContent = `Custom OpenAI-compatible endpoints require server-side AI_BASE_URL (HTTPS only, SSRF-guarded against private/loopback/metadata IPs)${configuredText}.`;
+      }
+      propsList.replaceChildren();
+      buildPropertySpecsFor(entry, tier).forEach(spec => {
+        const row = el('div', 'script-prop-row');
+        const info = el('div', 'script-prop-info');
+        add(info, el('code', 'script-prop-name', spec.display), el('span', 'xs subtle', spec.description));
+        const copyBtn = button('', () => {
+          const done = () => {
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => {
+              copyBtn.replaceChildren(icon('copy', 12), el('span', '', 'Copy'));
+            }, 1600);
+          };
+          copyTextSafe(spec.name, done, `Copy ${spec.name} manually.`);
+        }, 'prop-copy-btn', `Copy ${spec.name}`);
+        add(copyBtn, icon('copy', 12), el('span', '', 'Copy'));
+        add(row, info, copyBtn);
+        propsList.append(row);
+      });
+    };
+
+    const syncDraft = () => {
+      settingsAiDraft = {
+        provider: providerSel.input.value as AiProviderId,
+        model: modelSel.input.value,
+        customModel: customModel.input.value,
+        tier: tierSel.input.value as AiBillingTier,
+        enabled: aiToggle.input.checked,
+        consent: consent.input.checked,
+        autoExtract: autoExtract.input.checked,
+      };
+    };
+
+    const syncModelOptions = (provider: AiProviderId, preferred?: string) => {
+      const models = availableModelsFor(provider, ai);
+      modelSel.input.replaceChildren();
+      models.forEach(m => {
+        const opt = el('option', '', m);
+        opt.value = m;
+        modelSel.input.append(opt);
+      });
+      const customOpt = el('option', '', 'Custom model…');
+      customOpt.value = '__custom__';
+      modelSel.input.append(customOpt);
+      if (models.length === 0) {
+        modelSel.input.value = '__custom__';
+        customModel.wrap.hidden = false;
+        customModel.input.value = preferred ?? '';
+      } else {
+        const chosen = preferred && models.includes(preferred) ? preferred : models[0];
+        modelSel.input.value = chosen;
+        customModel.wrap.hidden = true;
+        customModel.input.value = '';
+      }
+    };
+
+    const tierSel = select(
+      'Billing tier',
+      [
+        { value: 'free', text: 'Free tier (confirmed)' },
+        { value: 'byok_payg', text: 'Personal BYOK pay-as-you-go' },
+      ],
+      draft.tier
+    );
+    tierSel.input.setAttribute('aria-label', 'Billing tier');
+
+    const autoExtract = toggleCard(
+      'Auto-extract tasks & deadlines on sync',
+      'Optional & off by default. Reads Gmail and read-only Classroom only; calendar writes strictly require writable destinations.',
+      draft.autoExtract
+    );
+
+    providerSel.input.addEventListener('change', () => {
+      const pid = providerSel.input.value as AiProviderId;
+      syncModelOptions(pid);
+      renderPropsForSelection(pid, tierSel.input.value as AiBillingTier);
+      syncDraft();
+    });
+    modelSel.input.addEventListener('change', () => {
+      const useCustom = modelSel.input.value === '__custom__';
+      customModel.wrap.hidden = !useCustom;
+      if (useCustom) customModel.input.focus();
+      syncDraft();
+    });
+    customModel.input.addEventListener('input', syncDraft);
+    tierSel.input.addEventListener('change', () => {
+      renderPropsForSelection(providerSel.input.value as AiProviderId, tierSel.input.value as AiBillingTier);
+      syncDraft();
+    });
+    aiToggle.input.addEventListener('change', syncDraft);
+    consent.input.addEventListener('change', syncDraft);
+    autoExtract.input.addEventListener('change', syncDraft);
+
+    const saveAiOnly = () => {
+      if (aiToggle.input.checked && !consent.input.checked) {
+        showError('Give explicit data-processing consent before enabling AI.');
+        return;
+      }
+      const chosenModel = modelSel.input.value === '__custom__' ? customModel.input.value.trim() : modelSel.input.value;
+      if (aiToggle.input.checked && !MODEL_ID_PATTERN.test(chosenModel)) {
+        showError('Enter a valid model ID (letters, numbers, hyphens, underscores, slashes, dots, or colons).');
+        return;
+      }
+      if (!aiToggle.input.checked && chosenModel && !MODEL_ID_PATTERN.test(chosenModel)) {
+        showError('Enter a valid model ID or leave it blank while AI is disabled.');
+        return;
+      }
+      const next: SettingsWithAi = {
+        ...s.settings,
+        aiEnabled: aiToggle.input.checked,
+        aiConsent: consent.input.checked,
+        aiProvider: providerSel.input.value as AiProviderId,
+        ...(chosenModel ? { aiModel: chosenModel } : {}),
+        aiBillingTier: tierSel.input.value as AiBillingTier,
+        aiAutoExtract: autoExtract.input.checked,
+      };
+      settingsAiDraft = null;
+      perform('settings.save', { settings: next }, undefined, 'Settings saved.');
+    };
+
+    const aiCard = el('section', 'panel ai-provider-card');
+    aiCard.id = 'ai-provider-card';
+    const aiHead = el('div', 'ai-card-head');
+    const aiHeadLeft = el('div', 'ai-card-head-left');
+    const aiTile = el('div', 'cat-tile agent-tile');
+    aiTile.append(icon('key', 18));
+    const aiHeadCopy = el('div');
+    add(
+      aiHeadCopy,
+      el('p', 'eyebrow purple', 'Universal Multi-Provider BYOK'),
+      el('h2', '', 'AI Agent Configuration')
+    );
+    add(aiHeadLeft, aiTile, aiHeadCopy);
+    const statusInfo = agentStatusSummary(s);
+    const aiBadge = badge(
+      s.app.mode === 'demo' ? 'Demo simulation' : isAiLiveConfigured(s) ? 'Configured' : 'Setup required',
+      statusInfo.tone
+    );
+    add(aiHead, aiHeadLeft, aiBadge);
+    aiCard.append(aiHead);
+
+    const configuredSet = new Set<AiProviderId>(ai?.configuredProviders ?? []);
+    (ai?.providers ?? []).forEach(pv => {
+      if (pv.configured) configuredSet.add(pv.id);
+    });
+    if (configuredSet.size === 0 && s.app.aiConfigured) {
+      configuredSet.add(ai?.provider ?? draft.provider);
+    }
+    const providerChips = el('div', 'provider-status-row');
+    providerChips.setAttribute('aria-label', 'Provider key status');
+    catalog.forEach(entry => {
+      const isOn = configuredSet.has(entry.id);
+      const chip = badge(`${entry.shortLabel}: ${isOn ? 'Configured' : 'Not configured'}`, isOn ? 'teal' : '');
+      chip.classList.add('provider-status-chip');
+      chip.dataset.provider = entry.id;
+      providerChips.append(chip);
+    });
+    const roadmapPill = el('span', 'roadmap-pill', 'Managed Pay-As-You-Go (Coming soon)');
+    roadmapPill.setAttribute('aria-disabled', 'true');
+    providerChips.append(roadmapPill);
+    aiCard.append(providerChips);
+
+    const aiForm = el('form', 'form-stack');
+    const aiGrid = el('div', 'ai-fields-grid');
+    add(aiGrid, providerSel.wrap, modelSel.wrap);
+
+    const billingNote = el(
+      'p',
+      'xs subtle ai-billing-note',
+      'Any legit free or paid BYOK API key works — bring Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or any HTTPS OpenAI-compatible endpoint. Zero silent paid fallback and zero checkout charges.'
+    );
+
+    // Self-hosted secret setup collapsed cleanly inside <details>
+    const propsDetails = el('details', 'script-props-details');
+    const propsSummary = el('summary', 'script-props-summary');
+    add(
+      propsSummary,
+      el('span', '', 'Advanced: Self-hosted Worker / Apps Script Secrets'),
+      icon('chevron', 13, 'script-props-chevron')
+    );
+    const propsBox = el('div', 'script-props-box');
+    renderPropsForSelection(draft.provider, draft.tier);
+    add(propsBox, propsSubtitle, customUrlNotice, propsList);
+    add(propsDetails, propsSummary, propsBox);
+
+    add(
+      aiForm,
+      aiToggle.wrap,
+      consent.wrap,
+      aiGrid,
+      customModel.wrap,
+      tierSel.wrap,
+      billingNote,
+      autoExtract.wrap,
+      propsDetails,
+      formSubmit(aiForm, 'Save AI settings', saveAiOnly, 'button primary')
+    );
+    aiCard.append(aiForm);
+
+    host.append(vaultCard, aiCard);
+    if (focusAiSettings) {
+      focusAiSettings = false;
+      queueMicrotask(() => {
+        aiCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    return;
+  }
+
+  if (settingsTab === 'usage') {
+    const usageCard = buildAiUsageCard(s);
+    host.append(usageCard);
+    if (focusAiUsage) {
+      focusAiUsage = false;
+      queueMicrotask(() => {
+        usageCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    return;
+  }
+
+  if (settingsTab === 'session') {
+    const sessionCard = el('section', 'panel session-card');
+    sessionCard.id = 'settings-session-card';
+    const initial = s.app.owner[0]?.toUpperCase() || 'O';
+    const sessionHead = el('div', 'session-head');
+    const ownerRow = el('div', 'sidebar-owner-row');
+    const ownerMeta = el('div', 'owner-meta');
+    add(
+      ownerMeta,
+      el('p', 'eyebrow', 'Signed-in Session'),
+      el('h2', 'session-owner', s.app.owner),
+      el('span', 'xs subtle', s.app.mode === 'demo' ? 'Demo mode · sample data only' : 'Authenticated private workspace · 30-day rolling session')
+    );
+    add(ownerRow, el('div', 'owner-avatar session-avatar', initial), ownerMeta);
+    add(sessionHead, ownerRow, badge(s.app.mode === 'demo' ? 'Demo' : 'Active', s.app.mode === 'demo' ? 'amber' : 'teal'));
+
+    const hostRow = el('div', 'session-host-row');
+    add(
+      hostRow,
+      el('span', 'xs subtle', 'Connected server'),
+      el('code', 'session-host-code', getConnectedServerHost())
+    );
+
+    const sessionActions = el('div', 'form-actions session-actions');
+    if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
+      const switchBtn = button(
+        '',
+        () => nativeBridge.openServerDialog?.(),
+        'button secondary',
+        'Switch server',
+        true
+      );
+      add(switchBtn, icon('server', 14), el('span', '', 'Switch server'));
+      sessionActions.append(switchBtn);
+    }
+    const signOutBtn = button(
+      '',
+      () => {
+        void signOutWorkspace();
+      },
+      'button danger',
+      'Sign out',
+      true
+    );
+    add(signOutBtn, icon('logout', 14), el('span', '', 'Sign out'));
+    sessionActions.append(signOutBtn);
+
+    const privacyNote = el(
+      'p',
+      'xs subtle',
+      'Signing out clears your session token and cookies on this device. Your encrypted keys, tasks, and scheduled tasks remain safely stored on your server.'
+    );
+    add(sessionCard, sessionHead, hostRow, sessionActions, privacyNote);
+    host.append(sessionCard);
+    return;
+  }
+
+  // settingsTab === 'workspace'
+  const grid = el('div', 'columns');
   const p = panel('Preferences & safety', 'These settings follow your saved workspace.');
   const f = el('form', 'form-stack');
+  const tzListId = ensureTimezoneDatalist();
+  const tzRow = el('div', 'tz-input-row');
   const zone = field('Display time zone', 'text', s.settings.timeZone, true);
+  zone.input.setAttribute('list', tzListId);
+  const deviceTzBtn = button(
+    'Use device timezone',
+    () => {
+      zone.input.value = getDeviceTimeZone();
+    },
+    'button secondary compact tz-device-btn',
+    'Use device timezone',
+    true
+  );
+  add(tzRow, zone.wrap, deviceTzBtn);
+
   const retention = field('Retention in days', 'number', String(s.settings.retentionDays), true);
   retention.input.min = '1';
   retention.input.max = '3650';
@@ -4768,156 +6119,30 @@ function settings(host: HTMLElement) {
     s.settings.remindersCalendar ? `${s.settings.remindersCalendar.connectionId}|${s.settings.remindersCalendar.calendarId}` : ''
   );
   const automation = toggleCard(
-    'Enable calendar automation',
-    'Scheduled 10-minute sync & managed reconciliation. Off by default.',
+    'Enable calendar & task automation',
+    'Scheduled background sync, scheduled tasks, and managed reconciliation. Off by default.',
     s.settings.automationEnabled
   );
 
-  // Build Universal Multi-Provider BYOK AI Card controls (11 providers, zero raw key inputs!)
-  const catalog = resolveProviderCatalog(ai);
-  const initialProvider: AiProviderId = aiCfg.aiProvider || ai?.provider || 'gemini';
-  const initialEntry = getCatalogEntry(initialProvider, ai);
-  const initialTier: AiBillingTier = aiCfg.aiBillingTier || ai?.tier || 'free';
-  const initialPresets = availableModelsFor(initialProvider, ai);
-  const initialModel = aiCfg.aiModel || ai?.model || initialPresets[0] || initialEntry.defaultModel;
-  const initialIsCustom = initialPresets.length === 0 || !initialPresets.includes(initialModel);
-
-  const consent = check('I consent to sending selected content to my configured AI provider for processing', s.settings.aiConsent);
-  const aiToggle = toggleCard(
-    'Enable AI Agent',
-    isAiLiveConfigured(s)
-      ? 'An API key is configured securely server-side. Any legit free or paid BYOK key works; zero silent fallback.'
-      : 'Requires explicit consent and a verified BYOK key configured in Script Properties or Worker Secrets.',
-    s.settings.aiEnabled
-  );
-  const providerSel = select(
-    'AI provider',
-    catalog.map(entry => ({ value: entry.id, text: entry.label })),
-    initialProvider
-  );
-  providerSel.input.setAttribute('aria-label', 'AI provider');
-  const modelSel = select(
-    'AI model',
-    [
-      ...initialPresets.map(m => ({ value: m, text: m })),
-      { value: '__custom__', text: 'Custom model…' },
-    ],
-    initialIsCustom ? '__custom__' : initialModel
-  );
-  modelSel.input.setAttribute('aria-label', 'AI model');
-  const customModel = field(
-    'Custom model ID',
-    'text',
-    initialIsCustom ? initialModel : '',
-    false,
-    'e.g. meta-llama/llama-3.3-70b-instruct:free'
-  );
-  customModel.wrap.hidden = !initialIsCustom;
-
-  const propsList = el('div', 'script-props-list');
-  const propsSubtitle = el('p', 'xs muted');
-  const customUrlNotice = el('div', 'alert warn custom-url-note');
-
-  const renderPropsForSelection = (providerId: AiProviderId, tier: AiBillingTier) => {
-    const entry = getCatalogEntry(providerId, ai);
-    propsSubtitle.textContent = `Store keys for ${entry.label} exclusively in Apps Script → Script Properties or Cloudflare Worker Secrets. OrbitDesk never accepts API keys in this UI, Google Sheets, exports, or browser storage.`;
-    const showCustomNote = entry.id === 'custom' || Boolean(entry.requiresBaseUrl);
-    customUrlNotice.hidden = !showCustomNote;
-    if (showCustomNote) {
-      const configuredText = ai?.customBaseUrlConfigured ? ' (currently configured server-side)' : '';
-      customUrlNotice.textContent = `Custom OpenAI-compatible endpoints require server-side AI_BASE_URL (HTTPS only, SSRF-guarded against private/loopback/metadata IPs)${configuredText}.`;
-    }
-    propsList.replaceChildren();
-    buildPropertySpecsFor(entry, tier).forEach(spec => {
-      const row = el('div', 'script-prop-row');
-      const info = el('div', 'script-prop-info');
-      add(info, el('code', 'script-prop-name', spec.display), el('span', 'xs subtle', spec.description));
-      const copyBtn = button('', () => {
-        const done = () => {
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => {
-            copyBtn.replaceChildren(icon('copy', 12), el('span', '', 'Copy'));
-          }, 1600);
-        };
-        copyTextSafe(spec.name, done, `Copy ${spec.name} manually.`);
-      }, 'prop-copy-btn', `Copy ${spec.name}`);
-      add(copyBtn, icon('copy', 12), el('span', '', 'Copy'));
-      add(row, info, copyBtn);
-      propsList.append(row);
-    });
-  };
-
-  const syncModelOptions = (provider: AiProviderId, preferred?: string) => {
-    const models = availableModelsFor(provider, ai);
-    modelSel.input.replaceChildren();
-    models.forEach(m => {
-      const opt = el('option', '', m);
-      opt.value = m;
-      modelSel.input.append(opt);
-    });
-    const customOpt = el('option', '', 'Custom model…');
-    customOpt.value = '__custom__';
-    modelSel.input.append(customOpt);
-    if (models.length === 0) {
-      modelSel.input.value = '__custom__';
-      customModel.wrap.hidden = false;
-      customModel.input.value = preferred ?? '';
-    } else {
-      const chosen = preferred && models.includes(preferred) ? preferred : models[0];
-      modelSel.input.value = chosen;
-      customModel.wrap.hidden = true;
-      customModel.input.value = '';
-    }
-  };
-
-  const tierSel = select(
-    'Billing tier',
-    [
-      { value: 'free', text: 'Free tier (confirmed)' },
-      { value: 'byok_payg', text: 'Personal BYOK pay-as-you-go' },
-    ],
-    initialTier
-  );
-  tierSel.input.setAttribute('aria-label', 'Billing tier');
-
-  providerSel.input.addEventListener('change', () => {
-    const pid = providerSel.input.value as AiProviderId;
-    syncModelOptions(pid);
-    renderPropsForSelection(pid, tierSel.input.value as AiBillingTier);
-  });
-  modelSel.input.addEventListener('change', () => {
-    const useCustom = modelSel.input.value === '__custom__';
-    customModel.wrap.hidden = !useCustom;
-    if (useCustom) customModel.input.focus();
-  });
-  tierSel.input.addEventListener('change', () => {
-    renderPropsForSelection(providerSel.input.value as AiProviderId, tierSel.input.value as AiBillingTier);
-  });
-
-  const autoExtract = toggleCard(
-    'Auto-extract tasks & deadlines on sync',
-    'Optional & off by default. Reads Gmail and read-only Classroom only; calendar writes strictly require writable destinations.',
-    Boolean(aiCfg.aiAutoExtract)
-  );
-
-  const saveAllSettings = () => {
-    if (aiToggle.input.checked && !consent.input.checked) {
-      showError('Give explicit data-processing consent before enabling AI.');
-      return;
-    }
+  const saveWorkspaceSettings = () => {
     try {
       new Intl.DateTimeFormat('en', { timeZone: zone.input.value }).format();
     } catch {
       showError('Enter a valid IANA time zone, such as Asia/Kolkata.');
       return;
     }
-    const chosenModel = modelSel.input.value === '__custom__' ? customModel.input.value.trim() : modelSel.input.value;
-    if (aiToggle.input.checked && !MODEL_ID_PATTERN.test(chosenModel)) {
-      showError('Enter a valid model ID (letters, numbers, hyphens, underscores, slashes, dots, or colons).');
+    const aiDraft = settingsAiDraft;
+    const chosenModel = aiDraft
+      ? aiDraft.model === '__custom__'
+        ? aiDraft.customModel.trim()
+        : aiDraft.model
+      : aiCfg.aiModel;
+    if (aiDraft && aiDraft.enabled && !aiDraft.consent) {
+      showError('Give explicit data-processing consent before enabling AI.');
       return;
     }
-    if (!aiToggle.input.checked && chosenModel && !MODEL_ID_PATTERN.test(chosenModel)) {
-      showError('Enter a valid model ID or leave it blank while AI is disabled.');
+    if (aiDraft && aiDraft.enabled && !MODEL_ID_PATTERN.test(chosenModel || '')) {
+      showError('Enter a valid model ID (letters, numbers, hyphens, underscores, slashes, dots, or colons).');
       return;
     }
     const [remConn, remCal] = remindersCal.input.value.split('|');
@@ -4926,105 +6151,31 @@ function settings(host: HTMLElement) {
       timeZone: zone.input.value,
       retentionDays: Number(retention.input.value),
       automationEnabled: automation.input.checked,
-      aiEnabled: aiToggle.input.checked,
-      aiConsent: consent.input.checked,
-      aiProvider: providerSel.input.value as AiProviderId,
-      ...(chosenModel ? { aiModel: chosenModel } : {}),
-      aiBillingTier: tierSel.input.value as AiBillingTier,
-      aiAutoExtract: autoExtract.input.checked,
+      ...(aiDraft
+        ? {
+            aiEnabled: aiDraft.enabled,
+            aiConsent: aiDraft.consent,
+            aiProvider: aiDraft.provider,
+            ...(chosenModel ? { aiModel: chosenModel } : {}),
+            aiBillingTier: aiDraft.tier,
+            aiAutoExtract: aiDraft.autoExtract,
+          }
+        : {}),
       remindersCalendar: remConn && remCal ? { connectionId: remConn, calendarId: remCal } : null,
     };
+    settingsAiDraft = null;
     perform('settings.save', { settings: next }, undefined, 'Settings saved.');
   };
 
   add(
     f,
-    zone.wrap,
+    tzRow,
     retention.wrap,
     remindersCal.wrap,
     automation.wrap,
-    formSubmit(f, 'Save settings', saveAllSettings, 'button primary full')
+    formSubmit(f, 'Save settings', saveWorkspaceSettings, 'button primary full')
   );
   p.append(f);
-
-  // Polished Universal Multi-Provider BYOK AI Card (zero raw key inputs!)
-  const aiCard = el('section', 'panel ai-provider-card');
-  aiCard.id = 'ai-provider-card';
-  const aiHead = el('div', 'ai-card-head');
-  const aiHeadLeft = el('div', 'ai-card-head-left');
-  const aiTile = el('div', 'cat-tile agent-tile');
-  aiTile.append(icon('key', 18));
-  const aiHeadCopy = el('div');
-  add(
-    aiHeadCopy,
-    el('p', 'eyebrow purple', 'Universal Multi-Provider BYOK'),
-    el('h2', '', 'AI Agent Configuration')
-  );
-  add(aiHeadLeft, aiTile, aiHeadCopy);
-  const statusInfo = agentStatusSummary(s);
-  const aiBadge = badge(
-    s.app.mode === 'demo' ? 'Demo simulation' : isAiLiveConfigured(s) ? 'Configured' : 'Setup required',
-    statusInfo.tone
-  );
-  add(aiHead, aiHeadLeft, aiBadge);
-  aiCard.append(aiHead);
-
-  // Compact Provider Key Status pill strip (boolean configured state ONLY — zero raw keys!)
-  const configuredSet = new Set<AiProviderId>(ai?.configuredProviders ?? []);
-  (ai?.providers ?? []).forEach(pv => {
-    if (pv.configured) configuredSet.add(pv.id);
-  });
-  if (configuredSet.size === 0 && s.app.aiConfigured) {
-    configuredSet.add(ai?.provider ?? initialProvider);
-  }
-  const providerChips = el('div', 'provider-status-row');
-  providerChips.setAttribute('aria-label', 'Provider key status');
-  catalog.forEach(entry => {
-    const isOn = configuredSet.has(entry.id);
-    const chip = badge(`${entry.shortLabel}: ${isOn ? 'Configured' : 'Not configured'}`, isOn ? 'teal' : '');
-    chip.classList.add('provider-status-chip');
-    chip.dataset.provider = entry.id;
-    providerChips.append(chip);
-  });
-  const roadmapPill = el('span', 'roadmap-pill', 'Managed Pay-As-You-Go (Coming soon)');
-  roadmapPill.setAttribute('aria-disabled', 'true');
-  providerChips.append(roadmapPill);
-  aiCard.append(providerChips);
-
-  const aiForm = el('form', 'form-stack');
-  const aiGrid = el('div', 'ai-fields-grid');
-  add(aiGrid, providerSel.wrap, modelSel.wrap);
-
-  const billingNote = el(
-    'p',
-    'xs subtle ai-billing-note',
-    'Any legit free or paid BYOK API key works — bring Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or any HTTPS OpenAI-compatible endpoint. Supports multi-key backup pools (*_API_KEYS) and AI_FALLBACK_PROVIDERS within the same confirmed billing tier. Always follow each provider’s Terms of Service and quota limits. Zero silent paid fallback and zero checkout charges.'
-  );
-
-  // Dynamic copy-friendly Server-Side Property / Secret Setup block
-  const propsBox = el('div', 'script-props-box');
-  renderPropsForSelection(initialProvider, initialTier);
-  add(
-    propsBox,
-    el('p', 'eyebrow', 'Server-side property / secret setup'),
-    propsSubtitle,
-    customUrlNotice,
-    propsList
-  );
-
-  add(
-    aiForm,
-    aiToggle.wrap,
-    consent.wrap,
-    aiGrid,
-    customModel.wrap,
-    tierSel.wrap,
-    billingNote,
-    autoExtract.wrap,
-    propsBox,
-    formSubmit(aiForm, 'Save AI settings', saveAllSettings, 'button primary')
-  );
-  aiCard.append(aiForm);
 
   const data = panel('Your data', 'Export app-owned records, or review an import before applying it. Account credentials are excluded.');
   data.append(
@@ -5049,7 +6200,7 @@ function settings(host: HTMLElement) {
     )
   );
   const importForm = el('form', 'form-stack source-form');
-  const json = area('Import bundle (JSON)', '', 7);
+  const json = area('Import bundle (JSON)', '', 6);
   const preview = el('div', 'import-preview');
   const actions = el('div', 'form-actions');
   actions.append(
@@ -5104,21 +6255,7 @@ function settings(host: HTMLElement) {
   add(data, importForm, preview, el('p', 'xs subtle', 'Imports never authorize sends. Imported tasks may need review before automation.'));
 
   add(grid, p, data);
-  const vaultCard = buildApiKeyVaultPanel(s);
-  const usageCard = buildAiUsageCard(s);
-  host.append(vaultCard, aiCard, usageCard, grid);
-
-  if (focusAiUsage) {
-    focusAiUsage = false;
-    queueMicrotask(() => {
-      usageCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  } else if (focusAiSettings) {
-    focusAiSettings = false;
-    queueMicrotask(() => {
-      aiCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  }
+  host.append(grid);
 
   const defaults = panel('Account routing defaults', 'A matching item override or rule takes priority. Each account default has one explicit destination.');
   const defStack = el('div', 'defaults-stack');
@@ -5160,9 +6297,9 @@ function settings(host: HTMLElement) {
 }
 
 window.addEventListener('hashchange', () => {
-  const raw = location.hash.slice(1) as View;
-  const next: View = views.includes(raw) ? raw : 'Chat';
+  const next = parseHashView(location.hash);
   if (next !== view) {
+    closeOpenDialogs();
     view = next;
     drawerOpen = false;
     render();
@@ -5175,6 +6312,12 @@ document.addEventListener('keydown', e => {
     closeDrawer(true);
   }
 });
+
+try {
+  getNativeBridge()?.setThemeMode?.(getTheme());
+} catch {
+  // ignore native bridge errors
+}
 
 perform('state.get');
 

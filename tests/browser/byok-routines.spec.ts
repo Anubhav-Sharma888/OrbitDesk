@@ -194,19 +194,19 @@ test('desktopAndMobileRoutinesCreateToggleRunDeleteWithoutOverflow', async ({ pa
   // Desktop 1280x800
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
-  await openDrawerNav(page, 'Routines');
+  await openDrawerNav(page, 'Scheduled Tasks');
 
-  await expect(page.getByRole('heading', { name: 'Scheduled Routines', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Scheduled Tasks', exact: true })).toBeVisible();
   await expect(page.getByTestId('routine-automation-banner')).toBeVisible();
 
-  // Create routine
-  await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  // Create scheduled task
+  await page.getByRole('button', { name: 'New scheduled task', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Title').fill('Morning inbox brief');
+  await dialog.getByLabel('Task title').fill('Morning inbox brief');
   await dialog.getByLabel('Prompt').fill('Check unread emails and draft replies only.');
   await dialog.locator('select').first().selectOption('weekdays');
   await dialog.locator('input[type="time"]').fill('08:30');
-  await dialog.getByRole('button', { name: 'Save routine', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Save task', exact: true }).click();
 
   await expect(page.locator('[data-routine-id="routine-1"]')).toContainText('Morning inbox brief');
   await expect(page.locator('[data-routine-id="routine-1"]')).toContainText('Weekdays');
@@ -230,8 +230,8 @@ test('desktopAndMobileRoutinesCreateToggleRunDeleteWithoutOverflow', async ({ pa
   expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  // Delete routine
+  // Delete scheduled task
   await page.locator('[data-routine-id="routine-1"]').getByRole('button', { name: 'Delete', exact: true }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete routine', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete task', exact: true }).click();
   await expect(page.locator('[data-routine-id="routine-1"]')).toHaveCount(0);
 });

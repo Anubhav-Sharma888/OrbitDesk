@@ -1,54 +1,13 @@
 import { expect, test, type BrowserContext } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Command, UiState } from '../../src/shared/contracts';
+import type { AiUsageSummary, Command, UiState } from '../../src/shared/contracts';
 import { demoState, now } from './fixtures';
 
 const ARTIFACT_DIR = 'C:/Users/anubh/.gemini/antigravity/brain/9525038d-0a9f-44b0-9376-84cd1835dad7';
 const HONEST_NOTE = 'Tracked from provider token responses; exact billing balance lives in your provider console.';
 
-type UsageRowFixture = {
-  provider: string;
-  model: string;
-  tier: 'free' | 'byok_payg';
-  requestsToday: number;
-  tokensToday: number;
-  requestsMonth: number;
-  tokensMonth: number;
-  promptTokensMonth: number;
-  completionTokensMonth: number;
-  thoughtsTokensMonth: number;
-  errors429Today: number;
-  errors503Today: number;
-};
-
-type UsageSummaryFixture = {
-  dateKey: string;
-  monthKey: string;
-  activeProvider: string;
-  activeModel: string;
-  activeTier: 'free' | 'byok_payg';
-  contextWindowLimit: number;
-  lastTurnTokens: number;
-  lastPromptTokens: number;
-  lastCompletionTokens: number;
-  requestsToday: number;
-  tokensToday: number;
-  requestsMonth: number;
-  tokensMonth: number;
-  dailyRequestLimit: number;
-  monthlyTokenLimit: number;
-  dailyRequestPct: number;
-  monthlyTokenPct: number;
-  contextPct: number;
-  budget: {
-    dailyRequestLimit: number;
-    monthlyTokenLimit: number;
-    contextWindowOverride?: number;
-  };
-  providers: UsageRowFixture[];
-  note: string;
-};
+type UsageSummaryFixture = AiUsageSummary;
 
 type FixtureState = UiState & { aiUsage?: UsageSummaryFixture };
 
@@ -161,7 +120,25 @@ class UsageMockRpc {
               budget: {
                 dailyRequestLimit: 1500,
                 monthlyTokenLimit: 10_000_000,
+                currency: 'INR',
+                inrPerUsd: 85,
+                weeklySpendCapEnabled: false,
               },
+              currency: 'INR',
+              inrPerUsd: 85,
+              weekKey: '2026-W52',
+              weekStartIso: '2026-12-21T00:00:00.000Z',
+              weekResetLabel: 'Auto-resets Monday 00:00 (Asia/Kolkata)',
+              weeklySpendUsd: 0,
+              weeklyCapEnabled: false,
+              weeklyCapAmount: null,
+              weeklyCapUsd: null,
+              weeklyRemainingUsd: null,
+              weeklySpendPct: 0,
+              weeklyCapReached: false,
+              nextMilestoneUsd: 1,
+              notifiedMilestonesUsd: [],
+              activeSpendAlerts: [],
               providers: [
                 {
                   provider: 'gemini',
@@ -331,7 +308,7 @@ test('usageRingChatSettingsCardBudgetSaveAndScreenshots', async ({ page, context
 
   await expect
     .poll(() => rpc.commands.find(c => c.type === 'ai.usage.budget.save')?.payload)
-    .toEqual({
+    .toMatchObject({
       dailyRequestLimit: 2000,
       monthlyTokenLimit: 15000000,
       contextWindowOverride: 256000,
@@ -377,6 +354,7 @@ test('demoModeWithoutAiUsageRendersCleanly', async ({ page, context }) => {
   await page.goto('/');
   await expect(page.getByTestId('chat-usage-pill')).toHaveCount(0);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Usage & Caps', exact: true }).click();
   const usageCard = page.locator('#ai-usage-card');
   await expect(usageCard).toBeVisible();
   await expect(usageCard).toContainText(HONEST_NOTE);

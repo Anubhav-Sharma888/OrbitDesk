@@ -5,14 +5,16 @@ import {
  ANDROID_CLIENT_ID,
  ANDROID_REDIRECT_URI,
  SESSION_COOKIE_NAME,
+ authenticateBearerToken,
+ authenticateSessionCookie,
  computeS256Challenge,
  createSessionToken,
  handleOAuthRequest,
  isValidRedirectUri
 } from '../../src/edge/oauth21.js';
-import { handleEdgeRequest } from '../../src/edge/worker.js';
+import { handleEdgeRequest, handleEdgeScheduled } from '../../src/edge/worker.js';
 import type { EdgeEnv, GoogleGrantRecord } from '../../src/edge/types.js';
-import type { ConnectionView } from '../../src/shared/contracts.js';
+import type { CalendarView, ConnectionView } from '../../src/shared/contracts.js';
 
 const BASE_URL = 'https://orbitdesk.example.workers.dev';
 const MASTER_KEY = 'worker-live-suite-master-key-32-bytes';
@@ -680,5 +682,581 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
    { now: () => fixedNow }
   );
   expect(bearerRes.status).toBe(403);
+ });
+
+ it('revokes cookie sessions and Bearer token families via auth.logout RPC and clears session cookie', async () => {
+  const { env, cookie, tenantId } = await setupEnv();
+  const fixedNow = Date.parse('2026-12-25T10:00:00Z');
+
+  // 1. Cookie session auth.logout
+  const res = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'auth.logout', requestId: 'lo-1', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as any;
+  expect(body.ok).toBe(true);
+  expect(res.headers.get('set-cookie')).toContain(`${SESSION_COOKIE_NAME}=;`);
+  expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
+  expect(await authenticateSessionCookie(new Request(`${BASE_URL}/`, { headers: { Cookie: cookie } }), env, fixedNow)).toBeNull();
+
+  // Subsequent RPC with revoked cookie returns 401
+  const afterRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'state.get', requestId: 'lo-2', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(afterRes.status).toBe(401);
+
+  // 2. Bearer token family auth.logout revokes BOTH access and refresh tokens
+  const accessToken = 'odat_logout_rpc_access_token';
+  const refreshToken = 'odrt_logout_rpc_refresh_token';
+  await env.DB.batch([
+   env.DB.prepare(
+    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   ).bind(await sha256Hex(accessToken), 'access', 'fam_rpc_lo', ANDROID_CLIENT_ID, tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString()),
+   env.DB.prepare(
+    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   ).bind(await sha256Hex(refreshToken), 'refresh', 'fam_rpc_lo', ANDROID_CLIENT_ID, tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 30 * 86400_000, null, new Date(fixedNow).toISOString())
+  ]);
+
+  const bearerLogout = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ type: 'auth.logout', requestId: 'lo-3', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(bearerLogout.status).toBe(200);
+  expect(await authenticateBearerToken(accessToken, env, fixedNow)).toBeNull();
+
+  const refreshAttempt = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'refresh_token',
+     client_id: ANDROID_CLIENT_ID,
+     refresh_token: refreshToken
+    }).toString()
+   }),
+   env,
+   { now: () => fixedNow }
+  );
+  expect(refreshAttempt?.status).toBe(400);
+ });
+
+ it('enforces hard-stop AI_SPEND_CAP_REACHED, logs milestone warnings, and handles ai.usage.alerts.dismiss & ai.usage.week.reset', async () => {
+  const secretKey = 'sk-openai-spend-cap-secret-99999';
+  const { env, cookie, tenantId } = await setupEnv({
+   OPENAI_API_KEY: secretKey,
+   OPENAI_PAYG_CONFIRMED: 'true',
+   OPENAI_MODEL: 'gpt-4o'
+  });
+  const fixedNow = Date.parse('2026-12-23T12:00:00Z');
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', {
+   timeZone: 'Asia/Kolkata',
+   automationEnabled: false,
+   aiEnabled: true,
+   aiConsent: true,
+   accountDefaults: {},
+   retentionDays: 90,
+   aiProvider: 'openai',
+   aiModel: 'gpt-4o',
+   aiBillingTier: 'byok_payg'
+  }, null);
+  store.put('conversations', 'c_cap', {
+   id: 'c_cap',
+   title: 'Spend Cap',
+   version: 1,
+   createdAt: new Date(fixedNow).toISOString(),
+   updatedAt: new Date(fixedNow).toISOString()
+  }, null);
+  await store.flush();
+
+  // Configure weekly spend cap = $1.50 USD
+  const capRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'ai.usage.budget.save',
+     requestId: 'cap-1',
+     payload: {
+      dailyRequestLimit: 1000,
+      monthlyTokenLimit: 10_000_000,
+      currency: 'USD',
+      inrPerUsd: 85,
+      weeklySpendCapEnabled: true,
+      weeklySpendCapAmount: 1.5
+     }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(((await capRes.json()) as any).ok).toBe(true);
+
+  let llmCalls = 0;
+  const openAiFetch: typeof fetch = async () => {
+   llmCalls++;
+   // gpt-4o pricing ($2.50/1M in, $10/1M out): 200k prompt ($0.50) + 120k output ($1.20) = $1.70 -> crosses $1 milestone AND exceeds $1.50 cap!
+   return new Response(
+    JSON.stringify({
+     choices: [{ message: { role: 'assistant', content: 'Expensive reply done.' } }],
+     usage: { prompt_tokens: 200_000, completion_tokens: 120_000, total_tokens: 320_000 }
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }
+   );
+  };
+
+  // First call succeeds, crosses $1 milestone -> Activity warning logged + spend alert created
+  const run1 = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'agent.run', requestId: 'cap-run-1', payload: { conversationId: 'c_cap', text: 'Analyze report' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: openAiFetch, now: () => fixedNow }
+  );
+  const run1Json = (await run1.json()) as any;
+  expect(run1Json.ok).toBe(true);
+  expect(llmCalls).toBe(1);
+  expect(run1Json.state.aiUsage.weeklyCapReached).toBe(true);
+  expect(run1Json.state.aiUsage.activeSpendAlerts.length).toBeGreaterThanOrEqual(1);
+  const milestoneActivity = run1Json.state.activity.find((a: any) => a.kind === 'ai.spend_milestone');
+  expect(milestoneActivity).toBeDefined();
+  expect(milestoneActivity.status).toBe('warning');
+  expect(milestoneActivity.message).toContain('$1');
+  expect(milestoneActivity.message).not.toContain(secretKey);
+
+  // Second call is hard-stopped BEFORE hitting OpenAI with AI_SPEND_CAP_REACHED!
+  const run2 = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'agent.run', requestId: 'cap-run-2', payload: { conversationId: 'c_cap', text: 'Should be blocked' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: openAiFetch, now: () => fixedNow }
+  );
+  const run2Json = (await run2.json()) as any;
+  expect(run2Json.ok).toBe(false);
+  expect(run2Json.error.code).toBe('AI_SPEND_CAP_REACHED');
+  expect(llmCalls).toBe(1);
+
+  // Dismiss spend alert (session-only)
+  const alertId = run1Json.state.aiUsage.activeSpendAlerts[0].id;
+  const dismissRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'ai.usage.alerts.dismiss', requestId: 'cap-dis', payload: { alertId } })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const dismissJson = (await dismissRes.json()) as any;
+  expect(dismissJson.ok).toBe(true);
+  expect(dismissJson.value.activeSpendAlerts.some((a: any) => a.id === alertId)).toBe(false);
+
+  // Reset weekly spend to $0 (session-only) unlocks paid calls again
+  const resetRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'ai.usage.week.reset', requestId: 'cap-rst', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const resetJson = (await resetRes.json()) as any;
+  expect(resetJson.ok).toBe(true);
+  expect(resetJson.value.weeklySpendUsd).toBe(0);
+  expect(resetJson.value.weeklyCapReached).toBe(false);
+  expect(resetJson.state.activity.some((a: any) => a.kind === 'ai.usage.week.reset')).toBe(true);
+
+  // Bearer token rejected on ai.usage.week.reset and ai.usage.alerts.dismiss
+  const bearerToken = 'odat_spend_cap_bearer';
+  await env.DB.prepare(
+   'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(await sha256Hex(bearerToken), 'access', 'fam_sc', 'cli_sc', tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString()).run();
+
+  const bearerReset = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerToken}` },
+    body: JSON.stringify({ type: 'ai.usage.week.reset', requestId: 'cap-br-1', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(bearerReset.status).toBe(403);
+
+  const bearerDismiss = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerToken}` },
+    body: JSON.stringify({ type: 'ai.usage.alerts.dismiss', requestId: 'cap-br-2', payload: {} })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(bearerDismiss.status).toBe(403);
+ });
+
+ it('supports schedule_task_create / schedule_task_list tools and enforces allowCalendarWrite opt-in fence on Scheduled Tasks', async () => {
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEY: 'AIza_SCHED_TEST_KEY_1234',
+   GEMINI_FREE_PLAN_CONFIRMED: 'true'
+  });
+  const fixedNow = Date.parse('2026-12-23T02:45:00Z'); // 08:15 Asia/Kolkata
+  await seedConnection(env, tenantId, 'g_work', 'work@example.com', ['mail.read', 'calendar.list', 'calendar.read', 'calendar.write', 'docs.write']);
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', {
+   timeZone: 'Asia/Kolkata',
+   automationEnabled: true,
+   aiEnabled: true,
+   aiConsent: true,
+   accountDefaults: {},
+   retentionDays: 90,
+   aiProvider: 'gemini',
+   aiBillingTier: 'free'
+  }, null);
+  store.put<CalendarView>('calendars', 'cal:g_work:primary', {
+   connectionId: 'g_work',
+   id: 'primary',
+   summary: 'Work Primary',
+   accessRole: 'owner',
+   writable: true
+  }, null);
+  store.put('conversations', 'c_sched', {
+   id: 'c_sched',
+   title: 'Scheduling',
+   allowedConnectionIds: ['g_work'],
+   version: 1,
+   createdAt: new Date(fixedNow).toISOString(),
+   updatedAt: new Date(fixedNow).toISOString()
+  }, null);
+  await store.flush();
+
+  // 1. Chat agent uses schedule_task_create & schedule_task_list
+  let step = 0;
+  const chatFetch: typeof fetch = async () => {
+   step++;
+   if (step === 1) {
+    return new Response(JSON.stringify({
+     candidates: [{
+      content: {
+       parts: [{
+        functionCall: {
+         name: 'schedule_task_create',
+         args: {
+          title: 'Daily Standup Brief',
+          prompt: 'Check my emails and calendar for today',
+          frequency: 'daily',
+          timeOfDay: '08:00'
+         }
+        }
+       }]
+      },
+      finishReason: 'STOP'
+     }]
+    }), { status: 200 });
+   }
+   if (step === 2) {
+    return new Response(JSON.stringify({
+     candidates: [{
+      content: { parts: [{ functionCall: { name: 'schedule_task_list', args: {} } }] },
+      finishReason: 'STOP'
+     }]
+    }), { status: 200 });
+   }
+   return new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'Created and listed Daily Standup Brief.' }] }, finishReason: 'STOP' }]
+   }), { status: 200 });
+  };
+
+  const chatRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'agent.run', requestId: 'st-1', payload: { conversationId: 'c_sched', text: 'Create a daily standup brief at 8 AM' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: chatFetch, now: () => fixedNow }
+  );
+  const chatJson = (await chatRes.json()) as any;
+  expect(chatJson.ok).toBe(true);
+  expect(chatJson.state.routines).toHaveLength(1);
+  expect(chatJson.state.routines[0].title).toBe('Daily Standup Brief');
+  expect(chatJson.state.routines[0].allowCalendarWrite).toBe(false);
+  expect(chatJson.state.routines[0].nextRunAt).toBeTruthy();
+
+  const defaultRoutineId = chatJson.state.routines[0].id;
+
+  // 2. Routine with allowCalendarWrite=false blocks calendar_upsert_event_live during routine.runNow
+  let runDefaultRound = 0;
+  const blockCalFetch: typeof fetch = async () => {
+   runDefaultRound++;
+   if (runDefaultRound === 1) {
+    return new Response(JSON.stringify({
+     candidates: [{
+      content: {
+       parts: [{
+        functionCall: {
+         name: 'calendar_upsert_event_live',
+         args: {
+          connectionId: 'g_work',
+          calendarId: 'primary',
+          summary: 'Blocked Event',
+          start: { dateTime: '2026-12-23T10:00:00Z' },
+          end: { dateTime: '2026-12-23T11:00:00Z' }
+         }
+        }
+       }]
+      },
+      finishReason: 'STOP'
+     }]
+    }), { status: 200 });
+   }
+   return new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'Calendar write was blocked as expected.' }] }, finishReason: 'STOP' }]
+   }), { status: 200 });
+  };
+
+  const runBlocked = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'routine.runNow', requestId: 'st-2', payload: { id: defaultRoutineId } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: blockCalFetch, now: () => fixedNow }
+  );
+  const runBlockedJson = (await runBlocked.json()) as any;
+  expect(runBlockedJson.ok).toBe(true);
+  expect(runBlockedJson.value.message.toolTraces[0].status).toBe('error');
+  expect(runBlockedJson.value.message.toolTraces[0].summary).toContain('disabled during unattended scheduled runs');
+
+  // 3. Routine with allowCalendarWrite=true allows ONLY calendar_upsert_event_live in cron, still blocks orbitdesk_create_doc!
+  const optInSave = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'routine.save',
+     requestId: 'st-3',
+     payload: {
+      id: defaultRoutineId,
+      version: runBlockedJson.value.routine.version,
+      title: 'Daily Standup Brief',
+      prompt: 'Sync calendar block',
+      frequency: 'daily',
+      timeOfDay: '08:00',
+      allowCalendarWrite: true
+     }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(((await optInSave.json()) as any).ok).toBe(true);
+
+  let cronRound = 0;
+  let calendarPostCount = 0;
+  const cronFetch: typeof fetch = async (input, init) => {
+   const url = String(input);
+   if (url.includes('generativelanguage.googleapis.com')) {
+    cronRound++;
+    if (cronRound === 1) {
+     return new Response(JSON.stringify({
+      candidates: [{
+       content: {
+        parts: [
+         {
+          functionCall: {
+           name: 'calendar_upsert_event_live',
+           args: {
+            connectionId: 'g_work',
+            calendarId: 'primary',
+            summary: 'Opt-in Focus Block',
+            start: { dateTime: '2026-12-23T10:00:00Z' },
+            end: { dateTime: '2026-12-23T11:00:00Z' }
+           }
+          }
+         },
+         {
+          functionCall: {
+           name: 'orbitdesk_create_doc',
+           args: { connectionId: 'g_work', title: 'Should Be Blocked' }
+          }
+         }
+        ]
+       },
+       finishReason: 'STOP'
+      }]
+     }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+     candidates: [{ content: { parts: [{ text: 'Created calendar block; Docs remained blocked.' }] }, finishReason: 'STOP' }]
+    }), { status: 200 });
+   }
+   if (url.includes('/calendarList')) {
+    return new Response(JSON.stringify({ items: [{ id: 'primary', summary: 'Work Primary', accessRole: 'owner' }] }), { status: 200 });
+   }
+   if (url.includes('/events') && init?.method === 'POST') {
+    calendarPostCount++;
+    const body = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({ ...body, etag: '"e1"', htmlLink: 'https://calendar.google.com/event?eid=1' }), { status: 200 });
+   }
+   return new Response('unexpected ' + url, { status: 500 });
+  };
+
+  await handleEdgeScheduled({}, env, undefined, { fetchImpl: cronFetch, now: () => fixedNow });
+  expect(calendarPostCount).toBe(1);
+  const afterStore = await EdgeD1Store.load(env.DB, tenantId);
+  const assistantMsgs = afterStore.list<any>('messages').map(r => r.data).filter(m => m.role === 'assistant');
+  const latestCronMsg = assistantMsgs.find((m: any) => m.text.includes('Created calendar block'));
+  expect(latestCronMsg).toBeDefined();
+  expect(latestCronMsg.toolTraces.find((t: any) => t.tool === 'calendar_upsert_event_live')?.status).toBe('ok');
+  expect(latestCronMsg.toolTraces.find((t: any) => t.tool === 'orbitdesk_create_doc')?.status).toBe('error');
+ });
+
+ it('resolves email addresses to connectionIds in resolveTargetConnections & single-account tools while failing closed on out-of-scope emails, and logs warning status on partial sync', async () => {
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEY: 'AIza_EMAIL_RESOLVE_TEST_123',
+   GEMINI_FREE_PLAN_CONFIRMED: 'true'
+  });
+  const fixedNow = Date.parse('2026-12-23T12:00:00Z');
+  await seedConnection(env, tenantId, 'g_allowed', 'allowed@example.com', ['mail.read', 'calendar.read']);
+  await seedConnection(env, tenantId, 'g_forbidden', 'forbidden@example.com', ['mail.read', 'calendar.read']);
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', {
+   timeZone: 'Asia/Kolkata',
+   automationEnabled: false,
+   aiEnabled: true,
+   aiConsent: true,
+   accountDefaults: {},
+   retentionDays: 90,
+   aiProvider: 'gemini',
+   aiBillingTier: 'free'
+  }, null);
+  store.put('conversations', 'c_email', {
+   id: 'c_email',
+   title: 'Email Resolve',
+   allowedConnectionIds: ['g_allowed'],
+   version: 1,
+   createdAt: new Date(fixedNow).toISOString(),
+   updatedAt: new Date(fixedNow).toISOString()
+  }, null);
+  await store.flush();
+
+  let round = 0;
+  const seenAuthHeaders: string[] = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+   const url = String(input);
+   if (url.includes('generativelanguage.googleapis.com')) {
+    round++;
+    if (round === 1) {
+     return new Response(JSON.stringify({
+      candidates: [{
+       content: {
+        parts: [
+         { functionCall: { name: 'gmail_list_live', args: { connectionIds: ['ALLOWED@EXAMPLE.COM'], limit: 2 } } },
+         { functionCall: { name: 'gmail_list_live', args: { connectionIds: ['forbidden@example.com'], limit: 2 } } },
+         { functionCall: { name: 'calendar_list_events_live', args: { connectionId: 'allowed@example.com', calendarId: 'primary' } } },
+         { functionCall: { name: 'calendar_list_events_live', args: { connectionId: 'forbidden@example.com', calendarId: 'primary' } } }
+        ]
+       },
+       finishReason: 'STOP'
+      }]
+     }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+     candidates: [{ content: { parts: [{ text: 'Resolved allowed email and blocked forbidden email.' }] }, finishReason: 'STOP' }]
+    }), { status: 200 });
+   }
+   const auth = new Headers(init?.headers).get('authorization') ?? '';
+   seenAuthHeaders.push(auth);
+   if (url.includes('/gmail/v1/users/me/messages')) {
+    return new Response(JSON.stringify({ messages: [] }), { status: 200 });
+   }
+   if (url.includes('/calendar/v3/calendars/primary/events')) {
+    return new Response(JSON.stringify({ items: [] }), { status: 200 });
+   }
+   return new Response('unexpected ' + url, { status: 500 });
+  };
+
+  const agentRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'agent.run', requestId: 'er-1', payload: { conversationId: 'c_email', text: 'Check allowed inbox and calendar' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch, now: () => fixedNow }
+  );
+  const agentJson = (await agentRes.json()) as any;
+  expect(agentJson.ok).toBe(true);
+  const traces = agentJson.value.toolTraces as any[];
+  expect(traces[0].status).toBe('ok'); // gmail_list_live('ALLOWED@EXAMPLE.COM') resolved to g_allowed!
+  expect(traces[1].status).toBe('error'); // gmail_list_live('forbidden@example.com') blocked fail-closed!
+  expect(traces[2].status).toBe('ok'); // calendar_list_events_live('allowed@example.com') resolved to g_allowed!
+  expect(traces[3].status).toBe('error'); // calendar_list_events_live('forbidden@example.com') blocked fail-closed!
+  expect(seenAuthHeaders.every(h => h === 'Bearer at-g_allowed')).toBe(true);
+
+  // Verify partial sync warning logs status 'warning' (never 'unknown')!
+  const partialSyncFetch: typeof fetch = async (_input, init) => {
+   const auth = new Headers(init?.headers).get('authorization') ?? '';
+   if (auth === 'Bearer at-g_forbidden') {
+    return new Response('boom', { status: 500 });
+   }
+   return new Response(JSON.stringify({ historyId: 'h1', messages: [], items: [] }), { status: 200 });
+  };
+  const syncRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'sync.now', requestId: 'er-sync', payload: {} })
+   }),
+   env,
+   undefined,
+   { fetchImpl: partialSyncFetch, now: () => fixedNow }
+  );
+  const syncJson = (await syncRes.json()) as any;
+  expect(syncJson.ok).toBe(true);
+  expect(syncJson.value.warnings.length).toBeGreaterThanOrEqual(1);
+  const syncActivity = syncJson.state.activity.find((a: any) => a.kind === 'sync');
+  expect(syncActivity).toBeDefined();
+  expect(syncActivity.status).toBe('warning');
+  expect(syncActivity.status).not.toBe('unknown');
  });
 });

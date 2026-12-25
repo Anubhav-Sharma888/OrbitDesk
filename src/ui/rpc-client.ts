@@ -9,9 +9,12 @@ export interface OrbitDeskNativeBridge {
   isNative?(): boolean;
   getServerUrl?(): string;
   getSessionToken?(): string;
+  refreshSession?(): string;
   openAuth?(url: string): void;
   openServerDialog?(): void;
   clearSession?(): void;
+  signOut?(): void;
+  setThemeMode?(mode: string): void;
   copyText?(text: string): boolean;
 }
 
@@ -48,26 +51,47 @@ export async function call(type: string, payload: Record<string, unknown> = {}):
     );
   }
 
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  const nativeToken = getNativeBridge()?.getSessionToken?.() || '';
-  if (nativeToken) {
-    headers['authorization'] = `Bearer ${nativeToken}`;
-  }
-  if (type === 'draft.send' && payload.instruction === 'send') {
-    headers['x-orbitdesk-confirm'] = 'send';
-  }
+  const sendFetch = async (token: string): Promise<{ response: Response; body: RpcResponse | null }> => {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (token) {
+      headers['authorization'] = `Bearer ${token}`;
+    }
+    if (type === 'draft.send' && payload.instruction === 'send') {
+      headers['x-orbitdesk-confirm'] = 'send';
+    }
+    const response = await fetch('/api/rpc', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(command),
+    });
+    const timing = response.headers.get('server-timing');
+    if (timing) (window as unknown as { __orbitdeskLastTiming?: string }).__orbitdeskLastTiming = timing;
+    const body = (await response.json().catch(() => null)) as RpcResponse | null;
+    return { response, body };
+  };
 
-  const response = await fetch('/api/rpc', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers,
-    body: JSON.stringify(command),
-  });
-  const timing = response.headers.get('server-timing');
-  if (timing) (window as unknown as { __orbitdeskLastTiming?: string }).__orbitdeskLastTiming = timing;
+  const bridge = getNativeBridge();
+  const initialToken = bridge?.getSessionToken?.() || '';
+  let { response, body } = await sendFetch(initialToken);
+
+  const isUnauth =
+    response.status === 401 ||
+    Boolean(body && typeof body === 'object' && 'ok' in body && !body.ok && body.error?.code === 'UNAUTHENTICATED');
+
+  if (isUnauth && typeof bridge?.refreshSession === 'function') {
+    let refreshedToken = '';
+    try {
+      refreshedToken = bridge.refreshSession() || '';
+    } catch {
+      refreshedToken = '';
+    }
+    if (refreshedToken) {
+      ({ response, body } = await sendFetch(refreshedToken));
+    }
+  }
 
   // Parse JSON body cleanly even on 401/403/400 so the UI can render structured login / error screens.
-  const body = (await response.json().catch(() => null)) as RpcResponse | null;
   if (body && typeof body === 'object' && 'ok' in body) {
     return body;
   }

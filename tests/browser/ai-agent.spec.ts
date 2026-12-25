@@ -298,7 +298,8 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
   await expect(card.getByText('Groq: Not configured', { exact: true })).toBeVisible();
   await expect(card.getByText('Managed Pay-As-You-Go (Coming soon)', { exact: true })).toBeVisible();
 
-  // Script Property instructions present, copy-friendly
+  // Script Property instructions present inside Advanced details, copy-friendly
+  await card.locator('.script-props-summary').click();
   await expect(card.getByText('GEMINI_API_KEY', { exact: true })).toBeVisible();
   await expect(card.getByText('GEMINI_FREE_PLAN_CONFIRMED=\'true\'', { exact: true })).toBeVisible();
 
@@ -395,7 +396,7 @@ test('unauthenticatedEdge401RendersSignInWithGoogleScreen', async ({ page, conte
 
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Sign in with Google', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Continue with Google', exact: true })).toBeVisible();
   await expect(page.getByText('Workspace unavailable', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Your session expired — please sign in again.')).toHaveCount(0);
 });
@@ -458,6 +459,7 @@ test('settingsSavesTimeZoneWhenAiDisabledAndCustomModelEmpty', async ({ page, co
   const card = page.locator('#ai-provider-card');
   await card.getByLabel('AI provider', { exact: true }).selectOption('custom');
   await expect(card.getByLabel('Custom model ID')).toHaveValue('');
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
   await page.getByLabel('Display time zone').fill('UTC');
   await page.getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('Settings saved.');

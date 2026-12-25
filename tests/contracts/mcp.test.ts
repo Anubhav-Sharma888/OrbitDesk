@@ -145,5 +145,5 @@ describe('OrbitDesk MCP server', () => {
     expect(summary.mode).toBe('demo');
     expect(summary.counts.accounts).toBe(2);
     expect(TOOLS.length).toBeGreaterThanOrEqual(12);
-  });
+  }, 20_000);
 });

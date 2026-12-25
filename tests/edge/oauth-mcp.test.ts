@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { InMemoryD1Database } from '../../src/edge/in-memory-d1.js';
 import { EdgeD1Store, EdgeSecretVault, randomToken, sha256Hex } from '../../src/edge/d1-store.js';
 import {
+ ANDROID_CLIENT_ID,
+ ANDROID_REDIRECT_URI,
+ SESSION_COOKIE_NAME,
+ SESSION_TTL_SECONDS,
+ authenticateBearerToken,
+ authenticateSessionCookie,
  computeS256Challenge,
+ createSessionToken,
  handleOAuthRequest,
  isValidRedirectUri
 } from '../../src/edge/oauth21.js';
@@ -499,6 +506,232 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   );
   expect(capped?.status).toBe(403);
   expect(await capped!.text()).toMatch(/capped at 2/i);
+ });
+
+ it('renders Quiet Studio HTML for /oauth/authorize, /oauth/login, and error pages with friendly Android copy and zero legacy purple gradients', async () => {
+  const env = makeEnv();
+  const challenge = await computeS256Challenge(randomToken(36));
+
+  // Android OAuth consent screen
+  const androidRes = await handleOAuthRequest(
+   new Request(
+    `${BASE_URL}/oauth/authorize?response_type=code&client_id=${ANDROID_CLIENT_ID}&redirect_uri=${encodeURIComponent(ANDROID_REDIRECT_URI)}&code_challenge=${challenge}&code_challenge_method=S256&state=a1`
+   ),
+   env
+  );
+  expect(androidRes?.status).toBe(200);
+  const androidHtml = await androidRes!.text();
+  expect(androidHtml).toContain('Sign in to OrbitDesk Android');
+  expect(androidHtml).not.toMatch(/MCP client/i);
+  expect(androidHtml).toContain('<details');
+  expect(androidHtml).toContain('Customize individual Google Workspace permissions');
+  expect(androidHtml).toContain('name="cap_gmail_read"');
+  expect(androidHtml).toContain('name="cap_calendar_write"');
+  expect(androidHtml).toContain('name="cap_classroom_read"');
+  expect(androidHtml).toContain('#FAF9F7');
+  expect(androidHtml).toContain('#111110');
+  expect(androidHtml).toContain('prefers-color-scheme: dark');
+  expect(androidHtml).toContain('Instrument Serif');
+  expect(androidHtml).toContain('Geist');
+  expect(androidHtml).toContain('JetBrains Mono');
+  expect(androidHtml).toContain('#4285F4');
+  expect(androidHtml).not.toContain('#1f1b4b');
+  expect(androidHtml).not.toContain('#6366f1');
+  expect(androidHtml).not.toContain('#8b5cf6');
+  expect(androidHtml).not.toMatch(/<script\b/i);
+
+  // Web login page
+  const loginRes = await handleOAuthRequest(new Request(`${BASE_URL}/oauth/login`), env);
+  expect(loginRes?.status).toBe(200);
+  const loginHtml = await loginRes!.text();
+  expect(loginHtml).toContain('#FAF9F7');
+  expect(loginHtml).toContain('#111110');
+  expect(loginHtml).toContain('Instrument Serif');
+  expect(loginHtml).toContain('#4285F4');
+  expect(loginHtml).not.toContain('#1f1b4b');
+  expect(loginHtml).not.toContain('#6366f1');
+  expect(loginHtml).not.toContain('#8b5cf6');
+  expect(loginHtml).not.toMatch(/<script\b/i);
+
+  // Simple error page (invalid client)
+  const errRes = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/authorize?client_id=unknown_client&redirect_uri=https://a.example/cb`),
+   env
+  );
+  expect(errRes?.status).toBe(400);
+  const errHtml = await errRes!.text();
+  expect(errHtml).toContain('#FAF9F7');
+  expect(errHtml).toContain('#111110');
+  expect(errHtml).not.toContain('#090b16');
+  expect(errHtml).not.toContain('#111527');
+  expect(errHtml).not.toContain('#1f1b4b');
+ });
+
+ it('extends session TTL to 30 days and rotates refresh_token cleanly for public PKCE orbitdesk-android client', async () => {
+  expect(SESSION_TTL_SECONDS).toBe(30 * 24 * 3600);
+  const env = makeEnv();
+  const fixedNow = Date.parse('2026-12-25T10:00:00Z');
+
+  // Complete Android PKCE flow
+  const verifier = randomToken(36);
+  const challenge = await computeS256Challenge(verifier);
+  const consentRes = await handleOAuthRequest(
+   new Request(
+    `${BASE_URL}/oauth/authorize?response_type=code&client_id=${ANDROID_CLIENT_ID}&redirect_uri=${encodeURIComponent(ANDROID_REDIRECT_URI)}&code_challenge=${challenge}&code_challenge_method=S256&state=and-rot`
+   ),
+   env,
+   { now: () => fixedNow }
+  );
+  const csrfCookie = (consentRes!.headers.get('set-cookie') ?? '').split(';')[0];
+  const csrfToken = (await consentRes!.text()).match(/name="csrf_token" value="([^"]+)"/)![1];
+
+  const authPost = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE_URL, Cookie: csrfCookie },
+    body: new URLSearchParams({
+     client_id: ANDROID_CLIENT_ID,
+     redirect_uri: ANDROID_REDIRECT_URI,
+     code_challenge: challenge,
+     code_challenge_method: 'S256',
+     state: 'and-rot',
+     decision: 'approve',
+     cap_gmail_read: '1',
+     csrf_token: csrfToken
+    }).toString()
+   }),
+   env,
+   { now: () => fixedNow }
+  );
+  const googleState = new URL(authPost!.headers.get('location')!).searchParams.get('state')!;
+  const cbRes = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/google/callback?state=${encodeURIComponent(googleState)}&code=gc-and`),
+   env,
+   { fetchImpl: makeGoogleMockFetch({ sub: 'sub-android', email: 'owner@example.com' }) as typeof fetch, now: () => fixedNow }
+  );
+  const authCode = new URL(cbRes!.headers.get('location')!).searchParams.get('code')!;
+
+  const tokenRes = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'authorization_code',
+     code: authCode,
+     client_id: ANDROID_CLIENT_ID,
+     redirect_uri: ANDROID_REDIRECT_URI,
+     code_verifier: verifier
+    }).toString()
+   }),
+   env,
+   { now: () => fixedNow }
+  );
+  expect(tokenRes?.status).toBe(200);
+  const initial = (await tokenRes!.json()) as { access_token: string; refresh_token: string; expires_in: number };
+  expect(initial.expires_in).toBe(3600);
+
+  // Rotate after 2 hours (access expired, refresh still valid for 30 days)
+  const twoHoursLater = fixedNow + 2 * 3600 * 1000;
+  expect(await authenticateBearerToken(initial.access_token, env, twoHoursLater)).toBeNull();
+
+  const refreshRes = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'refresh_token',
+     client_id: ANDROID_CLIENT_ID,
+     refresh_token: initial.refresh_token
+    }).toString()
+   }),
+   env,
+   { now: () => twoHoursLater }
+  );
+  expect(refreshRes?.status).toBe(200);
+  const rotated = (await refreshRes!.json()) as { access_token: string; refresh_token: string; expires_in: number };
+  expect(rotated.access_token).not.toBe(initial.access_token);
+  expect(rotated.refresh_token).not.toBe(initial.refresh_token);
+  expect(rotated.expires_in).toBe(3600);
+  expect(await authenticateBearerToken(rotated.access_token, env, twoHoursLater)).not.toBeNull();
+ });
+
+ it('revokes cookie sessions and Bearer token families on POST /oauth/logout with JSON or redirect response', async () => {
+  const env = makeEnv();
+  const iso = new Date().toISOString();
+  await env.DB.prepare(
+   'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).bind('t_logout', 'owner@example.com', 'Owner', iso, iso, iso).run();
+
+  // 1. Cookie session logout with Accept: application/json -> JSON { ok: true } + revoked
+  const s1 = await createSessionToken(env, 't_logout');
+  const cookie1 = `${SESSION_COOKIE_NAME}=${s1.token}`;
+  expect(await authenticateSessionCookie(new Request(`${BASE_URL}/`, { headers: { Cookie: cookie1 } }), env)).not.toBeNull();
+
+  const jsonLogout = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookie1, Origin: BASE_URL, Accept: 'application/json' }
+   }),
+   env
+  );
+  expect(jsonLogout?.status).toBe(200);
+  expect(await jsonLogout!.json()).toEqual({ ok: true });
+  expect(jsonLogout!.headers.get('set-cookie')).toContain(`${SESSION_COOKIE_NAME}=;`);
+  expect(jsonLogout!.headers.get('set-cookie')).toContain('Max-Age=0');
+  expect(await authenticateSessionCookie(new Request(`${BASE_URL}/`, { headers: { Cookie: cookie1 } }), env)).toBeNull();
+
+  // 2. Plain browser form POST -> 302 redirect + cookie cleared + session revoked
+  const s2 = await createSessionToken(env, 't_logout');
+  const cookie2 = `${SESSION_COOKIE_NAME}=${s2.token}`;
+  const formLogout = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookie2, Origin: BASE_URL, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'text/html' }
+   }),
+   env
+  );
+  expect(formLogout?.status).toBe(302);
+  expect(formLogout!.headers.get('location')).toBe('/');
+  expect(formLogout!.headers.get('set-cookie')).toContain('Max-Age=0');
+  expect(await authenticateSessionCookie(new Request(`${BASE_URL}/`, { headers: { Cookie: cookie2 } }), env)).toBeNull();
+
+  // 3. Bearer token logout -> revokes entire family (both access AND refresh tokens!)
+  const flow = await completeOAuthFlow(env, { sub: 'sub-logout', email: 'owner@example.com' });
+  const bearerLogout = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/logout`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${flow.accessToken}`, 'Content-Type': 'application/json' }
+   }),
+   env
+  );
+  expect(bearerLogout?.status).toBe(200);
+  expect(await bearerLogout!.json()).toEqual({ ok: true });
+  expect(await authenticateBearerToken(flow.accessToken, env)).toBeNull();
+
+  // Refresh token from the same family is also revoked!
+  const refreshAfterLogout = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'refresh_token',
+     client_id: flow.clientId,
+     refresh_token: flow.refreshToken
+    }).toString()
+   }),
+   env
+  );
+  expect(refreshAfterLogout?.status).toBe(400);
+
+  // 4. Cross-site logout rejected
+  const csrfLogout = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookie1, Origin: 'https://evil.example', Accept: 'application/json' }
+   }),
+   env
+  );
+  expect(csrfLogout?.status).toBe(403);
  });
 });
 

@@ -75,7 +75,7 @@ test('staleDraftShowsConflict',async({page,context})=>{
  await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.getByRole('alert')).toContainText(/changed on another device|changed in another session/);await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 test('manualDismissSurvivesSync',async({page,context})=>{
- const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Tasks');await page.getByRole('button',{name:'Dismiss Prepare circuits assignment'}).click();await page.getByRole('button',{name:'Sync now',exact:true}).click();await page.getByRole('button',{name:'Dismissed',exact:true}).click();await expect(page.getByText('Prepare circuits assignment',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Restore Prepare circuits assignment'})).toBeVisible();
+ const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Tasks');await page.getByRole('button',{name:'Dismiss Prepare circuits assignment'}).click();await expect(page.getByRole('status')).toContainText('Task dismissed.');await page.getByRole('button',{name:'Sync now',exact:true}).click();await page.getByRole('button',{name:'Dismissed',exact:true}).click();await expect(page.getByText('Prepare circuits assignment',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Restore Prepare circuits assignment'})).toBeVisible();
 });
 test('rulePreviewShowsDestination',async({page,context})=>{
  const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Routing');await page.getByLabel('Rule name').fill('Classwork to personal');await page.getByLabel('Destination calendar').selectOption('personal|primary');await page.getByRole('button',{name:'Preview rule',exact:true}).click();await expect(page.getByTestId('route-preview')).toContainText('Personal calendar');
@@ -93,7 +93,7 @@ test('literalUntrustedContent',async({page,context})=>{
  const rpc=new DemoRpc();rpc.state.tasks[0].title='<img src=x onerror="window.untrustedExecuted=true">';rpc.state.tasks[0].notes='<script>window.untrustedExecuted=true</script>';await rpc.attach(context);await page.goto('/');await open(page,'Tasks');await expect(page.getByText('<img src=x onerror="window.untrustedExecuted=true">',{exact:true})).toBeVisible();expect(await page.evaluate(()=>(window as any).untrustedExecuted)).toBeUndefined();expect(await page.locator('img[src="x"]').count()).toBe(0);
 });
 test('replyConfirmationBindsExactSavedVersion',async({page,context})=>{
- const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Replies');await page.getByLabel('Your reply content').fill('I can join on Friday.');await page.getByLabel('Draft body').fill('I can join on Friday.');await page.getByRole('button',{name:'Save draft',exact:true}).click();await page.getByRole('button',{name:'Review & send',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog).toContainText('colleague@example.test');await expect(dialog).toContainText('I can join on Friday.');await expect(dialog).toContainText('Version 2');await dialog.getByLabel('I authorize this exact message').check();await dialog.getByRole('button',{name:'Send this exact reply',exact:true}).click();await expect(page.getByText('Sent',{exact:true})).toBeVisible();expect(rpc.commands.find(c=>c.type==='draft.send')?.payload).toEqual({id:'draft-1',version:2,instruction:'send'});
+ const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Replies');await page.getByLabel('Your reply content').fill('I can join on Friday.');await page.getByLabel('Draft body').fill('I can join on Friday.');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.getByRole('status')).toContainText('Draft saved.');await page.getByRole('button',{name:'Review & send',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog).toContainText('colleague@example.test');await expect(dialog).toContainText('I can join on Friday.');await expect(dialog).toContainText('Version 2');await dialog.getByLabel('I authorize this exact message').check();await dialog.getByRole('button',{name:'Send this exact reply',exact:true}).click();await expect(page.getByText('Sent',{exact:true})).toBeVisible();expect(rpc.commands.find(c=>c.type==='draft.send')?.payload).toEqual({id:'draft-1',version:2,instruction:'send'});
 });
 
 
@@ -166,9 +166,11 @@ test('triageReasonPlaceholderLabelCategorySaveAndPhraseTraining',async({page,con
  await page.getByRole('button',{name:'Prepare circuits assignment',exact:true}).click();
  await page.getByLabel('Task category').selectOption('exam');
  await page.getByRole('button',{name:'Save category',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Task category saved.');
  expect(rpc.commands.some(c=>c.type==='task.update'&&(c.payload as any).patch?.category==='exam')).toBe(true);
  await page.getByLabel('Remember phrase for this category').fill('circuits quiz');
  await page.getByRole('button',{name:'Remember phrase',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Category phrase saved');
  expect(rpc.commands.some(c=>c.type==='category.train'&&c.payload.phrase==='circuits quiz'&&c.payload.category==='exam')).toBe(true);
 });
 test('manualAddToCalendarCallsBackendSafely',async({page,context})=>{
@@ -183,6 +185,7 @@ test('manualAddToCalendarCallsBackendSafely',async({page,context})=>{
 });
 test('dedicatedRemindersCalendarSavesInSettings',async({page,context})=>{
  const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Settings');
+ await page.getByRole('tab',{name:'Workspace',exact:true}).click();
  await page.getByLabel('Dedicated reminders calendar').selectOption('personal|primary');
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
  await expect(page.getByRole('status')).toContainText('Settings saved.');

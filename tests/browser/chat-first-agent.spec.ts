@@ -206,6 +206,7 @@ test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context 
   await expect(barAfter.getByRole('button', { name: /anubhav@gmail\.com/i })).toHaveAttribute('aria-pressed', 'true');
   await expect(barAfter.getByRole('button', { name: /bmu\.edu\.in/i })).toHaveAttribute('aria-pressed', 'false');
 
+  await page.getByRole('button', { name: 'Show starter prompts', exact: true }).click();
   await page.getByRole('button', { name: 'Summarize my Classroom & Gmail', exact: true }).click();
   await expect
     .poll(() => rpc.commands.filter(c => c.type === 'agent.run').length)

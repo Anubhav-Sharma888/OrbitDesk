@@ -18,12 +18,27 @@ import {
  AI_USAGE_META_KIND,
  AI_USAGE_MONTHLY_KIND,
  AI_USAGE_NOTE,
+ AI_USAGE_SPEND_ALERTS_ID,
+ AI_USAGE_WEEKLY_KIND,
+ DEFAULT_AI_CURRENCY,
+ DEFAULT_INR_PER_USD,
  MAX_DAILY_BUCKETS,
  MAX_MONTHLY_BUCKETS,
+ MAX_SPEND_ALERTS,
+ MAX_WEEKLY_BUCKETS,
+ assertWithinWeeklySpendCap,
  buildAiUsageSummary,
+ detectCrossedSpendMilestones,
+ dismissSpendAlerts,
+ estimateAiUsageCostUsd,
  getDefaultAiUsageBudget,
+ getLocalWeekInfo,
+ getLocalWeekKey,
  getModelContextWindow,
+ getModelPricingUsdPerMillion,
+ getNextSpendMilestoneUsd,
  recordAiUsageEvent,
+ resetWeeklySpend,
  saveAiUsageBudget
 } from '../../src/edge/ai-usage.js';
 import { EdgeD1Store } from '../../src/edge/d1-store.js';
@@ -461,7 +476,9 @@ describe('ai-usage ledger, budgets, pruning, and summary math', () => {
   const serialized = JSON.stringify([
    store.list(AI_USAGE_DAILY_KIND),
    store.list(AI_USAGE_MONTHLY_KIND),
-   store.get(AI_USAGE_META_KIND, AI_USAGE_LAST_TURN_ID)
+   store.list(AI_USAGE_WEEKLY_KIND),
+   store.get(AI_USAGE_META_KIND, AI_USAGE_LAST_TURN_ID),
+   store.get(AI_USAGE_META_KIND, AI_USAGE_SPEND_ALERTS_ID)
   ]);
   expect(serialized).not.toContain('private-user-prompt-text');
   expect(serialized).not.toContain('student@example.edu');
@@ -659,5 +676,442 @@ describe('ai-usage ledger, budgets, pruning, and summary math', () => {
   expect(over.monthlyTokenPct).toBe(100);
   expect(over.contextPct).toBe(100);
   expect(over.contextWindowLimit).toBe(1_000);
+ });
+});
+
+describe('weekly paid API spending cap, currency (INR/USD), milestones, and alerts', () => {
+ it('provides conservative pricing across all supported providers and charges $0 on free tier', () => {
+  const providers: Array<[string, string]> = [
+   ['gemini', 'gemini-3.8-flash'],
+   ['gemini', 'gemini-3.5-flash-lite'],
+   ['gemini', 'gemini-4-hydrogen'],
+   ['openai', 'gpt-6.2-sol'],
+   ['openai', 'o3-mini'],
+   ['anthropic', 'claude-sonnet-5-5'],
+   ['anthropic', 'claude-haiku-5-5'],
+   ['anthropic', 'claude-opus-5-5'],
+   ['groq', 'openai/gpt-oss-120b'],
+   ['groq', 'openai/gpt-oss-20b'],
+   ['openrouter', 'google/gemini-3.8-flash'],
+   ['openrouter', 'anthropic/claude-sonnet-5-5'],
+   ['openrouter', 'mystery/routed-model'],
+   ['deepseek', 'deepseek-chat'],
+   ['deepseek', 'deepseek-reasoner'],
+   ['mistral', 'mistral-small-latest'],
+   ['mistral', 'mistral-large-latest'],
+   ['xai', 'grok-3-mini'],
+   ['xai', 'grok-3'],
+   ['together', 'meta-llama/Llama-3.3-70B-Instruct-Turbo'],
+   ['fireworks', 'accounts/fireworks/models/llama-v3p3-70b-instruct'],
+   ['custom', 'private-vllm-endpoint']
+  ];
+
+  for (const [provider, model] of providers) {
+   const pricing = getModelPricingUsdPerMillion(provider, model);
+   expect(pricing.input).toBeGreaterThan(0);
+   expect(pricing.output).toBeGreaterThan(0);
+
+   // Free tier ALWAYS computes $0 spend regardless of tokens.
+   expect(
+    estimateAiUsageCostUsd(provider, model, 'free', {
+     promptTokens: 500_000,
+     completionTokens: 200_000,
+     thoughtsTokens: 100_000,
+     totalTokens: 800_000
+    })
+   ).toBe(0);
+
+   // Paid tier computes strictly positive USD spend.
+   expect(
+    estimateAiUsageCostUsd(provider, model, 'byok_payg', {
+     promptTokens: 100_000,
+     completionTokens: 50_000,
+     thoughtsTokens: 10_000,
+     totalTokens: 160_000
+    })
+   ).toBeGreaterThan(0);
+  }
+
+  // Exact math spot-check for Gemini 3.8 Flash (input $0.30/1M, output $2.50/1M, thoughts $2.50/1M).
+  expect(
+   estimateAiUsageCostUsd('gemini', 'gemini-3.8-flash', 'byok_payg', {
+    promptTokens: 1_000_000,
+    completionTokens: 1_000_000,
+    thoughtsTokens: 1_000_000,
+    totalTokens: 3_000_000
+   })
+  ).toBe(5.3);
+ });
+
+ it('validates INR min 100, USD min 1, FX bounds (10..500), max 10_000_000, and rejects negative/zero caps', async () => {
+  const clock = makeClock('2026-12-23T12:00:00.000Z');
+  const store = await createStore(clock);
+
+  // Defaults in summary when untouched
+  const initialSummary = buildAiUsageSummary(store, clock, {
+   provider: 'gemini',
+   model: 'gemini-3.8-flash',
+   tier: 'byok_payg',
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(initialSummary.currency).toBe(DEFAULT_AI_CURRENCY);
+  expect(initialSummary.inrPerUsd).toBe(DEFAULT_INR_PER_USD);
+  expect(initialSummary.weeklyCapEnabled).toBe(false);
+  expect(initialSummary.weeklyCapAmount).toBeNull();
+  expect(initialSummary.weeklyCapUsd).toBeNull();
+  expect(initialSummary.weeklyRemainingUsd).toBeNull();
+  expect(initialSummary.weeklyCapReached).toBe(false);
+  expect(initialSummary.nextMilestoneUsd).toBe(1);
+
+  // Valid INR cap at exact minimum (100)
+  const inrSaved = saveAiUsageBudget(
+   store,
+   { currency: 'INR', inrPerUsd: 85, weeklySpendCapEnabled: true, weeklySpendCapAmount: 100 },
+   'byok_payg',
+   'gemini'
+  );
+  expect(inrSaved.currency).toBe('INR');
+  expect(inrSaved.inrPerUsd).toBe(85);
+  expect(inrSaved.weeklySpendCapEnabled).toBe(true);
+  expect(inrSaved.weeklySpendCapAmount).toBe(100);
+
+  // Valid USD cap at exact minimum (1)
+  const usdSaved = saveAiUsageBudget(
+   store,
+   { currency: 'USD', inrPerUsd: 90, weeklySpendCapEnabled: true, weeklySpendCapAmount: 1 },
+   'byok_payg',
+   'openai'
+  );
+  expect(usdSaved.currency).toBe('USD');
+  expect(usdSaved.weeklySpendCapAmount).toBe(1);
+
+  // Invalid inputs MUST throw AppError('INVALID_INPUT')
+  const invalidPayloads: Record<string, unknown>[] = [
+   { currency: 'EUR', weeklySpendCapEnabled: false },
+   { currency: 'INR', inrPerUsd: 9, weeklySpendCapEnabled: false },
+   { currency: 'INR', inrPerUsd: 501, weeklySpendCapEnabled: false },
+   { currency: 'INR', inrPerUsd: Number.NaN, weeklySpendCapEnabled: false },
+   { currency: 'INR', weeklySpendCapEnabled: true, weeklySpendCapAmount: 99 },
+   { currency: 'INR', weeklySpendCapEnabled: true, weeklySpendCapAmount: 99.99 },
+   { currency: 'INR', weeklySpendCapEnabled: true, weeklySpendCapAmount: 0 },
+   { currency: 'INR', weeklySpendCapEnabled: true, weeklySpendCapAmount: -100 },
+   { currency: 'INR', weeklySpendCapEnabled: true, weeklySpendCapAmount: null },
+   { currency: 'INR', weeklySpendCapEnabled: false, weeklySpendCapAmount: -5 },
+   { currency: 'INR', weeklySpendCapEnabled: false, weeklySpendCapAmount: 0 },
+   { currency: 'USD', weeklySpendCapEnabled: true, weeklySpendCapAmount: 0.99 },
+   { currency: 'USD', weeklySpendCapEnabled: true, weeklySpendCapAmount: 0 },
+   { currency: 'USD', weeklySpendCapEnabled: true, weeklySpendCapAmount: -1 },
+   { currency: 'USD', weeklySpendCapEnabled: true, weeklySpendCapAmount: 10_000_001 },
+   { currency: 'USD', weeklySpendCapEnabled: 'yes' }
+  ];
+
+  for (const payload of invalidPayloads) {
+   let caught: unknown;
+   try {
+    saveAiUsageBudget(store, payload, 'byok_payg', 'gemini');
+   } catch (err) {
+    caught = err;
+   }
+   expect(caught).toBeInstanceOf(AppError);
+   expect((caught as AppError).code).toBe('INVALID_INPUT');
+  }
+ });
+
+ it('computes $1/$2/$5/$10/$20/$50/$100/$200/$300+ milestones cleanly for both capped and uncapped paid usage', async () => {
+  expect(getNextSpendMilestoneUsd(0, [])).toBe(1);
+  expect(getNextSpendMilestoneUsd(0.99, [])).toBe(1);
+  expect(getNextSpendMilestoneUsd(1, [1])).toBe(2);
+  expect(getNextSpendMilestoneUsd(2, [1, 2])).toBe(5);
+  expect(getNextSpendMilestoneUsd(5, [1, 2, 5])).toBe(10);
+  expect(getNextSpendMilestoneUsd(10, [1, 2, 5, 10])).toBe(20);
+  expect(getNextSpendMilestoneUsd(20, [1, 2, 5, 10, 20])).toBe(50);
+  expect(getNextSpendMilestoneUsd(50, [1, 2, 5, 10, 20, 50])).toBe(100);
+  expect(getNextSpendMilestoneUsd(100, [1, 2, 5, 10, 20, 50, 100])).toBe(200);
+  expect(getNextSpendMilestoneUsd(200, [1, 2, 5, 10, 20, 50, 100, 200])).toBe(300);
+  expect(getNextSpendMilestoneUsd(350, [1, 2, 5, 10, 20, 50, 100, 200, 300])).toBe(400);
+
+  expect(detectCrossedSpendMilestones(0, 0.5, [])).toEqual([]);
+  expect(detectCrossedSpendMilestones(0.5, 1.0, [])).toEqual([1]);
+  expect(detectCrossedSpendMilestones(1.0, 2.5, [1])).toEqual([2]);
+  expect(detectCrossedSpendMilestones(2.5, 55, [1, 2])).toEqual([5, 10, 20, 50]);
+  expect(detectCrossedSpendMilestones(55, 310, [1, 2, 5, 10, 20, 50])).toEqual([100, 200, 300]);
+  // Never duplicates already-notified milestones
+  expect(detectCrossedSpendMilestones(95, 105, [1, 2, 5, 10, 20, 50, 100])).toEqual([]);
+
+  // End-to-end uncapped paid usage triggers all milestones and bounds stored alerts to MAX_SPEND_ALERTS (20).
+  const clock = makeClock('2026-12-23T12:00:00.000Z');
+  const store = await createStore(clock);
+
+  // Anthropic Opus ($15/1M input, $75/1M output): 1M input + 0 output = $15 per event
+  // Step 1: $0 -> $1.50 (100k input) => crosses [$1]
+  const r1 = recordAiUsageEvent(store, clock, {
+   provider: 'anthropic',
+   model: 'claude-opus-5-5',
+   tier: 'byok_payg',
+   usage: { promptTokens: 100_000, completionTokens: 0, totalTokens: 100_000 },
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(r1.estimatedCostUsd).toBe(1.5);
+  expect(r1.crossedMilestonesUsd).toEqual([1]);
+  expect(r1.weeklyCapReached).toBe(false);
+
+  // Step 2: $1.50 -> $3.00 => crosses [$2]
+  const r2 = recordAiUsageEvent(store, clock, {
+   provider: 'anthropic',
+   model: 'claude-opus-5-5',
+   tier: 'byok_payg',
+   usage: { promptTokens: 100_000, completionTokens: 0, totalTokens: 100_000 },
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(r2.crossedMilestonesUsd).toEqual([2]);
+
+  // Step 3: jump to $303.00 (+$300 via 4M output tokens at $75/1M) => crosses [5, 10, 20, 50, 100, 200, 300]
+  const r3 = recordAiUsageEvent(store, clock, {
+   provider: 'anthropic',
+   model: 'claude-opus-5-5',
+   tier: 'byok_payg',
+   usage: { promptTokens: 0, completionTokens: 4_000_000, totalTokens: 4_000_000 },
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(r3.crossedMilestonesUsd).toEqual([5, 10, 20, 50, 100, 200, 300]);
+
+  const summary = buildAiUsageSummary(store, clock, {
+   provider: 'anthropic',
+   model: 'claude-opus-5-5',
+   tier: 'byok_payg',
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(summary.weeklyCapEnabled).toBe(false);
+  expect(summary.weeklySpendUsd).toBe(303);
+  expect(summary.notifiedMilestonesUsd).toEqual([1, 2, 5, 10, 20, 50, 100, 200, 300]);
+  expect(summary.nextMilestoneUsd).toBe(400);
+  expect(summary.activeSpendAlerts).toHaveLength(9);
+
+  // Trigger 15 more $100 milestones to verify MAX_SPEND_ALERTS = 20 cap.
+  for (let i = 0; i < 15; i++) {
+   recordAiUsageEvent(store, clock, {
+    provider: 'anthropic',
+    model: 'claude-opus-5-5',
+    tier: 'byok_payg',
+    usage: { promptTokens: 0, completionTokens: 2_000_000, totalTokens: 2_000_000 },
+    timeZone: 'Asia/Kolkata'
+   });
+  }
+  const storedAlerts = store.get<{ alerts: unknown[] }>(AI_USAGE_META_KIND, AI_USAGE_SPEND_ALERTS_ID)?.data.alerts ?? [];
+  expect(storedAlerts).toHaveLength(MAX_SPEND_ALERTS);
+ });
+
+ it('enforces hard-stop AI_SPEND_CAP_REACHED on paid calls, never blocks free tier, and supports dismissSpendAlerts & resetWeeklySpend', async () => {
+  const clock = makeClock('2026-12-23T12:00:00.000Z');
+  const store = await createStore(clock);
+
+  // Set weekly cap to ₹170 at ₹85/$ => exactly $2.00 cap
+  saveAiUsageBudget(
+   store,
+   { currency: 'INR', inrPerUsd: 85, weeklySpendCapEnabled: true, weeklySpendCapAmount: 170 },
+   'byok_payg',
+   'openai'
+  );
+
+  // Under cap ($0 < $2): allowed
+  expect(() =>
+   assertWithinWeeklySpendCap(store, clock, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    timeZone: 'Asia/Kolkata'
+   })
+  ).not.toThrow();
+
+  // Spend $1.25 (500k input on gpt-6.2-sol at $2.50/1M) => crosses $1, not capped yet
+  const turn1 = recordAiUsageEvent(store, clock, {
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   usage: { promptTokens: 500_000, completionTokens: 0, totalTokens: 500_000 },
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(turn1.estimatedCostUsd).toBe(1.25);
+  expect(turn1.crossedMilestonesUsd).toEqual([1]);
+  expect(turn1.weeklyCapReached).toBe(false);
+
+  expect(() =>
+   assertWithinWeeklySpendCap(store, clock, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    timeZone: 'Asia/Kolkata'
+   })
+  ).not.toThrow();
+
+  // Spend another $1.00 (100k output at $10/1M) => total $2.25 >= $2.00 cap!
+  const turn2 = recordAiUsageEvent(store, clock, {
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   usage: { promptTokens: 0, completionTokens: 100_000, totalTokens: 100_000 },
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(turn2.weeklySpendUsd).toBe(2.25);
+  expect(turn2.crossedMilestonesUsd).toEqual([2]);
+  expect(turn2.weeklyCapReached).toBe(true);
+
+  // Paid call is now hard-stopped with AI_SPEND_CAP_REACHED
+  let capErr: unknown;
+  try {
+   assertWithinWeeklySpendCap(store, clock, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    timeZone: 'Asia/Kolkata'
+   });
+  } catch (err) {
+   capErr = err;
+  }
+  expect(capErr).toBeInstanceOf(AppError);
+  expect((capErr as AppError).code).toBe('AI_SPEND_CAP_REACHED');
+
+  // Free tier is NEVER blocked by paid spending cap
+  expect(() =>
+   assertWithinWeeklySpendCap(store, clock, {
+    tier: 'free',
+    provider: 'gemini',
+    timeZone: 'Asia/Kolkata'
+   })
+  ).not.toThrow();
+
+  // Summary reflects cap reached and 2 active alerts ($1, $2)
+  const cappedSummary = buildAiUsageSummary(store, clock, {
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(cappedSummary.weeklyCapAmount).toBe(170);
+  expect(cappedSummary.weeklyCapUsd).toBe(2);
+  expect(cappedSummary.weeklyRemainingUsd).toBe(0);
+  expect(cappedSummary.weeklySpendPct).toBe(100);
+  expect(cappedSummary.weeklyCapReached).toBe(true);
+  expect(cappedSummary.activeSpendAlerts).toHaveLength(2);
+
+  // Dismiss single alert by ID
+  const firstAlertId = cappedSummary.activeSpendAlerts[0].id;
+  expect(dismissSpendAlerts(store, firstAlertId)).toBe(1);
+  const afterSingleDismiss = buildAiUsageSummary(store, clock, {
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(afterSingleDismiss.activeSpendAlerts).toHaveLength(1);
+  expect(afterSingleDismiss.activeSpendAlerts[0].milestoneUsd).toBe(2);
+
+  // Dismiss all remaining alerts
+  expect(dismissSpendAlerts(store)).toBe(1);
+  expect(
+   buildAiUsageSummary(store, clock, {
+    provider: 'openai',
+    model: 'gpt-6.2-sol',
+    tier: 'byok_payg',
+    timeZone: 'Asia/Kolkata'
+   }).activeSpendAlerts
+  ).toHaveLength(0);
+
+  // Manual reset ("Mark week cleared / Reset to $0") unblocks paid calls and clears milestones
+  const resetRes = resetWeeklySpend(store, clock, 'Asia/Kolkata');
+  expect(resetRes.weeklySpendUsd).toBe(0);
+  expect(resetRes.clearedAt).toBe('2026-12-23T12:00:00.000Z');
+
+  expect(() =>
+   assertWithinWeeklySpendCap(store, clock, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    timeZone: 'Asia/Kolkata'
+   })
+  ).not.toThrow();
+
+  const afterReset = buildAiUsageSummary(store, clock, {
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(afterReset.weeklySpendUsd).toBe(0);
+  expect(afterReset.weeklyCapReached).toBe(false);
+  expect(afterReset.weeklyRemainingUsd).toBe(2);
+  expect(afterReset.notifiedMilestonesUsd).toEqual([]);
+  expect(afterReset.nextMilestoneUsd).toBe(1);
+  expect(afterReset.activeSpendAlerts).toHaveLength(0);
+ });
+
+ it('rolls over cleanly at Monday 00:00 in user IANA timeZone and prunes weekly buckets past 16 weeks', async () => {
+  // Sunday 2026-12-20 23:59 IST = 2026-12-20T18:29:00Z -> ISO week 2026-W51
+  // Monday 2026-12-21 00:00 IST = 2026-12-20T18:30:00Z -> ISO week 2026-W52
+  const sunNightIst = makeClock('2026-12-20T18:29:00.000Z');
+  const monMidnightIst = makeClock('2026-12-20T18:30:00.000Z');
+
+  expect(getLocalWeekKey(sunNightIst.now(), 'Asia/Kolkata')).toBe('2026-W51');
+  expect(getLocalWeekKey(monMidnightIst.now(), 'Asia/Kolkata')).toBe('2026-W52');
+
+  const monInfo = getLocalWeekInfo(monMidnightIst.now(), 'Asia/Kolkata');
+  expect(monInfo.weekStartIso).toBe('2026-12-20T18:30:00.000Z');
+  expect(monInfo.weekResetLabel).toContain('Mon');
+  expect(monInfo.weekResetLabel).toContain('00:00');
+  expect(monInfo.weekResetLabel).toContain('Asia/Kolkata');
+
+  const store = await createStore(sunNightIst);
+  saveAiUsageBudget(
+   store,
+   { currency: 'USD', weeklySpendCapEnabled: true, weeklySpendCapAmount: 1 },
+   'byok_payg',
+   'openai'
+  );
+
+  // Hit cap on Sunday 23:59 IST
+  recordAiUsageEvent(store, sunNightIst, {
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   usage: { promptTokens: 0, completionTokens: 150_000, totalTokens: 150_000 },
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(() =>
+   assertWithinWeeklySpendCap(store, sunNightIst, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    timeZone: 'Asia/Kolkata'
+   })
+  ).toThrow(AppError);
+
+  // 1 minute later (Monday 00:00 IST): automatic fresh week! Spend = $0, alerts = [], cap unblocked!
+  expect(() =>
+   assertWithinWeeklySpendCap(store, monMidnightIst, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    timeZone: 'Asia/Kolkata'
+   })
+  ).not.toThrow();
+
+  const freshWeekSummary = buildAiUsageSummary(store, monMidnightIst, {
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(freshWeekSummary.weekKey).toBe('2026-W52');
+  expect(freshWeekSummary.weeklySpendUsd).toBe(0);
+  expect(freshWeekSummary.weeklyCapReached).toBe(false);
+  expect(freshWeekSummary.activeSpendAlerts).toHaveLength(0);
+
+  // Prune weekly buckets beyond MAX_WEEKLY_BUCKETS (16)
+  const startWeekMs = Date.parse('2026-01-05T12:00:00.000Z'); // Monday 2026-W02
+  for (let w = 0; w < 22; w++) {
+   const wClock = makeClock(new Date(startWeekMs + w * 7 * 86_400_000).toISOString());
+   recordAiUsageEvent(store, wClock, {
+    provider: 'openai',
+    model: 'gpt-6.2-sol',
+    tier: 'byok_payg',
+    usage: { promptTokens: 1000, completionTokens: 500, totalTokens: 1500 },
+    timeZone: 'UTC'
+   });
+  }
+  expect(store.list(AI_USAGE_WEEKLY_KIND)).toHaveLength(MAX_WEEKLY_BUCKETS);
  });
 });

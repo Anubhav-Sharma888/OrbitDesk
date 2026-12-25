@@ -74,10 +74,12 @@ import {
 import {
   authenticateBearerToken,
   authenticateSessionCookie,
+  clearSessionCookieHeader,
   createLinkAuthUrl,
   getGoogleAccessToken,
   handleOAuthRequest,
   isSameOriginPost,
+  revokeRequestAuth,
   type OAuthHandlerOptions,
 } from './oauth21.js';
 import {
@@ -89,6 +91,7 @@ import {
 } from './ai-keys.js';
 import {
   ROUTINES_KIND,
+  computeNextRoutineRunIso,
   deleteRoutine,
   isRoutineDue,
   listRoutines,
@@ -97,8 +100,11 @@ import {
   saveRoutine,
 } from './routines.js';
 import {
+  assertWithinWeeklySpendCap,
   buildAiUsageSummary,
+  dismissSpendAlerts,
   recordAiUsageEvent,
+  resetWeeklySpend,
   saveAiUsageBudget,
 } from './ai-usage.js';
 import { REMOTE_TOOLS, handleRemoteMcp } from '../mcp/remote.js';
@@ -491,7 +497,7 @@ async function callWorkerAiWithFailover(
   maxOutputTokens = 2048,
   tenantAiKeys?: TenantAiKeyMap,
   tenantEmail?: string,
-  usageContext?: { store: EdgeD1Store; clock: Clock }
+  usageContext?: { store: EdgeD1Store; clock: Clock; ids: Ids }
 ): Promise<AiTurnResponse> {
   const tier = aiStatus.tier;
   const primaryInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys, tenantEmail);
@@ -511,6 +517,13 @@ async function callWorkerAiWithFailover(
         ? `Confirm personal BYOK pay-as-you-go billing in Settings or set ${prefix}_PAYG_CONFIRMED=true in Worker secrets.`
         : `Confirm an eligible free plan in Settings or set ${prefix}_FREE_PLAN_CONFIRMED=true in Worker secrets.`
     );
+  }
+  if (usageContext) {
+    assertWithinWeeklySpendCap(usageContext.store, usageContext.clock, {
+      tier,
+      timeZone: settings.timeZone,
+      provider: aiStatus.provider,
+    });
   }
 
   const fallbackIds = (envGet(env, 'AI_FALLBACK_PROVIDERS') ?? '')
@@ -555,13 +568,24 @@ async function callWorkerAiWithFailover(
           now: options.now,
         });
         if (usageContext) {
-          recordAiUsageEvent(usageContext.store, usageContext.clock, {
+          const recorded = recordAiUsageEvent(usageContext.store, usageContext.clock, {
             provider: turn.provider,
             model: turn.model,
             tier,
             usage: turn.usage,
             status: 'ok',
+            timeZone: settings.timeZone,
           });
+          if (recorded.crossedMilestonesUsd.length > 0) {
+            const weeklyFmt = `$${recorded.weeklySpendUsd.toFixed(2)}`;
+            for (const milestoneUsd of recorded.crossedMilestonesUsd) {
+              addActivity(usageContext.store, usageContext.clock, usageContext.ids, {
+                kind: 'ai.spend_milestone',
+                status: 'warning',
+                message: `Paid AI weekly spend reached $${milestoneUsd} milestone (estimated weekly total: ${weeklyFmt}).`,
+              });
+            }
+          }
         }
         return turn;
       } catch (err) {
@@ -571,6 +595,7 @@ async function callWorkerAiWithFailover(
             model: targetModel,
             tier,
             status: classifyAiErrorStatus(err),
+            timeZone: settings.timeZone,
           });
         }
         lastErr = err;
@@ -647,11 +672,12 @@ function mergeEdgeConnectionsIntoState(
     provider: ai.provider,
     model: ai.model,
     tier: ai.tier,
+    timeZone: settings.timeZone,
   });
   return {
     ...state,
     accounts: merged,
-    routines: listRoutines(store),
+    routines: listRoutines(store, clock.now()),
     aiKeyMeta: buildAiKeyMeta(env, tenantAiKeys, tenantEmail),
     aiUsage,
     app: {
@@ -863,7 +889,7 @@ async function syncTenantAsync(
 
   addActivity(store, clock, ids, {
     kind: 'sync',
-    status: warnings.length ? 'unknown' : 'success',
+    status: warnings.length ? 'warning' : 'success',
     message: warnings.length
       ? `Synced ${syncedAccounts} account(s) with ${warnings.length} warning(s).`
       : `Synced ${syncedAccounts} account(s) (${sourcesAdded} sources, ${calendarsFound} calendars).`,
@@ -1079,6 +1105,34 @@ const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
     description: 'Assign a category to an existing task.',
     parameters: { type: 'object', properties: { id: { type: 'string' }, category: { type: 'string' } }, required: ['id', 'category'] },
   },
+  {
+    name: 'schedule_task_list',
+    description: 'List the user’s saved Scheduled Tasks (routines) with frequency, timeOfDay, enabled, nextRunAt, and allowCalendarWrite.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'schedule_task_create',
+    description:
+      'Create a Scheduled Task (routine) on behalf of the user. Defaults allowCalendarWrite to false unless the user explicitly requested Calendar updates.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        prompt: { type: 'string' },
+        frequency: { type: 'string', description: 'One of: once, hourly, daily, weekdays, weekly, monthly' },
+        timeOfDay: { type: 'string', description: 'HH:MM in 24-hour format (e.g. 08:30)' },
+        runDate: { type: 'string', description: 'YYYY-MM-DD (required when frequency is once)' },
+        dayOfWeek: { type: 'number', description: '0 (Sun) to 6 (Sat) for weekly' },
+        dayOfMonth: { type: 'number', description: '1 to 31 for monthly' },
+        intervalHours: { type: 'number', description: '1 to 24 for hourly' },
+        timeZone: { type: 'string', description: 'Optional IANA time zone (defaults to user settings)' },
+        enabled: { type: 'boolean' },
+        allowCalendarWrite: { type: 'boolean', description: 'Defaults to false; set true only when explicitly requested' },
+        allowedConnectionIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['title', 'prompt', 'frequency'],
+    },
+  },
 ];
 
 const EDGE_AGENT_TOOLS: AiToolDefinition[] = [
@@ -1171,7 +1225,8 @@ async function runEdgeAgentCommand(
   ids: Ids,
   options: EdgeWorkerOptions,
   tenantAiKeys?: TenantAiKeyMap,
-  readOnlyExternal = false
+  readOnlyExternal = false,
+  allowCalendarWrite = false
 ): Promise<{
   message: ChatMessage;
   assistantMessage: ChatMessage;
@@ -1210,6 +1265,11 @@ async function runEdgeAgentCommand(
         : `Confirm an eligible free plan in Settings or set ${prefix}_FREE_PLAN_CONFIRMED=true in Worker secrets.`
     );
   }
+  assertWithinWeeklySpendCap(store, clock, {
+    tier: aiStatus.tier,
+    timeZone: settings.timeZone,
+    provider: aiStatus.provider,
+  });
 
   const allEdgeConnections = store.list<ConnectionView>('edge_connections').map(r => r.data);
   const activeConnections = allEdgeConnections.filter(a => a.status !== 'disconnected' && !a.paused);
@@ -1266,9 +1326,14 @@ async function runEdgeAgentCommand(
   };
   store.put('messages', userMsg.id, userMsg, null);
 
-  const availableTools = readOnlyExternal
-    ? EDGE_AGENT_TOOLS.filter(t => !EXTERNAL_WRITE_TOOL_NAMES.has(t.name))
-    : EDGE_AGENT_TOOLS;
+  const isExternalWriteBlocked = (toolName: string): boolean => {
+    if (!readOnlyExternal) return false;
+    if (allowCalendarWrite && toolName === 'calendar_upsert_event_live') return false;
+    if (toolName === 'schedule_task_create') return true;
+    return EXTERNAL_WRITE_TOOL_NAMES.has(toolName);
+  };
+
+  const availableTools = EDGE_AGENT_TOOLS.filter(t => !isExternalWriteBlocked(t.name));
 
   const history: AiMessage[] = [
     { role: 'system', content: EDGE_AGENT_SYSTEM_PROMPT },
@@ -1276,8 +1341,9 @@ async function runEdgeAgentCommand(
       ? [
           {
             role: 'system' as const,
-            content:
-              'UNATTENDED SCHEDULED RUN: External write tools (Calendar, Docs, Sheets, Google Tasks) are disabled. You may read Workspace data and create local OrbitDesk tasks or review-only drafts.',
+            content: allowCalendarWrite
+              ? 'UNATTENDED SCHEDULED RUN: Calendar updates on writable=true calendars are explicitly opted in for this task. All other external write tools (Docs, Sheets, Google Tasks) remain disabled. Gmail is strictly draft-only and Classroom is strictly read-only.'
+              : 'UNATTENDED SCHEDULED RUN: External write tools (Calendar, Docs, Sheets, Google Tasks) are disabled. You may read Workspace data and create local OrbitDesk tasks or review-only drafts.',
           },
         ]
       : []),
@@ -1368,6 +1434,21 @@ async function runEdgeAgentCommand(
 
   const attachmentSizeCache = new Map<string, number>();
 
+  const resolveAllowedConnectionId = (raw: unknown): string => {
+    const input = typeof raw === 'string' ? raw.trim() : '';
+    if (!input) return '';
+    if (allowedSet.has(input)) return input;
+    const lower = input.toLowerCase();
+    const byEmail = allEdgeConnections.find(
+      a => allowedSet.has(a.id) && a.email.trim().toLowerCase() === lower
+    );
+    if (byEmail) return byEmail.id;
+    throw new AppError(
+      'ACCOUNT_SCOPE_FORBIDDEN',
+      `Account "${input}" is not allowed for this conversation.`
+    );
+  };
+
   const resolveTargetConnections = (
     requestedIds: unknown,
     requiredAnyCaps: ConnectionView['capabilities']
@@ -1383,14 +1464,30 @@ async function runEdgeAgentCommand(
           .map(v => v.trim())
           .filter(Boolean)
       )];
-      const forbidden = cleanIds.filter(id => !allowedSet.has(id));
+      const resolvedIds: string[] = [];
+      const forbidden: string[] = [];
+      for (const idOrEmail of cleanIds) {
+        if (allowedSet.has(idOrEmail)) {
+          resolvedIds.push(idOrEmail);
+        } else {
+          const lower = idOrEmail.toLowerCase();
+          const byEmail = allEdgeConnections.find(
+            a => allowedSet.has(a.id) && a.email.trim().toLowerCase() === lower
+          );
+          if (byEmail) {
+            resolvedIds.push(byEmail.id);
+          } else {
+            forbidden.push(idOrEmail);
+          }
+        }
+      }
       if (forbidden.length > 0) {
         throw new AppError(
           'ACCOUNT_SCOPE_FORBIDDEN',
           `Account(s) not allowed for this conversation: ${forbidden.join(', ')}`
         );
       }
-      const reqSet = new Set(cleanIds);
+      const reqSet = new Set(resolvedIds);
       targets = activeAllowed.filter(a => reqSet.has(a.id));
     }
     return targets.filter(a => a.capabilities.some(cap => requiredAnyCaps.includes(cap)));
@@ -1428,7 +1525,7 @@ async function runEdgeAgentCommand(
         2048,
         tenantAiKeys,
         tenant.email,
-        { store, clock }
+        { store, clock, ids }
       );
     } catch (err) {
       if (round > 0 && err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
@@ -1457,17 +1554,21 @@ async function runEdgeAgentCommand(
       let summary = '';
       let status: AgentToolTrace['status'] = 'ok';
       try {
-        if (readOnlyExternal && EXTERNAL_WRITE_TOOL_NAMES.has(tc.name)) {
+        if (isExternalWriteBlocked(tc.name)) {
           throw new AppError(
             'TOOL_FORBIDDEN',
             `External write tool "${tc.name}" is disabled during unattended scheduled runs.`
           );
         }
         if (WORKSPACE_TOOL_NAMES.has(tc.name)) {
+          let effectiveArgs = args;
           if (typeof args.connectionId === 'string' && args.connectionId.trim()) {
-            const connId = args.connectionId.trim();
-            if (!allowedSet.has(connId) || !activeConnMap.has(connId)) {
-              throw new AppError('ACCOUNT_SCOPE_FORBIDDEN', `Account "${connId}" is not allowed for this conversation.`);
+            const connId = resolveAllowedConnectionId(args.connectionId);
+            if (!activeConnMap.has(connId)) {
+              throw new AppError('ACCOUNT_SCOPE_FORBIDDEN', `Account "${args.connectionId.trim()}" is not allowed for this conversation.`);
+            }
+            if (connId !== args.connectionId) {
+              effectiveArgs = { ...args, connectionId: connId };
             }
           }
           const remoteTool = REMOTE_TOOLS.find(t => t.name === tc.name)!;
@@ -1482,7 +1583,7 @@ async function runEdgeAgentCommand(
               fetchImpl: budgetedToolFetch,
               nowMs: nowFn(),
             },
-            args
+            effectiveArgs
           );
           summary = `Executed ${tc.name}`;
         } else if (tc.name === 'list_accounts') {
@@ -1557,11 +1658,12 @@ async function runEdgeAgentCommand(
             ? `Listed ${merged.length} Gmail message(s) (partial: checked ${accountsChecked.length}/${targets.length} account(s))`
             : `Listed ${merged.length} live Gmail message(s) across ${accountsChecked.length} account(s)`;
         } else if (tc.name === 'gmail_read_live') {
-          const connectionId = String(args.connectionId ?? '').trim();
+          const rawConnectionId = String(args.connectionId ?? '').trim();
           const messageId = String(args.messageId ?? '').trim();
-          if (!connectionId || !messageId) {
+          if (!rawConnectionId || !messageId) {
             throw new AppError('INVALID_INPUT', 'connectionId and messageId are required.');
           }
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
           const { accessToken, grant } = await getCachedToken(connectionId);
           if (!grant.capabilities.includes('mail.read')) {
             throw new AppError('CAPABILITY_REQUIRED', 'This account does not have mail.read permission.');
@@ -1579,12 +1681,13 @@ async function runEdgeAgentCommand(
           result = { ...message, untrustedExternalData: true };
           summary = `Read Gmail message "${message.subject}"`;
         } else if (tc.name === 'gmail_read_attachment') {
-          const connectionId = String(args.connectionId ?? '').trim();
+          const rawConnectionId = String(args.connectionId ?? '').trim();
           const messageId = String(args.messageId ?? '').trim();
           const attachmentId = String(args.attachmentId ?? '').trim();
-          if (!connectionId || !messageId || !attachmentId) {
+          if (!rawConnectionId || !messageId || !attachmentId) {
             throw new AppError('INVALID_INPUT', 'connectionId, messageId, and attachmentId are required.');
           }
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
           const filename = typeof args.filename === 'string' && args.filename.trim() ? args.filename.trim() : 'attachment';
           const mimeType = typeof args.mimeType === 'string' && args.mimeType.trim() ? args.mimeType.trim() : 'application/octet-stream';
           const { accessToken, grant } = await getCachedToken(connectionId);
@@ -1639,8 +1742,8 @@ async function runEdgeAgentCommand(
             summary = `Attachment "${decoded.filename}" returned metadata only`;
           }
         } else if (tc.name === 'gmail_create_draft') {
-          const connectionId = String(args.connectionId ?? '').trim();
-          if (!connectionId) throw new AppError('INVALID_INPUT', 'connectionId is required.');
+          const rawConnectionId = String(args.connectionId ?? '').trim();
+          if (!rawConnectionId) throw new AppError('INVALID_INPUT', 'connectionId is required.');
           const rawTo = Array.isArray(args.to)
             ? args.to.filter((x): x is string => typeof x === 'string')
             : typeof args.to === 'string'
@@ -1664,9 +1767,7 @@ async function runEdgeAgentCommand(
           const inReplyTo = typeof args.inReplyTo === 'string' ? args.inReplyTo.trim() : '';
           const references = typeof args.references === 'string' ? args.references.trim() : '';
 
-          if (!allowedSet.has(connectionId)) {
-            throw new AppError('ACCOUNT_SCOPE_FORBIDDEN', `Account "${connectionId}" is not allowed for this conversation.`);
-          }
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
           let tokenInfo: { accessToken: string; grant: GoogleGrantRecord } | undefined;
           let gmailDraftId: string | undefined;
           let gmailDraftUrl: string | undefined;
@@ -1848,8 +1949,9 @@ async function runEdgeAgentCommand(
           };
           summary = `Checked ${items.length} Classroom item(s) across ${accountsChecked.length} account(s)`;
         } else if (tc.name === 'calendar_list_events_live') {
-          const connectionId = String(args.connectionId ?? '').trim();
-          if (!connectionId) throw new AppError('INVALID_INPUT', 'connectionId is required.');
+          const rawConnectionId = String(args.connectionId ?? '').trim();
+          if (!rawConnectionId) throw new AppError('INVALID_INPUT', 'connectionId is required.');
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
           const { accessToken, grant } = await getCachedToken(connectionId);
           if (!grant.capabilities.includes('calendar.read') && !grant.capabilities.includes('calendar.write')) {
             throw new AppError('CAPABILITY_REQUIRED', 'This account does not have calendar.read permission.');
@@ -1870,11 +1972,12 @@ async function runEdgeAgentCommand(
           result = { connectionId, calendarId, events, count: events.length, untrustedExternalData: true };
           summary = `Listed ${events.length} live calendar event(s)`;
         } else if (tc.name === 'calendar_upsert_event_live') {
-          const connectionId = String(args.connectionId ?? '').trim();
+          const rawConnectionId = String(args.connectionId ?? '').trim();
           const calendarId = String(args.calendarId ?? '').trim();
-          if (!connectionId || !calendarId) {
+          if (!rawConnectionId || !calendarId) {
             throw new AppError('INVALID_INPUT', 'connectionId and calendarId are required.');
           }
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
           if (args.attendees || args.conferenceData != null || args.recurrence || args.recurringEventId) {
             throw new AppError('UNSUPPORTED_EVENT', 'Calendar writes cannot add guests, conferencing or recurrence.');
           }
@@ -2078,6 +2181,70 @@ async function runEdgeAgentCommand(
           const updated = taskSvc.edit(id, cur.version, { category: args.category as Task['category'] });
           result = { task: updated };
           summary = `Categorized "${updated.title}" as ${String(args.category)}`;
+        } else if (tc.name === 'schedule_task_list') {
+          const routines = listRoutines(store, clock.now()).map(r => ({
+            id: r.id,
+            title: r.title,
+            frequency: r.frequency,
+            timeOfDay: r.timeOfDay,
+            ...(r.dayOfWeek !== undefined ? { dayOfWeek: r.dayOfWeek } : {}),
+            ...(r.intervalHours !== undefined ? { intervalHours: r.intervalHours } : {}),
+            ...(r.runDate ? { runDate: r.runDate } : {}),
+            ...(r.dayOfMonth !== undefined ? { dayOfMonth: r.dayOfMonth } : {}),
+            timeZone: r.timeZone,
+            enabled: r.enabled,
+            allowCalendarWrite: r.allowCalendarWrite === true,
+            ...(r.nextRunAt ? { nextRunAt: r.nextRunAt } : {}),
+          }));
+          result = { tasks: routines, count: routines.length };
+          summary = `Listed ${routines.length} scheduled task(s)`;
+        } else if (tc.name === 'schedule_task_create') {
+          let scopedIds: string[] | undefined;
+          if (Array.isArray(args.allowedConnectionIds) && args.allowedConnectionIds.length > 0) {
+            scopedIds = [
+              ...new Set(
+                args.allowedConnectionIds
+                  .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                  .map(v => resolveAllowedConnectionId(v))
+              ),
+            ];
+          }
+          const routineInput: Record<string, unknown> = {
+            title: args.title,
+            prompt: args.prompt,
+            frequency: args.frequency,
+            ...(typeof args.timeOfDay === 'string' && args.timeOfDay.trim() ? { timeOfDay: args.timeOfDay.trim() } : {}),
+            ...(typeof args.runDate === 'string' && args.runDate.trim() ? { runDate: args.runDate.trim() } : {}),
+            ...(typeof args.dayOfWeek === 'number' ? { dayOfWeek: args.dayOfWeek } : {}),
+            ...(typeof args.dayOfMonth === 'number' ? { dayOfMonth: args.dayOfMonth } : {}),
+            ...(typeof args.intervalHours === 'number' ? { intervalHours: args.intervalHours } : {}),
+            ...(typeof args.timeZone === 'string' && args.timeZone.trim() ? { timeZone: args.timeZone.trim() } : {}),
+            ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+            allowCalendarWrite: args.allowCalendarWrite === true,
+            ...(scopedIds ? { allowedConnectionIds: scopedIds } : {}),
+          };
+          const saved = saveRoutine(store, clock, ids, routineInput, settings.timeZone);
+          const nextRunAt = saved.nextRunAt ?? computeNextRoutineRunIso(saved, clock.now());
+          addActivity(store, clock, ids, {
+            kind: 'routine.save',
+            status: 'success',
+            message: `Created scheduled task "${saved.title}" (${saved.frequency}${saved.timeOfDay ? ` at ${saved.timeOfDay}` : ''} ${saved.timeZone}).`,
+          });
+          result = {
+            id: saved.id,
+            title: saved.title,
+            frequency: saved.frequency,
+            timeOfDay: saved.timeOfDay,
+            ...(saved.runDate ? { runDate: saved.runDate } : {}),
+            ...(saved.intervalHours !== undefined ? { intervalHours: saved.intervalHours } : {}),
+            ...(saved.dayOfWeek !== undefined ? { dayOfWeek: saved.dayOfWeek } : {}),
+            ...(saved.dayOfMonth !== undefined ? { dayOfMonth: saved.dayOfMonth } : {}),
+            timeZone: saved.timeZone,
+            enabled: saved.enabled,
+            allowCalendarWrite: saved.allowCalendarWrite === true,
+            ...(nextRunAt ? { nextRunAt } : {}),
+          };
+          summary = `Created scheduled task "${saved.title}" (${saved.frequency})`;
         } else {
           throw new AppError('TOOL_FORBIDDEN', `Tool "${tc.name}" is not available.`);
         }
@@ -2181,6 +2348,8 @@ const SESSION_ONLY_RPC_COMMANDS = new Set([
   'ai.key.save',
   'ai.key.remove',
   'ai.usage.budget.save',
+  'ai.usage.week.reset',
+  'ai.usage.alerts.dismiss',
   'routine.save',
   'routine.delete',
   'routine.runNow',
@@ -2239,6 +2408,15 @@ async function handleApiRpc(
         ? (body.payload as Record<string, unknown>)
         : {},
   };
+
+  if (command.type === 'auth.logout') {
+    await revokeRequestAuth(request, env, nowFn());
+    return jsonResp(
+      { ok: true, value: { ok: true } },
+      200,
+      { 'set-cookie': clearSessionCookieHeader(env) }
+    );
+  }
 
   // Explicit human-only boundary: MCP / Bearer tokens may NEVER send email, mutate BYOK keys, or manage/run routines via /api/rpc.
   if (SESSION_ONLY_RPC_COMMANDS.has(command.type) && auth.source !== 'cookie') {
@@ -2331,6 +2509,7 @@ async function handleApiRpc(
         provider: aiStatus.provider,
         model: aiStatus.model,
         tier: aiStatus.tier,
+        timeZone: settings.timeZone,
       });
       rpcResult = {
         ok: true,
@@ -2345,11 +2524,53 @@ async function handleApiRpc(
         provider: aiStatus.provider,
         model: aiStatus.model,
         tier: aiStatus.tier,
+        timeZone: settings.timeZone,
       });
       addActivity(store, clock, ids, {
         kind: 'ai.usage.budget.save',
         status: 'success',
-        message: 'Updated AI usage soft budget limits.',
+        message: 'Updated AI usage budget and spending cap limits.',
+      });
+      rpcResult = {
+        ok: true,
+        value,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+      };
+    } else if (command.type === 'ai.usage.week.reset') {
+      const settings = readSettingsFromStore(store);
+      const aiStatus = buildAiStatus(env, settings, tenantAiKeys, auth.tenant.email);
+      const resetRes = resetWeeklySpend(store, clock, settings.timeZone);
+      const value = buildAiUsageSummary(store, clock, {
+        provider: aiStatus.provider,
+        model: aiStatus.model,
+        tier: aiStatus.tier,
+        timeZone: settings.timeZone,
+      });
+      addActivity(store, clock, ids, {
+        kind: 'ai.usage.week.reset',
+        status: 'success',
+        message: `Reset weekly AI spend counter for ${resetRes.weekKey} to $0.00.`,
+      });
+      rpcResult = {
+        ok: true,
+        value,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+      };
+    } else if (command.type === 'ai.usage.alerts.dismiss') {
+      const settings = readSettingsFromStore(store);
+      const aiStatus = buildAiStatus(env, settings, tenantAiKeys, auth.tenant.email);
+      const alertId =
+        typeof command.payload.alertId === 'string' && command.payload.alertId.trim()
+          ? command.payload.alertId.trim()
+          : typeof command.payload.id === 'string' && command.payload.id.trim()
+            ? command.payload.id.trim()
+            : undefined;
+      dismissSpendAlerts(store, alertId);
+      const value = buildAiUsageSummary(store, clock, {
+        provider: aiStatus.provider,
+        model: aiStatus.model,
+        tier: aiStatus.tier,
+        timeZone: settings.timeZone,
       });
       rpcResult = {
         ok: true,
@@ -2414,7 +2635,9 @@ async function handleApiRpc(
           clock,
           ids,
           options,
-          tenantAiKeys
+          tenantAiKeys,
+          true,
+          routine.allowCalendarWrite === true
         );
         const summary = scrubKey(res.assistantMessage.text, env, tenantAiKeys).slice(0, 280);
         const updated = recordRoutineOutcome(store, clock, routine.id, {
@@ -2521,7 +2744,7 @@ async function handleApiRpc(
         1200,
         tenantAiKeys,
         auth.tenant.email,
-        { store, clock }
+        { store, clock, ids }
       );
       let rawJson: unknown;
       try {
@@ -3132,8 +3355,9 @@ export async function handleEdgeScheduled(
         (env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'unknown@local' : env.OWNER_EMAIL || 'owner@local');
 
       // Run at most 1 due scheduled routine FIRST (skipping full syncTenantAsync on that tick)
-      // to protect the shared per-invocation subrequest budget. Unattended runs forbid external writes.
-      const dueRoutines = listRoutines(store).filter(r => isRoutineDue(r, clock.now()));
+      // to protect the shared per-invocation subrequest budget. Unattended runs forbid external writes
+      // except Calendar when explicitly opted in via allowCalendarWrite.
+      const dueRoutines = listRoutines(store, clock.now()).filter(r => isRoutineDue(r, clock.now()));
       if (dueRoutines.length > 0) {
         const routine = dueRoutines[0];
         const dateKey = localDateKeyAndClock(clock.now(), routine.timeZone).dateKey;
@@ -3146,7 +3370,7 @@ export async function handleEdgeScheduled(
           });
           addActivity(store, clock, ids, {
             kind: 'routine.run',
-            status: 'unknown',
+            status: 'warning',
             message: `Skipped routine "${routine.title}" (AI not configured).`,
           });
         } else {
@@ -3176,7 +3400,8 @@ export async function handleEdgeScheduled(
               ids,
               cronBudgetedOptions,
               tenantAiKeys,
-              true
+              true,
+              routine.allowCalendarWrite === true
             );
             recordRoutineOutcome(store, clock, routine.id, {
               dateKey,

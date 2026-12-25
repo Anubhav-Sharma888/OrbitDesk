@@ -12,6 +12,8 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -21,7 +23,10 @@ import android.os.Looper;
 import android.os.Message;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -29,6 +34,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
@@ -39,11 +45,13 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -57,6 +65,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,19 +79,23 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * OrbitDesk Android WebView wrapper with:
- * - Android 16 (API 36) edge-to-edge WindowInsets padding (zero overlap with status/nav bars).
+ * - Android 15/16 (API 35-36) edge-to-edge WindowInsets padding + WebView-synced system bar polarity.
  * - Slim non-overlapping native top strip shown ONLY in offline demo mode.
  * - Real Chrome Custom Tabs + orbitdesk://auth OAuth 2.1 + mandatory PKCE (S256).
- * - Android Keystore AES-256-GCM encrypted token storage (zero plaintext tokens in prefs).
+ * - 30-day silent refresh token exchange (single-flight, encrypted via Android Keystore AES-256-GCM).
+ * - Quiet Studio Saved Servers picker (up to 10 HTTPS servers, inline validation, 1-tap switching).
  * - window.OrbitDeskNative JS bridge for seamless web UI integration.
  */
 public class MainActivity extends Activity {
     private static final String PREFS = "orbitdesk_prefs";
     private static final String KEY_SERVER_URL = "server_url";
+    private static final String KEY_SAVED_SERVERS = "saved_servers_json";
+    private static final String KEY_THEME_MODE = "theme_mode";
     private static final String KEY_PKCE_VERIFIER = "pkce_verifier";
     private static final String KEY_PKCE_STATE = "pkce_state";
     private static final String KEY_ACCESS_ENC = "access_token_enc";
     private static final String KEY_ACCESS_IV = "access_token_iv";
+    private static final String KEY_ACCESS_EXPIRES_AT = "access_token_expires_at";
     private static final String KEY_REFRESH_ENC = "refresh_token_enc";
     private static final String KEY_REFRESH_IV = "refresh_token_iv";
     private static final String KEYSTORE_ALIAS = "orbitdesk_token_key_v1";
@@ -91,27 +106,35 @@ public class MainActivity extends Activity {
     private static final String LOCAL_DEMO_URL = "file:///android_asset/orbitdesk.html";
     private static final String LOCAL_DEMO_PATH = "/android_asset/orbitdesk.html";
 
+    private static final long DEFAULT_ACCESS_TTL_SECONDS = 3600L;
+    private static final long REFRESH_LEAD_MS = 5L * 60L * 1000L;
+    private static final int MAX_SAVED_SERVERS = 10;
+
     // Quiet Studio palette
     private static final int COLOR_LIGHT_BG = Color.parseColor("#FAF9F7");
     private static final int COLOR_LIGHT_INK = Color.parseColor("#171614");
     private static final int COLOR_LIGHT_MUTED = Color.parseColor("#5A5750");
     private static final int COLOR_LIGHT_SURFACE = Color.parseColor("#FFFFFF");
     private static final int COLOR_LIGHT_LINE = Color.parseColor("#D3CFC4");
+    private static final int COLOR_LIGHT_ACTIVE_BG = Color.parseColor("#F3EFE8");
     private static final int COLOR_DARK_BG = Color.parseColor("#111110");
     private static final int COLOR_DARK_INK = Color.parseColor("#F2F0EA");
     private static final int COLOR_DARK_MUTED = Color.parseColor("#A8A49B");
     private static final int COLOR_DARK_SURFACE = Color.parseColor("#181816");
     private static final int COLOR_DARK_LINE = Color.parseColor("#2E2D29");
+    private static final int COLOR_DARK_ACTIVE_BG = Color.parseColor("#23221F");
     private static final int COLOR_ACCENT = Color.parseColor("#C2412D");
-    private static final int COLOR_ACCENT_DARK = Color.parseColor("#E0644E");
+    private static final int COLOR_ACCENT_DARK = Color.parseColor("#C44530");
+    private static final int COLOR_ERROR_DARK = Color.parseColor("#E0644E");
     private static final int COLOR_DEMO_BG_LIGHT = Color.parseColor("#FBF5E8");
     private static final int COLOR_DEMO_FG_LIGHT = Color.parseColor("#7C4B05");
     private static final int COLOR_DEMO_BG_DARK = Color.parseColor("#2A2315");
     private static final int COLOR_DEMO_FG_DARK = Color.parseColor("#F2D29B");
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final SecureRandom secureRandom = new SecureRandom();
+    private final Object refreshLock = new Object();
 
     private LinearLayout rootLayout;
     private WebView webView;
@@ -121,12 +144,34 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private OnBackInvokedCallback backCallback;
     private volatile String lastCommittedOrigin = "";
+    private volatile String webThemeOverride = null;
+    private volatile boolean authCallbackInProgress = false;
+
+    private static final class SavedServer {
+        final String label;
+        final String url;
+        final long lastUsed;
+
+        SavedServer(String label, String url, long lastUsed) {
+            this.label = label;
+            this.url = url;
+            this.lastUsed = lastUsed;
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+
+        String savedTheme = prefs.getString(KEY_THEME_MODE, "");
+        if ("dark".equals(savedTheme) || "light".equals(savedTheme)) {
+            webThemeOverride = savedTheme;
+        }
+
+        // Auto-migrate existing KEY_SERVER_URL into Saved Servers on first launch.
+        loadSavedServers();
 
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
@@ -160,7 +205,7 @@ public class MainActivity extends Activity {
         demoBar.setPadding(dp(14), dp(8), dp(14), dp(8));
 
         demoLabel = new TextView(this);
-        demoLabel.setText("Offline demo · Sample data");
+        demoLabel.setText("Offline demo \u00b7 Sample data");
         demoLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -199,6 +244,10 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                if (isFinishing() || isDestroyed()) {
+                    result.cancel();
+                    return true;
+                }
                 AlertDialog dialog = new AlertDialog.Builder(MainActivity.this, dialogThemeResId())
                         .setMessage(message)
                         .setPositiveButton("OK", (d, w) -> result.confirm())
@@ -211,6 +260,10 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                if (isFinishing() || isDestroyed()) {
+                    result.cancel();
+                    return true;
+                }
                 AlertDialog dialog = new AlertDialog.Builder(MainActivity.this, dialogThemeResId())
                         .setMessage(message)
                         .setPositiveButton("OK", (d, w) -> result.confirm())
@@ -289,6 +342,7 @@ public class MainActivity extends Activity {
 
         setContentView(rootLayout);
         // Apply status & navigation bar icon polarity and insets AFTER setContentView attaches DecorView (Android 16 safe).
+        applySystemBarsPolarity();
         rootLayout.post(() -> {
             applySystemBarsPolarity();
             rootLayout.requestApplyInsets();
@@ -300,7 +354,16 @@ public class MainActivity extends Activity {
                 && "orbitdesk".equalsIgnoreCase(launchIntent.getData().getScheme())) {
             handleAuthCallback(launchIntent.getData());
         } else {
+            triggerProactiveRefreshIfNeeded();
             loadCurrentTarget();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!authCallbackInProgress) {
+            triggerProactiveRefreshIfNeeded();
         }
     }
 
@@ -333,8 +396,28 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            backCallback = null;
         }
+        mainHandler.removeCallbacksAndMessages(null);
         executor.shutdownNow();
+        if (webView != null) {
+            try {
+                webView.stopLoading();
+                webView.setWebChromeClient(null);
+                webView.setWebViewClient(new WebViewClient());
+                webView.removeJavascriptInterface("OrbitDeskNative");
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                if (parent != null) {
+                    parent.removeView(webView);
+                }
+                webView.removeAllViews();
+                webView.destroy();
+            } catch (Exception ignored) {
+                // Best-effort cleanup during Activity teardown
+            } finally {
+                webView = null;
+            }
+        }
         super.onDestroy();
     }
 
@@ -356,6 +439,9 @@ public class MainActivity extends Activity {
     }
 
     private boolean isDarkMode() {
+        String override = webThemeOverride;
+        if ("dark".equals(override)) return true;
+        if ("light".equals(override)) return false;
         int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return nightMask == Configuration.UI_MODE_NIGHT_YES;
     }
@@ -369,6 +455,9 @@ public class MainActivity extends Activity {
     private void applyThemeColors() {
         boolean dark = isDarkMode();
         int bg = dark ? COLOR_DARK_BG : COLOR_LIGHT_BG;
+        if (getWindow() != null) {
+            getWindow().setBackgroundDrawable(new ColorDrawable(bg));
+        }
         if (rootLayout != null) {
             rootLayout.setBackgroundColor(bg);
         }
@@ -382,14 +471,21 @@ public class MainActivity extends Activity {
             demoLabel.setTextColor(dark ? COLOR_DEMO_FG_DARK : COLOR_DEMO_FG_LIGHT);
         }
         if (connectBtn != null) {
-            connectBtn.setTextColor(dark ? COLOR_ACCENT_DARK : COLOR_ACCENT);
+            connectBtn.setTextColor(dark ? COLOR_ERROR_DARK : COLOR_ACCENT);
         }
     }
 
     @SuppressWarnings("deprecation")
     private void applySystemBarsPolarity() {
+        if (getWindow() == null) return;
         boolean dark = isDarkMode();
         int barColor = dark ? COLOR_DARK_BG : COLOR_LIGHT_BG;
+        getWindow().setBackgroundDrawable(new ColorDrawable(barColor));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Prevent Android 10-16 from painting a translucent light scrim behind 3-button nav icons.
+            getWindow().setNavigationBarContrastEnforced(false);
+            getWindow().setStatusBarContrastEnforced(false);
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             getWindow().setStatusBarColor(barColor);
             getWindow().setNavigationBarColor(barColor);
@@ -409,10 +505,17 @@ public class MainActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             flags = dark ? (flags & ~lightFlags) : (flags | lightFlags);
             decor.setSystemUiVisibility(flags);
+        } else {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            flags = dark ? (flags & ~lightFlags) : (flags | lightFlags);
+            decor.setSystemUiVisibility(flags);
         }
     }
 
     private void loadCurrentTarget() {
+        if (webView == null || isFinishing() || isDestroyed()) return;
         String saved = prefs.getString(KEY_SERVER_URL, "");
         lastCommittedOrigin = "";
         if (isValidHttpsUrl(saved)) {
@@ -424,97 +527,528 @@ public class MainActivity extends Activity {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Saved Servers persistence (JSON array in orbitdesk_prefs, max 10 entries)
+    // -------------------------------------------------------------------------
+
+    private List<SavedServer> loadSavedServers() {
+        List<SavedServer> list = new ArrayList<>();
+        boolean hasSavedKey = prefs.contains(KEY_SAVED_SERVERS);
+        String raw = prefs.getString(KEY_SAVED_SERVERS, "");
+        if (!raw.isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.optJSONObject(i);
+                    if (obj == null) continue;
+                    String url = stripTrailingSlash(obj.optString("url", ""));
+                    if (!isValidHttpsUrl(url)) continue;
+                    if (containsServerUrl(list, url)) continue;
+                    String label = obj.optString("label", "").trim();
+                    if (label.isEmpty()) label = deriveDefaultServerLabel(url);
+                    long lastUsed = obj.optLong("lastUsed", 0L);
+                    list.add(new SavedServer(label, url, lastUsed));
+                }
+            } catch (Exception ignored) {
+                // Fall back to empty / migrated list on corrupt JSON
+            }
+        }
+
+        // Auto-migrate existing KEY_SERVER_URL on first read so upgrading users see their server immediately.
+        if (!hasSavedKey) {
+            String currentUrl = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
+            if (isValidHttpsUrl(currentUrl) && !containsServerUrl(list, currentUrl)) {
+                list.add(new SavedServer(
+                        deriveDefaultServerLabel(currentUrl),
+                        currentUrl,
+                        System.currentTimeMillis()
+                ));
+            }
+            saveSavedServers(list);
+        }
+
+        Collections.sort(list, (a, b) -> Long.compare(b.lastUsed, a.lastUsed));
+        if (list.size() > MAX_SAVED_SERVERS) {
+            list = new ArrayList<>(list.subList(0, MAX_SAVED_SERVERS));
+            saveSavedServers(list);
+        }
+        return list;
+    }
+
+    private void saveSavedServers(List<SavedServer> list) {
+        JSONArray arr = new JSONArray();
+        int count = Math.min(list.size(), MAX_SAVED_SERVERS);
+        for (int i = 0; i < count; i++) {
+            SavedServer item = list.get(i);
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("label", item.label);
+                obj.put("url", item.url);
+                obj.put("lastUsed", item.lastUsed);
+                arr.put(obj);
+            } catch (Exception ignored) {
+                // Skip invalid entry
+            }
+        }
+        prefs.edit().putString(KEY_SAVED_SERVERS, arr.toString()).apply();
+    }
+
+    private void upsertSavedServer(String label, String rawUrl) {
+        String url = stripTrailingSlash(rawUrl);
+        if (!isValidHttpsUrl(url)) return;
+        List<SavedServer> list = loadSavedServers();
+        String existingLabel = "";
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (sameServerUrl(list.get(i).url, url)) {
+                if (existingLabel.isEmpty()) {
+                    existingLabel = list.get(i).label;
+                }
+                list.remove(i);
+            }
+        }
+        String resolvedLabel = label != null ? label.trim() : "";
+        if (resolvedLabel.isEmpty()) {
+            resolvedLabel = !existingLabel.isEmpty() ? existingLabel : deriveDefaultServerLabel(url);
+        }
+        list.add(0, new SavedServer(resolvedLabel, url, System.currentTimeMillis()));
+        if (list.size() > MAX_SAVED_SERVERS) {
+            list = new ArrayList<>(list.subList(0, MAX_SAVED_SERVERS));
+        }
+        saveSavedServers(list);
+    }
+
+    private void removeSavedServer(String rawUrl) {
+        String url = stripTrailingSlash(rawUrl);
+        List<SavedServer> list = loadSavedServers();
+        boolean changed = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (sameServerUrl(list.get(i).url, url)) {
+                list.remove(i);
+                changed = true;
+            }
+        }
+        if (changed) {
+            saveSavedServers(list);
+        }
+    }
+
+    private static boolean containsServerUrl(List<SavedServer> list, String url) {
+        for (SavedServer item : list) {
+            if (sameServerUrl(item.url, url)) return true;
+        }
+        return false;
+    }
+
+    private static boolean sameServerUrl(String a, String b) {
+        String na = normalizeServerComparable(a);
+        String nb = normalizeServerComparable(b);
+        return !na.isEmpty() && na.equals(nb);
+    }
+
+    private static String normalizeServerComparable(String raw) {
+        String cleaned = stripTrailingSlash(raw);
+        String origin = normalizeHttpsOrigin(cleaned);
+        if (origin.isEmpty()) return "";
+        try {
+            Uri uri = Uri.parse(cleaned);
+            String path = uri.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                return origin;
+            }
+            return origin + stripTrailingSlash(path);
+        } catch (Exception e) {
+            return origin;
+        }
+    }
+
+    private static String deriveDefaultServerLabel(String url) {
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost();
+            if (host != null && !host.isEmpty()) {
+                String lower = host.toLowerCase(Locale.ROOT);
+                return lower.startsWith("www.") ? lower.substring(4) : lower;
+            }
+        } catch (Exception ignored) {
+            // Fall through
+        }
+        return "OrbitDesk Server";
+    }
+
+    private static String formatHostSummary(String url) {
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
+            int port = uri.getPort();
+            String path = uri.getPath();
+            StringBuilder sb = new StringBuilder(host);
+            if (port > 0 && port != 443) {
+                sb.append(':').append(port);
+            }
+            if (path != null && !path.isEmpty() && !"/".equals(path)) {
+                sb.append(stripTrailingSlash(path));
+            }
+            if (sb.length() > 0) return sb.toString();
+        } catch (Exception ignored) {
+            // Fall through
+        }
+        return url;
+    }
+
+    private void connectToServer(String label, String rawUrl) {
+        String candidate = stripTrailingSlash(rawUrl);
+        if (!isValidHttpsUrl(candidate)) return;
+        String previousOrigin = normalizeHttpsOrigin(prefs.getString(KEY_SERVER_URL, ""));
+        String nextOrigin = normalizeHttpsOrigin(candidate);
+        boolean sameOrigin = !previousOrigin.isEmpty() && previousOrigin.equals(nextOrigin);
+        if (!sameOrigin) {
+            synchronized (refreshLock) {
+                clearStoredTokens();
+            }
+        }
+        upsertSavedServer(label, candidate);
+        prefs.edit().putString(KEY_SERVER_URL, candidate).apply();
+        triggerProactiveRefreshIfNeeded();
+        loadCurrentTarget();
+    }
+
+    private String validateServerUrlError(String candidate) {
+        if (candidate.isEmpty()) {
+            return "Enter an https:// server URL or choose a saved server above.";
+        }
+        if (candidate.toLowerCase(Locale.ROOT).startsWith("http://")) {
+            return "Only https:// URLs are allowed (http:// is blocked).";
+        }
+        try {
+            Uri parsed = Uri.parse(candidate);
+            if (!"https".equalsIgnoreCase(parsed.getScheme())) {
+                return "Server URL must start with https://.";
+            }
+            if (hasUserInfo(parsed)) {
+                return "Server URL must not include embedded credentials (@).";
+            }
+        } catch (Exception ignored) {
+            return "Enter a valid https:// server URL.";
+        }
+        if (!isValidHttpsUrl(candidate)) {
+            return "Enter a valid https:// server URL (e.g. https://your-worker.workers.dev).";
+        }
+        return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Quiet Studio Saved Servers Picker Dialog
+    // -------------------------------------------------------------------------
+
     private void showServerDialog() {
+        if (isFinishing() || isDestroyed()) return;
         boolean dark = isDarkMode();
         int ink = dark ? COLOR_DARK_INK : COLOR_LIGHT_INK;
         int muted = dark ? COLOR_DARK_MUTED : COLOR_LIGHT_MUTED;
         int surface = dark ? COLOR_DARK_SURFACE : COLOR_LIGHT_SURFACE;
+        int activeSurface = dark ? COLOR_DARK_ACTIVE_BG : COLOR_LIGHT_ACTIVE_BG;
         int line = dark ? COLOR_DARK_LINE : COLOR_LIGHT_LINE;
+        int accent = dark ? COLOR_ACCENT_DARK : COLOR_ACCENT;
+        int errorColor = dark ? COLOR_ERROR_DARK : COLOR_ACCENT;
+
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
 
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(24), dp(12), dp(24), dp(8));
-
-        TextView msg = new TextView(this);
-        msg.setText("Enter your HTTPS Cloudflare Workers (recommended) or Apps Script Web App URL. Sign-in uses Chrome Custom Tabs + PKCE.");
-        msg.setTextColor(muted);
-        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        msg.setLineSpacing(0f, 1.3f);
-        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        msgLp.bottomMargin = dp(16);
-        container.addView(msg, msgLp);
-
-        TextView label = new TextView(this);
-        label.setText("Server URL");
-        label.setTextColor(ink);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        labelLp.bottomMargin = dp(6);
-        container.addView(label, labelLp);
-
-        final EditText input = new EditText(this);
-        input.setHint("https://your-worker.workers.dev");
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        input.setSingleLine(false);
-        input.setMinLines(1);
-        input.setMaxLines(4);
-        input.setHorizontallyScrolling(false);
-        input.setGravity(Gravity.TOP | Gravity.START);
-        input.setTextColor(ink);
-        input.setHintTextColor(muted);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        input.setText(prefs.getString(KEY_SERVER_URL, ""));
-        GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setColor(surface);
-        inputBg.setCornerRadius(dp(8));
-        inputBg.setStroke(dp(1), line);
-        input.setBackground(inputBg);
-        input.setPadding(dp(12), dp(12), dp(12), dp(12));
-        container.addView(input, new LinearLayout.LayoutParams(
+        container.setPadding(dp(20), dp(12), dp(20), dp(8));
+        scrollView.addView(container, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        AlertDialog dialog = new AlertDialog.Builder(this, dialogThemeResId())
-                .setTitle("OrbitDesk Live Server")
-                .setView(container)
-                .setPositiveButton("Connect", (d, w) -> {
-                    String raw = input.getText() != null ? input.getText().toString() : "";
-                    String candidate = stripTrailingSlash(raw.replace("\r", "").replace("\n", "").trim());
-                    if (candidate.isEmpty()) {
-                        clearStoredTokens();
-                        prefs.edit().remove(KEY_SERVER_URL).apply();
-                        loadCurrentTarget();
-                        return;
-                    }
-                    if (!isValidHttpsUrl(candidate)) {
-                        Toast.makeText(this, "Only valid https:// URLs are allowed.", Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    clearStoredTokens();
-                    prefs.edit().putString(KEY_SERVER_URL, candidate).apply();
-                    loadCurrentTarget();
-                })
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Switch saved HTTPS servers in one tap or add a new deployment. Sign-in uses Chrome Custom Tabs + PKCE.");
+        subtitle.setTextColor(muted);
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        subtitle.setLineSpacing(0f, 1.3f);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        subLp.bottomMargin = dp(14);
+        container.addView(subtitle, subLp);
+
+        final TextView savedHeader = new TextView(this);
+        savedHeader.setText("SAVED SERVERS");
+        savedHeader.setTextColor(muted);
+        savedHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        savedHeader.setLetterSpacing(0.08f);
+        LinearLayout.LayoutParams savedHeaderLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        savedHeaderLp.bottomMargin = dp(8);
+        container.addView(savedHeader, savedHeaderLp);
+
+        final LinearLayout savedListContainer = new LinearLayout(this);
+        savedListContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        listLp.bottomMargin = dp(14);
+        container.addView(savedListContainer, listLp);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(line);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))
+        );
+        divLp.bottomMargin = dp(14);
+        container.addView(divider, divLp);
+
+        TextView addHeader = new TextView(this);
+        addHeader.setText("ADD SERVER");
+        addHeader.setTextColor(muted);
+        addHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        addHeader.setLetterSpacing(0.08f);
+        LinearLayout.LayoutParams addHeaderLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        addHeaderLp.bottomMargin = dp(8);
+        container.addView(addHeader, addHeaderLp);
+
+        TextView nameLabel = new TextView(this);
+        nameLabel.setText("Label (optional)");
+        nameLabel.setTextColor(ink);
+        nameLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams nameLabelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        nameLabelLp.bottomMargin = dp(6);
+        container.addView(nameLabel, nameLabelLp);
+
+        final EditText labelInput = new EditText(this);
+        labelInput.setHint("e.g. Personal Worker");
+        labelInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        labelInput.setSingleLine(true);
+        labelInput.setTextColor(ink);
+        labelInput.setHintTextColor(muted);
+        labelInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        labelInput.setBackground(makeRoundedBorderDrawable(surface, line, dp(8)));
+        labelInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams labelInputLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        labelInputLp.bottomMargin = dp(12);
+        container.addView(labelInput, labelInputLp);
+
+        TextView urlLabel = new TextView(this);
+        urlLabel.setText("Server URL");
+        urlLabel.setTextColor(ink);
+        urlLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams urlLabelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        urlLabelLp.bottomMargin = dp(6);
+        container.addView(urlLabel, urlLabelLp);
+
+        final EditText urlInput = new EditText(this);
+        urlInput.setHint("https://your-worker.workers.dev");
+        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        urlInput.setSingleLine(false);
+        urlInput.setMinLines(1);
+        urlInput.setMaxLines(3);
+        urlInput.setHorizontallyScrolling(false);
+        urlInput.setGravity(Gravity.TOP | Gravity.START);
+        urlInput.setTextColor(ink);
+        urlInput.setHintTextColor(muted);
+        urlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        urlInput.setBackground(makeRoundedBorderDrawable(surface, line, dp(8)));
+        urlInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        container.addView(urlInput, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        final TextView inlineError = new TextView(this);
+        inlineError.setTextColor(errorColor);
+        inlineError.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        inlineError.setVisibility(View.GONE);
+        LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        errLp.topMargin = dp(6);
+        container.addView(inlineError, errLp);
+
+        urlInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (inlineError.getVisibility() == View.VISIBLE) {
+                    inlineError.setVisibility(View.GONE);
+                    inlineError.setText("");
+                    urlInput.setBackground(makeRoundedBorderDrawable(surface, line, dp(8)));
+                }
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {}
+        });
+
+        final AlertDialog dialog = new AlertDialog.Builder(this, dialogThemeResId())
+                .setTitle("OrbitDesk Servers")
+                .setView(scrollView)
+                .setPositiveButton("Add & Connect", null)
                 .setNeutralButton("Offline Demo", (d, w) -> {
-                    clearStoredTokens();
+                    synchronized (refreshLock) {
+                        clearStoredTokens();
+                    }
                     prefs.edit().remove(KEY_SERVER_URL).apply();
                     loadCurrentTarget();
                 })
                 .setNegativeButton("Cancel", null)
                 .create();
 
+        final Runnable[] rebuildRef = new Runnable[1];
+        rebuildRef[0] = () -> {
+            savedListContainer.removeAllViews();
+            List<SavedServer> servers = loadSavedServers();
+            String activeUrl = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
+            boolean hasAny = !servers.isEmpty();
+            savedHeader.setVisibility(hasAny ? View.VISIBLE : View.GONE);
+            savedListContainer.setVisibility(hasAny ? View.VISIBLE : View.GONE);
+            divider.setVisibility(hasAny ? View.VISIBLE : View.GONE);
+
+            for (int i = 0; i < servers.size(); i++) {
+                final SavedServer server = servers.get(i);
+                final boolean isActive = sameServerUrl(server.url, activeUrl);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setMinimumHeight(dp(50));
+                row.setBackground(makeRoundedBorderDrawable(
+                        isActive ? activeSurface : surface,
+                        isActive ? accent : line,
+                        dp(8)
+                ));
+                row.setPadding(dp(12), dp(8), dp(6), dp(8));
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                if (i < servers.size() - 1) {
+                    rowLp.bottomMargin = dp(8);
+                }
+
+                LinearLayout textCol = new LinearLayout(this);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+                textCol.setClickable(true);
+                textCol.setFocusable(true);
+                textCol.setOnClickListener(v -> {
+                    connectToServer(server.label, server.url);
+                    dialog.dismiss();
+                });
+
+                LinearLayout titleRow = new LinearLayout(this);
+                titleRow.setOrientation(LinearLayout.HORIZONTAL);
+                titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView serverName = new TextView(this);
+                serverName.setText(server.label);
+                serverName.setTextColor(ink);
+                serverName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                serverName.setTypeface(null, isActive ? Typeface.BOLD : Typeface.NORMAL);
+                serverName.setSingleLine(true);
+                serverName.setEllipsize(TextUtils.TruncateAt.END);
+                titleRow.addView(serverName, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ));
+
+                if (isActive) {
+                    TextView activeBadge = new TextView(this);
+                    activeBadge.setText("Active");
+                    activeBadge.setTextColor(accent);
+                    activeBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    activeBadge.setTypeface(null, Typeface.BOLD);
+                    LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    badgeLp.leftMargin = dp(8);
+                    titleRow.addView(activeBadge, badgeLp);
+                }
+
+                textCol.addView(titleRow, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
+
+                TextView hostText = new TextView(this);
+                hostText.setText(formatHostSummary(server.url));
+                hostText.setTextColor(muted);
+                hostText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                hostText.setSingleLine(true);
+                hostText.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                hostLp.topMargin = dp(2);
+                textCol.addView(hostText, hostLp);
+
+                row.addView(textCol, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ));
+
+                TextView removeBtn = new TextView(this);
+                removeBtn.setText("\u00d7");
+                removeBtn.setContentDescription("Remove " + server.label);
+                removeBtn.setTextColor(muted);
+                removeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                removeBtn.setGravity(Gravity.CENTER);
+                removeBtn.setClickable(true);
+                removeBtn.setFocusable(true);
+                removeBtn.setOnClickListener(v -> {
+                    removeSavedServer(server.url);
+                    rebuildRef[0].run();
+                });
+                LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                removeLp.leftMargin = dp(4);
+                row.addView(removeBtn, removeLp);
+
+                savedListContainer.addView(row, rowLp);
+            }
+        };
+        rebuildRef[0].run();
+
         dialog.show();
         if (dialog.getWindow() != null) {
             GradientDrawable dialogBg = new GradientDrawable();
-            dialogBg.setColor(dark ? COLOR_DARK_SURFACE : COLOR_LIGHT_BG);
+            dialogBg.setColor(dark ? COLOR_DARK_BG : COLOR_LIGHT_BG);
             dialogBg.setCornerRadius(dp(14));
             dialogBg.setStroke(dp(1), line);
             dialog.getWindow().setBackgroundDrawable(dialogBg);
         }
         styleDialogButtons(dialog, dark);
+
+        // Keep dialog open on validation error and show inline red error message instead of toasting.
+        Button posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (posBtn != null) {
+            posBtn.setOnClickListener(v -> {
+                String rawUrl = urlInput.getText() != null ? urlInput.getText().toString() : "";
+                String candidate = stripTrailingSlash(rawUrl.replace("\r", "").replace("\n", "").trim());
+                String err = validateServerUrlError(candidate);
+                if (err != null) {
+                    inlineError.setText(err);
+                    inlineError.setVisibility(View.VISIBLE);
+                    urlInput.setBackground(makeRoundedBorderDrawable(surface, errorColor, dp(8)));
+                    urlInput.requestFocus();
+                    return;
+                }
+                String labelText = labelInput.getText() != null ? labelInput.getText().toString().trim() : "";
+                connectToServer(labelText, candidate);
+                dialog.dismiss();
+            });
+        }
+    }
+
+    private GradientDrawable makeRoundedBorderDrawable(int fillColor, int strokeColor, int radiusPx) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fillColor);
+        drawable.setCornerRadius(radiusPx);
+        drawable.setStroke(Math.max(1, dp(1)), strokeColor);
+        return drawable;
     }
 
     private void styleDialogButtons(AlertDialog dialog, boolean dark) {
@@ -526,6 +1060,7 @@ public class MainActivity extends Activity {
         if (pos != null) {
             pos.setAllCaps(false);
             pos.setTextColor(accent);
+            pos.setTypeface(null, Typeface.BOLD);
         }
         Button neu = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         if (neu != null) {
@@ -538,6 +1073,10 @@ public class MainActivity extends Activity {
             neg.setTextColor(muted);
         }
     }
+
+    // -------------------------------------------------------------------------
+    // OAuth 2.1 PKCE + 30-Day Silent Refresh + Sign Out
+    // -------------------------------------------------------------------------
 
     private void startNativePkceAuth(String serverBaseUrl) {
         try {
@@ -597,6 +1136,8 @@ public class MainActivity extends Activity {
             return;
         }
 
+        if (executor.isShutdown()) return;
+        authCallbackInProgress = true;
         executor.execute(() -> {
             HttpURLConnection conn = null;
             try {
@@ -606,6 +1147,9 @@ public class MainActivity extends Activity {
                         + "&code=" + URLEncoder.encode(code, "UTF-8")
                         + "&code_verifier=" + URLEncoder.encode(verifier, "UTF-8");
                 URL tokenUrl = new URL(server + "/oauth/token");
+                if (!"https".equalsIgnoreCase(tokenUrl.getProtocol())) {
+                    throw new IllegalStateException("HTTPS required");
+                }
                 conn = (HttpURLConnection) tokenUrl.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
@@ -613,6 +1157,7 @@ public class MainActivity extends Activity {
                 conn.setReadTimeout(15000);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                conn.setRequestProperty("Accept", "application/json");
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(body.getBytes(StandardCharsets.UTF_8));
                 }
@@ -625,27 +1170,219 @@ public class MainActivity extends Activity {
                 JSONObject json = new JSONObject(respText);
                 String accessToken = json.optString("access_token", "");
                 String refreshToken = json.optString("refresh_token", "");
+                long expiresInSec = json.optLong("expires_in", DEFAULT_ACCESS_TTL_SECONDS);
                 if (accessToken.isEmpty()) {
                     throw new IllegalStateException("Server did not return an access token");
                 }
-                saveEncryptedSecret(KEY_ACCESS_ENC, KEY_ACCESS_IV, accessToken);
-                if (!refreshToken.isEmpty()) {
-                    saveEncryptedSecret(KEY_REFRESH_ENC, KEY_REFRESH_IV, refreshToken);
+                synchronized (refreshLock) {
+                    saveTokensLocked(accessToken, refreshToken, expiresInSec);
                 }
+                upsertSavedServer(null, server);
                 mainHandler.post(() -> {
-                    Toast.makeText(MainActivity.this, "Signed in to OrbitDesk.", Toast.LENGTH_SHORT).show();
-                    loadCurrentTarget();
+                    authCallbackInProgress = false;
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, "Signed in to OrbitDesk.", Toast.LENGTH_SHORT).show();
+                        loadCurrentTarget();
+                    }
                 });
             } catch (Exception e) {
                 mainHandler.post(() -> {
-                    Toast.makeText(MainActivity.this, "Could not complete sign-in. Try again.", Toast.LENGTH_LONG).show();
-                    loadCurrentTarget();
+                    authCallbackInProgress = false;
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, "Could not complete sign-in. Try again.", Toast.LENGTH_LONG).show();
+                        loadCurrentTarget();
+                    }
                 });
             } finally {
                 if (conn != null) conn.disconnect();
             }
         });
     }
+
+    private void saveTokensLocked(String accessToken, String refreshToken, long expiresInSeconds) throws Exception {
+        long ttlSec = expiresInSeconds > 0L ? expiresInSeconds : DEFAULT_ACCESS_TTL_SECONDS;
+        long expiresAtMs = System.currentTimeMillis() + ttlSec * 1000L;
+        saveEncryptedSecret(KEY_ACCESS_ENC, KEY_ACCESS_IV, accessToken);
+        if (refreshToken != null && !refreshToken.isEmpty()) {
+            saveEncryptedSecret(KEY_REFRESH_ENC, KEY_REFRESH_IV, refreshToken);
+        }
+        prefs.edit().putLong(KEY_ACCESS_EXPIRES_AT, expiresAtMs).apply();
+    }
+
+    private boolean isAccessTokenFresh() {
+        String enc = prefs.getString(KEY_ACCESS_ENC, "");
+        String iv = prefs.getString(KEY_ACCESS_IV, "");
+        if (enc.isEmpty() || iv.isEmpty()) return false;
+        long expiresAt = prefs.getLong(KEY_ACCESS_EXPIRES_AT, 0L);
+        return expiresAt > System.currentTimeMillis() + REFRESH_LEAD_MS;
+    }
+
+    private boolean needsProactiveRefresh() {
+        String server = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
+        if (!isValidHttpsUrl(server)) return false;
+        String refreshEnc = prefs.getString(KEY_REFRESH_ENC, "");
+        String refreshIv = prefs.getString(KEY_REFRESH_IV, "");
+        if (refreshEnc.isEmpty() || refreshIv.isEmpty()) return false;
+        return !isAccessTokenFresh();
+    }
+
+    private void triggerProactiveRefreshIfNeeded() {
+        if (!needsProactiveRefresh() || executor.isShutdown()) return;
+        try {
+            executor.execute(() -> {
+                if (needsProactiveRefresh()) {
+                    refreshAccessTokenBlocking();
+                }
+            });
+        } catch (Exception ignored) {
+            // Executor shutting down
+        }
+    }
+
+    /**
+     * Thread-safe, single-flight silent refresh token exchange.
+     * NEVER call on the Android main/UI thread.
+     * - On HTTP 200: encrypts & stores new access token, optional rotated refresh token, and expiry.
+     * - On HTTP 400 or 401: clears stored auth tokens (revoked/expired refresh token).
+     * - On transient network / 5xx error: preserves KEY_REFRESH_ENC so offline blips do not log the user out.
+     */
+    private String refreshAccessTokenBlocking() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return "";
+        }
+        String preLockAccess = readEncryptedSecret(KEY_ACCESS_ENC, KEY_ACCESS_IV);
+        synchronized (refreshLock) {
+            // Single-flight coalescing: if another thread already refreshed while we waited, reuse the fresh token.
+            String currentAccess = readEncryptedSecret(KEY_ACCESS_ENC, KEY_ACCESS_IV);
+            if (!currentAccess.isEmpty()
+                    && !currentAccess.equals(preLockAccess)
+                    && isAccessTokenFresh()) {
+                return currentAccess;
+            }
+
+            String refreshToken = readEncryptedSecret(KEY_REFRESH_ENC, KEY_REFRESH_IV);
+            String server = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
+            if (refreshToken.isEmpty() || !isValidHttpsUrl(server)) {
+                return "";
+            }
+
+            HttpURLConnection conn = null;
+            try {
+                String body = "grant_type=refresh_token"
+                        + "&client_id=" + URLEncoder.encode(OAUTH_CLIENT_ID, "UTF-8")
+                        + "&refresh_token=" + URLEncoder.encode(refreshToken, "UTF-8");
+                URL tokenUrl = new URL(server + "/oauth/token");
+                if (!"https".equalsIgnoreCase(tokenUrl.getProtocol())) {
+                    return "";
+                }
+                conn = (HttpURLConnection) tokenUrl.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(15000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                conn.setRequestProperty("Accept", "application/json");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.getBytes(StandardCharsets.UTF_8));
+                }
+
+                int status = conn.getResponseCode();
+                InputStream is = status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream();
+                String respText = readAll(is);
+
+                if (status == 200) {
+                    JSONObject json = new JSONObject(respText);
+                    String newAccess = json.optString("access_token", "");
+                    String newRefresh = json.optString("refresh_token", "");
+                    long expiresInSec = json.optLong("expires_in", DEFAULT_ACCESS_TTL_SECONDS);
+                    if (newAccess.isEmpty()) {
+                        return "";
+                    }
+                    saveTokensLocked(newAccess, newRefresh, expiresInSec);
+                    return newAccess;
+                }
+
+                if (status == 400 || status == 401) {
+                    // Refresh token is revoked, reused, or expired -> clear stored auth tokens.
+                    clearStoredTokens();
+                    return "";
+                }
+
+                // Transient 5xx / 429 / redirect error: preserve refresh token!
+                return "";
+            } catch (Exception e) {
+                // Transient network/timeout/keystore error: do NOT wipe KEY_REFRESH_ENC.
+                return "";
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+    }
+
+    private void revokeTokenBestEffort(String server, String token, String tokenTypeHint) {
+        if (token == null || token.isEmpty() || !isValidHttpsUrl(server)) return;
+        HttpURLConnection conn = null;
+        try {
+            String body = "token=" + URLEncoder.encode(token, "UTF-8")
+                    + "&token_type_hint=" + URLEncoder.encode(tokenTypeHint, "UTF-8")
+                    + "&client_id=" + URLEncoder.encode(OAUTH_CLIENT_ID, "UTF-8");
+            URL revokeUrl = new URL(stripTrailingSlash(server) + "/oauth/revoke");
+            if (!"https".equalsIgnoreCase(revokeUrl.getProtocol())) return;
+            conn = (HttpURLConnection) revokeUrl.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            conn.setRequestProperty("Accept", "application/json");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+            // Best-effort revocation only
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void clearCookiesForOrigin(String serverUrl) {
+        String origin = normalizeHttpsOrigin(serverUrl);
+        if (origin.isEmpty()) return;
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            String existing = cm.getCookie(origin);
+            if (existing != null && !existing.isEmpty()) {
+                String[] parts = existing.split(";");
+                for (String part : parts) {
+                    int eq = part.indexOf('=');
+                    if (eq <= 0) continue;
+                    String name = part.substring(0, eq).trim();
+                    if (name.isEmpty()) continue;
+                    expireCookieOnOrigin(cm, origin, name);
+                }
+            }
+            expireCookieOnOrigin(cm, origin, "orbitdesk_session");
+            expireCookieOnOrigin(cm, origin, "orbitdesk_csrf");
+            cm.flush();
+        } catch (Exception ignored) {
+            // Best-effort cookie cleanup
+        }
+    }
+
+    private static void expireCookieOnOrigin(CookieManager cm, String origin, String name) {
+        String base = name + "=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Secure";
+        cm.setCookie(origin, base + "; Path=/");
+        cm.setCookie(origin, base + "; Path=/; HttpOnly");
+        cm.setCookie(origin, base + "; Path=/oauth");
+        cm.setCookie(origin, base + "; Path=/oauth; HttpOnly");
+    }
+
+    // -------------------------------------------------------------------------
+    // Android Keystore AES-256-GCM encrypted token storage
+    // -------------------------------------------------------------------------
 
     private SecretKey getOrCreateKeystoreKey() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
@@ -695,10 +1432,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Clears ONLY auth tokens & transient PKCE state.
+     * Preserves KEY_SERVER_URL, KEY_SAVED_SERVERS, and KEY_THEME_MODE.
+     */
     private void clearStoredTokens() {
         prefs.edit()
                 .remove(KEY_ACCESS_ENC)
                 .remove(KEY_ACCESS_IV)
+                .remove(KEY_ACCESS_EXPIRES_AT)
                 .remove(KEY_REFRESH_ENC)
                 .remove(KEY_REFRESH_IV)
                 .remove(KEY_PKCE_VERIFIER)
@@ -833,12 +1575,76 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String refreshSession() {
+            if (!isTrustedServerOrigin()) {
+                return "";
+            }
+            return refreshAccessTokenBlocking();
+        }
+
+        @JavascriptInterface
+        public void signOut() {
+            if (!isTrustedServerOrigin()) {
+                return;
+            }
+            final String server;
+            final String refreshToken;
+            final String accessToken;
+            synchronized (refreshLock) {
+                if (!isTrustedServerOrigin()) {
+                    return;
+                }
+                server = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
+                refreshToken = readEncryptedSecret(KEY_REFRESH_ENC, KEY_REFRESH_IV);
+                accessToken = readEncryptedSecret(KEY_ACCESS_ENC, KEY_ACCESS_IV);
+                clearStoredTokens();
+            }
+
+            if (!executor.isShutdown() && isValidHttpsUrl(server)) {
+                try {
+                    executor.execute(() -> {
+                        if (!refreshToken.isEmpty()) {
+                            // Revoking refresh_token revokes the entire token family on the server.
+                            revokeTokenBestEffort(server, refreshToken, "refresh_token");
+                        } else if (!accessToken.isEmpty()) {
+                            revokeTokenBestEffort(server, accessToken, "access_token");
+                        }
+                    });
+                } catch (Exception ignored) {
+                    // Best-effort revocation only
+                }
+            }
+
+            mainHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                clearCookiesForOrigin(server);
+                loadCurrentTarget();
+            });
+        }
+
+        @JavascriptInterface
+        public void setThemeMode(String mode) {
+            if (mode == null) return;
+            final String normalized = mode.trim().toLowerCase(Locale.ROOT);
+            if (!"dark".equals(normalized) && !"light".equals(normalized)) {
+                return;
+            }
+            mainHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                webThemeOverride = normalized;
+                prefs.edit().putString(KEY_THEME_MODE, normalized).apply();
+                applyThemeColors();
+                applySystemBarsPolarity();
+            });
+        }
+
+        @JavascriptInterface
         public void openAuth(String rawUrl) {
             if (rawUrl == null || rawUrl.isEmpty() || !isTrustedServerOrigin()) {
                 return;
             }
             mainHandler.post(() -> {
-                if (!isTrustedServerOrigin()) {
+                if (isFinishing() || isDestroyed() || !isTrustedServerOrigin()) {
                     return;
                 }
                 String saved = stripTrailingSlash(prefs.getString(KEY_SERVER_URL, ""));
@@ -873,7 +1679,9 @@ public class MainActivity extends Activity {
                 if (!isTrustedServerOrigin()) {
                     return;
                 }
-                clearStoredTokens();
+                synchronized (refreshLock) {
+                    clearStoredTokens();
+                }
             });
         }
 
