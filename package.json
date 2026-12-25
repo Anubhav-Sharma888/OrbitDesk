@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "vitest run --exclude tests/browser/**",
+    "test": "vitest run --exclude \"tests/browser/**\"",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "build:edge": "node scripts/build-edge.mjs",
