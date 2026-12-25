@@ -16,10 +16,37 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check Android release signing secrets
+        id: signing
+        env:
+          ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          ORBITDESK_KEYSTORE_PASSWORD: ${{ secrets.ORBITDESK_KEYSTORE_PASSWORD }}
+          ORBITDESK_KEY_ALIAS: ${{ secrets.ORBITDESK_KEY_ALIAS }}
+          ORBITDESK_KEY_PASSWORD: ${{ secrets.ORBITDESK_KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$ANDROID_RELEASE_KEYSTORE_B64" ] && MISSING="$MISSING ANDROID_RELEASE_KEYSTORE_B64"
+          [ -z "$ORBITDESK_KEYSTORE_PASSWORD" ] && MISSING="$MISSING ORBITDESK_KEYSTORE_PASSWORD"
+          [ -z "$ORBITDESK_KEY_ALIAS" ] && MISSING="$MISSING ORBITDESK_KEY_ALIAS"
+          [ -z "$ORBITDESK_KEY_PASSWORD" ] && MISSING="$MISSING ORBITDESK_KEY_PASSWORD"
+
+          if [ -z "$MISSING" ]; then
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Tagged releases require all 4 Android signing GitHub Secrets: ANDROID_RELEASE_KEYSTORE_B64, ORBITDESK_KEYSTORE_PASSWORD, ORBITDESK_KEY_ALIAS, ORBITDESK_KEY_PASSWORD. Missing:$MISSING. Refusing to publish an unsigned or debug APK."
+              exit 1
+            else
+              echo "::warning::Android signing secrets are missing ($MISSING). Building an unsigned release verification APK (app-release-unsigned.apk) only — do NOT distribute it as a release."
+            fi
+          fi
+
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: 'npm'
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -51,30 +78,65 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Build Debug APK
+      - name: Decode release keystore
+        if: steps.signing.outputs.has_keystore == 'true'
+        env:
+          ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/orbitdesk-release.jks"
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "ORBITDESK_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+      - name: Build Release APK
         working-directory: android
-        run: gradle --no-daemon assembleDebug
+        env:
+          ORBITDESK_KEYSTORE_PASSWORD: ${{ secrets.ORBITDESK_KEYSTORE_PASSWORD }}
+          ORBITDESK_KEY_ALIAS: ${{ secrets.ORBITDESK_KEY_ALIAS }}
+          ORBITDESK_KEY_PASSWORD: ${{ secrets.ORBITDESK_KEY_PASSWORD }}
+        run: gradle --no-daemon assembleRelease
+
+      - name: Delete release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/orbitdesk-release.jks"
 
       - name: Stage APK and checksums
+        env:
+          HAS_KEYSTORE: ${{ steps.signing.outputs.has_keystore }}
         run: |
           mkdir -p release-assets
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-assets/OrbitDesk-android-debug.apk
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk release-assets/OrbitDesk-android-release.apk
+          else
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk release-assets/OrbitDesk-android-release-unsigned.apk
+          fi
           cp dist/apps-script/Code.gs release-assets/Code.gs
           cp dist/apps-script/Index.html release-assets/Index.html
           cp dist/apps-script/appsscript.json release-assets/appsscript.json
           cp dist/edge/worker.mjs release-assets/worker.mjs
           cd release-assets && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
 
-      - name: Upload APK artifact
+      - name: Upload signed APK artifact
+        if: steps.signing.outputs.has_keystore == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: OrbitDesk-android-debug-apk
+          name: OrbitDesk-android-release-apk
           path: |
-            release-assets/OrbitDesk-android-debug.apk
+            release-assets/OrbitDesk-android-release.apk
             release-assets/SHA256SUMS.txt
 
-      - name: Attach APK to GitHub Release (on v* tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Upload unsigned verification APK artifact
+        if: steps.signing.outputs.has_keystore != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitDesk-android-release-unsigned-apk
+          path: |
+            release-assets/OrbitDesk-android-release-unsigned.apk
+            release-assets/SHA256SUMS.txt
+
+      - name: Attach signed APK to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.has_keystore == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -82,4 +144,4 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "OrbitDesk $TAG" --generate-notes
           fi
-          gh release upload "$TAG" release-assets/OrbitDesk-android-debug.apk release-assets/SHA256SUMS.txt --clobber
+          gh release upload "$TAG" release-assets/OrbitDesk-android-release.apk release-assets/SHA256SUMS.txt --clobber

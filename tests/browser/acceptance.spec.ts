@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { Command, ReplyDraft, RoutingRule, UiState } from '../../src/shared/contracts';
 
@@ -56,9 +57,12 @@ class DemoRpc {
   });}
 }
 async function open(page:Page,view:string){
+ const railLabels:Record<string,string>={Dashboard:'Today',Chat:'Assistant',Replies:'Inbox & Drafts',Routines:'Scheduled Tasks',Accounts:'Accounts & Apps',Settings:'Settings',Tasks:'Task triage',Routing:'Routing rules',Activity:'Activity log'};
+ const rail=page.locator('.haven-rail');
+ if(await rail.isVisible()){await rail.getByRole('button',{name:railLabels[view]??view,exact:true}).click();return;}
  if(view==='Chat'){await page.getByRole('button',{name:'OrbitDesk',exact:true}).click();return;}
- const drawerLabels:Record<string,string>={Replies:'Pending Drafts',Settings:'AI & Settings'};
- const legacyViews=new Set(['Dashboard','Tasks','Routing','Activity']);
+ const drawerLabels:Record<string,string>={Dashboard:'Today',Chat:'Assistant',Replies:'Inbox & Drafts',Routines:'Scheduled Tasks',Accounts:'Accounts & Apps',Settings:'Settings'};
+ const legacyViews=new Set(['Tasks','Routing','Activity']);
  await page.getByRole('button',{name:'Open menu',exact:true}).click();
  const drawer=page.getByTestId('chat-drawer');
  if(legacyViews.has(view)){await drawer.locator('details',{hasText:'Workspace Views'}).locator('summary').click();}
@@ -93,7 +97,7 @@ test('literalUntrustedContent',async({page,context})=>{
  const rpc=new DemoRpc();rpc.state.tasks[0].title='<img src=x onerror="window.untrustedExecuted=true">';rpc.state.tasks[0].notes='<script>window.untrustedExecuted=true</script>';await rpc.attach(context);await page.goto('/');await open(page,'Tasks');await expect(page.getByText('<img src=x onerror="window.untrustedExecuted=true">',{exact:true})).toBeVisible();expect(await page.evaluate(()=>(window as any).untrustedExecuted)).toBeUndefined();expect(await page.locator('img[src="x"]').count()).toBe(0);
 });
 test('replyConfirmationBindsExactSavedVersion',async({page,context})=>{
- const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Replies');await page.getByLabel('Your reply content').fill('I can join on Friday.');await page.getByLabel('Draft body').fill('I can join on Friday.');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.getByRole('status')).toContainText('Draft saved.');await page.getByRole('button',{name:'Review & send',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog).toContainText('colleague@example.test');await expect(dialog).toContainText('I can join on Friday.');await expect(dialog).toContainText('Version 2');await dialog.getByLabel('I authorize this exact message').check();await dialog.getByRole('button',{name:'Send this exact reply',exact:true}).click();await expect(page.getByText('Sent',{exact:true})).toBeVisible();expect(rpc.commands.find(c=>c.type==='draft.send')?.payload).toEqual({id:'draft-1',version:2,instruction:'send'});
+ const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Replies');await page.getByLabel('Your reply content').fill('I can join on Friday.');await page.getByLabel('Draft body').fill('I can join on Friday.');await page.getByRole('button',{name:'Save draft',exact:true}).click();await expect(page.getByRole('status')).toContainText('Draft saved.');await page.getByRole('button',{name:'Review & send',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog).toContainText('colleague@example.test');await expect(dialog).toContainText('I can join on Friday.');await expect(dialog).toContainText('Version 2');await dialog.getByLabel('I authorize this exact message').check();await dialog.getByRole('button',{name:'Send this exact reply',exact:true}).click();await expect(page.getByText('Sent',{exact:true})).toBeVisible();const expectedHash=createHash('sha256').update('colleague@example.test\0Project catch-up\0I can join on Friday.').digest('hex');expect(rpc.commands.find(c=>c.type==='draft.send')?.payload).toEqual({id:'draft-1',version:2,instruction:'send',to:['colleague@example.test'],subject:'Project catch-up',bodyHash:expectedHash});
 });
 
 

@@ -28,7 +28,65 @@ import {
  fetchGoogleIdentity,
  refreshGoogleToken
 } from './google-async.js';
+import {
+ ZOHO_DEFAULT_OAUTH_SCOPES,
+ ZOHO_DEFAULT_REGION,
+ ZOHO_REGION_LIST,
+ getZohoRegionConfig,
+ isValidZohoRegion,
+ type ZohoRegion
+} from '../providers/zoho-mail.js';
+import {
+ buildZohoAuthorizeUrl,
+ exchangeZohoCodeAsync,
+ getZohoAccountsAsync,
+ refreshZohoTokenAsync
+} from './zoho-async.js';
+import { MINIMAL_LOGIN_CAPABILITIES, renderAdminPolicyDiagnostic } from './oauth/pages.js';
 import type { EdgeEnv, EdgeMode, GoogleGrantRecord, TenantContext } from './types.js';
+
+export interface ZohoGrantRecord {
+ connectionId: string;
+ provider: 'zoho';
+ region: ZohoRegion;
+ accountId: string;
+ email: string;
+ displayName: string;
+ accessToken: string;
+ refreshToken?: string;
+ expiresAt: number;
+ scopes: string[];
+ capabilities: Capability[];
+ updatedAt: string;
+}
+
+export function createEdgeSecretVault(
+ env: EdgeEnv,
+ tenantId: string,
+ clock?: { now(): number; iso(): string }
+): EdgeSecretVault {
+ const keyId = env.ORBITDESK_KEY_ID?.trim();
+ return new EdgeSecretVault(
+  env.DB,
+  tenantId,
+  env.ORBITDESK_MASTER_KEY,
+  clock,
+  keyId ? { keyId } : undefined
+ );
+}
+
+function parseZohoRegionParam(raw: string | null | undefined, fallback: ZohoRegion = ZOHO_DEFAULT_REGION): ZohoRegion {
+ if (!raw) return fallback;
+ const cleaned = raw.trim().toLowerCase().replace(/^accounts\./, '').replace(/^mail\./, '');
+ if (cleaned === 'com' || cleaned === 'zoho.com' || cleaned === 'global') return 'us';
+ if (cleaned === 'zoho.in') return 'in';
+ if (cleaned === 'zoho.eu') return 'eu';
+ if (cleaned === 'com.au' || cleaned === 'zoho.com.au') return 'au';
+ if (cleaned === 'zoho.jp') return 'jp';
+ if (cleaned === 'zoho.sa') return 'sa';
+ if (cleaned === 'zohocloud.ca') return 'ca';
+ return isValidZohoRegion(cleaned) ? cleaned : fallback;
+}
 
 export const SUPPORTED_SCOPES = ['orbitdesk:read', 'orbitdesk:write', 'orbitdesk:sync'] as const;
 export type OrbitDeskScope = (typeof SUPPORTED_SCOPES)[number];
@@ -153,7 +211,7 @@ function htmlResponse(html: string, status = 200, extraHeaders: Record<string, s
    'strict-transport-security': 'max-age=31536000; includeSubDomains',
    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
    'content-security-policy':
-    "default-src 'self'; connect-src 'self'; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com",
+    "default-src 'self'; connect-src 'self'; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com https://accounts.zoho.com https://accounts.zoho.in https://accounts.zoho.eu https://accounts.zoho.com.au https://accounts.zoho.jp https://accounts.zoho.sa https://accounts.zohocloud.ca",
    ...extraHeaders
   }
  });
@@ -200,7 +258,6 @@ export function isSameOriginPost(request: Request, env: EdgeEnv): boolean {
  }
  const origin = (request.headers.get('origin') ?? '').trim();
  if (!origin) {
-  if (secFetchSite === 'same-origin') return true;
   return !(request.headers.get('cookie') ?? '').trim();
  }
  if (origin.toLowerCase() === 'null') {
@@ -411,11 +468,75 @@ async function parseBodyParams(request: Request): Promise<Record<string, string>
  return out;
 }
 
+const OAUTH_SYSTEM_TENANT = '__oauth_system__';
+const TOKEN_RESOURCE_KIND = 'token_resource';
+
+function normalizeResource(raw: string | null | undefined): string | null {
+ if (typeof raw !== 'string') return null;
+ const trimmed = raw.trim();
+ if (!trimmed || trimmed.length > 2048 || /[\s\r\n\0]/.test(trimmed)) return null;
+ try {
+  const url = new URL(trimmed);
+  if (url.hash) return null;
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  return trimmed.replace(/\/+$/, '');
+ } catch {
+  return null;
+ }
+}
+
+function isAllowedResource(rawResource: string, env: EdgeEnv): boolean {
+ const normalized = normalizeResource(rawResource);
+ if (!normalized) return false;
+ const baseUrl = normalizedBaseUrl(env);
+ return normalized === baseUrl || normalized === `${baseUrl}/mcp`;
+}
+
+async function saveFamilyResource(
+ env: EdgeEnv,
+ familyId: string,
+ resource: string | null | undefined,
+ nowMs: number
+): Promise<void> {
+ const normalized = normalizeResource(resource);
+ if (!normalized) return;
+ await env.DB.prepare(
+  'INSERT OR REPLACE INTO records (tenant_id, kind, id, version, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?)'
+ )
+  .bind(
+   OAUTH_SYSTEM_TENANT,
+   TOKEN_RESOURCE_KIND,
+   familyId,
+   1,
+   new Date(nowMs).toISOString(),
+   JSON.stringify({ resource: normalized })
+  )
+  .run();
+}
+
+async function getFamilyResource(env: EdgeEnv, familyId: string): Promise<string | null> {
+ const row = await env.DB.prepare(
+  'SELECT data_json FROM records WHERE tenant_id = ? AND kind = ? AND id = ?'
+ )
+  .bind(OAUTH_SYSTEM_TENANT, TOKEN_RESOURCE_KIND, familyId)
+  .first<{ data_json: string }>();
+ if (!row?.data_json) return null;
+ try {
+  const parsed = JSON.parse(row.data_json) as { resource?: unknown };
+  return typeof parsed.resource === 'string' && parsed.resource.trim()
+   ? normalizeResource(parsed.resource)
+   : null;
+ } catch {
+  return null;
+ }
+}
+
 async function loadTenantFromTokenHash(
  env: EdgeEnv,
  tokenHash: string,
  allowedTypes: string[],
- nowMs: number
+ nowMs: number,
+ expectedResource?: string
 ): Promise<TenantContext | null> {
  const row = await env.DB.prepare(
   'SELECT token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at FROM oauth_tokens WHERE token_hash = ?'
@@ -426,6 +547,19 @@ async function loadTenantFromTokenHash(
  if (!allowedTypes.includes(row.token_type)) return null;
  if (row.revoked_at !== null) return null;
  if (row.expires_at <= nowMs) return null;
+
+ // RFC 8707 resource audience binding check (when token carries a bound resource).
+ if (allowedTypes.includes('access')) {
+  const boundResource = await getFamilyResource(env, row.family_id);
+  if (boundResource) {
+   const target = expectedResource ? normalizeResource(expectedResource) : null;
+   if (target) {
+    if (boundResource !== target) return null;
+   } else if (!isAllowedResource(boundResource, env)) {
+    return null;
+   }
+  }
+ }
 
  const tenant = await env.DB.prepare(
   'SELECT tenant_id, email, name, created_at, updated_at, last_seen_at FROM tenants WHERE tenant_id = ?'
@@ -446,11 +580,12 @@ async function loadTenantFromTokenHash(
 export async function authenticateBearerToken(
  token: string,
  env: EdgeEnv,
- nowMs = Date.now()
+ nowMs = Date.now(),
+ expectedResource?: string
 ): Promise<TenantContext | null> {
  if (!token || token.length < 16 || token.length > 512) return null;
  const tokenHash = await sha256Hex(token);
- return loadTenantFromTokenHash(env, tokenHash, ['access'], nowMs);
+ return loadTenantFromTokenHash(env, tokenHash, ['access'], nowMs, expectedResource);
 }
 
 export async function authenticateSessionCookie(
@@ -511,7 +646,8 @@ export async function authenticateMcpRequest(
   return { ok: false, response: unauthorizedMcpResponse(env) };
  }
  const token = auth.slice(7).trim();
- const tenant = await authenticateBearerToken(token, env, nowMs);
+ const expectedResource = `${normalizedBaseUrl(env)}/mcp`;
+ const tenant = await authenticateBearerToken(token, env, nowMs, expectedResource);
  if (!tenant) {
   return {
    ok: false,
@@ -910,57 +1046,63 @@ function renderConsentPage(params: {
   })
   .join('');
 
+ const minimalCapsSet = new Set<Capability>(MINIMAL_LOGIN_CAPABILITIES);
+ const isChecked = (cap: Capability) => (minimalCapsSet.has(cap) ? ' checked' : '');
  const capabilityCheckboxesHtml = `
         <label class="app-row">
-          <input type="checkbox" name="cap_gmail_read" value="1" checked />
+          <input type="checkbox" name="cap_gmail_read" value="1"${isChecked('mail.read')} />
           <span><strong>Gmail (read-only)</strong><small>Import messages and deadlines for triage and draft context.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_gmail_send" value="1" />
+          <input type="checkbox" name="cap_gmail_send" value="1"${isChecked('mail.send')} />
           <span><strong>Gmail (allow approved replies later)</strong><small>Optional: enables sending ONLY after explicit human approval inside OrbitDesk UI.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_calendar_write" value="1" checked />
-          <span><strong>Google Calendar (writable calendars only)</strong><small>List calendars and create/update events strictly on writable calendars.</small></span>
+          <input type="checkbox" name="cap_calendar_read" value="1"${isChecked('calendar.read')} />
+          <span><strong>Google Calendar (read-only)</strong><small>List calendars and read events.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_classroom_read" value="1" checked />
+          <input type="checkbox" name="cap_calendar_write" value="1"${isChecked('calendar.write')} />
+          <span><strong>Google Calendar (writable calendars only)</strong><small>Optional: create/update events strictly on writable calendars.</small></span>
+        </label>
+        <label class="app-row">
+          <input type="checkbox" name="cap_classroom_read" value="1"${isChecked('classroom.read')} />
           <span><strong>Google Classroom (strictly read-only)</strong><small>Import active courses and coursework. OrbitDesk never submits coursework.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_tasks_read" value="1" />
+          <input type="checkbox" name="cap_tasks_read" value="1"${isChecked('tasks.read')} />
           <span><strong>Google Tasks (read)</strong><small>List your Google Task lists and tasks.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_tasks_write" value="1" />
+          <input type="checkbox" name="cap_tasks_write" value="1"${isChecked('tasks.write')} />
           <span><strong>Google Tasks (read &amp; write)</strong><small>Create and complete tasks in Google Tasks.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_drive_read" value="1" />
+          <input type="checkbox" name="cap_drive_read" value="1"${isChecked('drive.read')} />
           <span><strong>Google Drive (strictly read-only, opt-in)</strong><small>Search file metadata only. Never modifies or deletes files.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_docs_read" value="1" />
+          <input type="checkbox" name="cap_docs_read" value="1"${isChecked('docs.read')} />
           <span><strong>Google Docs (read)</strong><small>Read text from Docs you specify.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_docs_write" value="1" />
+          <input type="checkbox" name="cap_docs_write" value="1"${isChecked('docs.write')} />
           <span><strong>Google Docs (read &amp; create)</strong><small>Create new Google Docs with optional initial text.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_sheets_read" value="1" />
+          <input type="checkbox" name="cap_sheets_read" value="1"${isChecked('sheets.read')} />
           <span><strong>Google Sheets (read)</strong><small>Read bounded cell ranges from Sheets you specify.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_sheets_write" value="1" />
+          <input type="checkbox" name="cap_sheets_write" value="1"${isChecked('sheets.write')} />
           <span><strong>Google Sheets (read &amp; append)</strong><small>Append rows to Sheets (never OrbitDesk’s internal storage Sheet).</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_contacts_read" value="1" />
+          <input type="checkbox" name="cap_contacts_read" value="1"${isChecked('contacts.read')} />
           <span><strong>Google Contacts (strictly read-only)</strong><small>Look up contact names and email addresses.</small></span>
         </label>
         <label class="app-row">
-          <input type="checkbox" name="cap_slides_read" value="1" />
+          <input type="checkbox" name="cap_slides_read" value="1"${isChecked('slides.read')} />
           <span><strong>Google Slides (strictly read-only)</strong><small>Extract slide text, tables, and speaker notes.</small></span>
         </label>`;
 
@@ -983,7 +1125,7 @@ function renderConsentPage(params: {
         <div class="summary-title">Default workspace permissions</div>
         <ul class="summary-items">
           <li><strong>Gmail</strong><span class="summary-tag">Read-only · drafts only</span></li>
-          <li><strong>Google Calendar</strong><span class="summary-tag">Writable calendars</span></li>
+          <li><strong>Google Calendar</strong><span class="summary-tag">Read-only by default</span></li>
           <li><strong>Google Classroom</strong><span class="summary-tag">Strictly read-only</span></li>
         </ul>
       </div>
@@ -1078,7 +1220,18 @@ ${HAVEN_FONTS_HTML}
 
 const REGISTER_RATE_LIMIT_MAX = 20;
 const LINK_RATE_LIMIT_MAX = 30;
+const TOKEN_RATE_LIMIT_MAX = 60;
+const REVOKE_RATE_LIMIT_MAX = 60;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+
+function requestClientKey(request: Request, fallback = 'anon'): string {
+ const raw =
+  request.headers.get('cf-connecting-ip') ??
+  request.headers.get('x-forwarded-for')?.split(',')[0] ??
+  fallback;
+ const clean = raw.trim().replace(/[^-A-Za-z0-9_.:]/g, '').slice(0, 64);
+ return clean || 'anon';
+}
 
 interface RateLimitRow {
  bucket_key: string;
@@ -1317,6 +1470,16 @@ async function handleAuthorizeGet(url: URL, env: EdgeEnv): Promise<Response> {
  if (scopeRaw && !hasOnlySupportedScopes(scopeRaw)) {
   return Response.redirect(appendParams(redirectUri, { error: 'invalid_scope', state: state || undefined }), 302);
  }
+ if (resource && !isAllowedResource(resource, env)) {
+  return Response.redirect(
+   appendParams(redirectUri, {
+    error: 'invalid_target',
+    error_description: 'Requested resource audience is not valid for this server',
+    state: state || undefined
+   }),
+   302
+  );
+ }
 
  return renderConsentPage({
   clientName: client.row.client_name,
@@ -1364,6 +1527,16 @@ async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number
  }
  if (scopeRaw && !hasOnlySupportedScopes(scopeRaw)) {
   return Response.redirect(appendParams(redirectUri, { error: 'invalid_scope', state: state || undefined }), 302);
+ }
+ if (resource && !isAllowedResource(resource, env)) {
+  return Response.redirect(
+   appendParams(redirectUri, {
+    error: 'invalid_target',
+    error_description: 'Requested resource audience is not valid for this server',
+    state: state || undefined
+   }),
+   302
+  );
  }
 
  const capabilities = capabilitiesFromForm(params);
@@ -1446,7 +1619,7 @@ export async function createLinkAuthUrl(
  const googleChallenge = await computeS256Challenge(googleVerifier);
  const expiresAt = nowMs + PENDING_GOOGLE_TTL_MS;
  const createdAt = new Date(nowMs).toISOString();
- const cleanHint = hint && hint.trim().length <= 200 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint.trim()) ? hint.trim() : null;
+ const cleanHint = sanitizeLoginHint(hint) ?? null;
 
  await env.DB.prepare(
   'INSERT INTO oauth_pending_google (state_hash, mode, client_id, redirect_uri, scope, code_challenge, code_challenge_method, client_state, resource, pkce_verifier, tenant_id, connection_hint, capabilities_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -1495,6 +1668,8 @@ function renderWebLoginPage(
   mode === 'self_hosted'
    ? '<p>Sign in with your workspace owner account first; link additional Gmail/Work/Edu accounts anytime inside <strong>Accounts</strong>.</p>'
    : '<p>Connect your Google Workspace account to open your unified inbox, calendar, and Classroom workspace. You can link additional accounts anytime in <strong>Accounts</strong>.</p>';
+ const minimalCapsSet = new Set<Capability>(MINIMAL_LOGIN_CAPABILITIES);
+ const isChecked = (cap: Capability) => (minimalCapsSet.has(cap) ? ' checked' : '');
  const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -1518,18 +1693,19 @@ ${HAVEN_FONTS_HTML}
        loginHint ? `\n      <input type="hidden" name="login_hint" value="${escapeHtml(loginHint)}" />` : ''
       }
       <details class="perm-details" open>
-        <summary>Customize Google Workspace apps (all 9 available)</summary>
+        <summary>Google Workspace apps (minimal defaults; toggle optional scopes)</summary>
         <div class="grid">
-          <label class="app-row"><input type="checkbox" name="cap_gmail_read" value="1" checked /><span><strong>Gmail (read)</strong><small>Sync messages &amp; deadlines</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_gmail_send" value="1" checked /><span><strong>Gmail (send*)</strong><small>Human-approved replies only</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_calendar_write" value="1" checked /><span><strong>Calendar (R/W)</strong><small>Writable calendars only</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_classroom_read" value="1" checked /><span><strong>Classroom (RO)</strong><small>Strictly read-only</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_tasks_write" value="1" checked /><span><strong>Tasks (R/W)</strong><small>Google Tasks sync</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_drive_read" value="1" checked /><span><strong>Drive (RO)</strong><small>Metadata search only</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_docs_write" value="1" checked /><span><strong>Docs (R/W)</strong><small>Read &amp; create Docs</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_sheets_write" value="1" checked /><span><strong>Sheets (R/W)</strong><small>Internal storage protected</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_contacts_read" value="1" checked /><span><strong>Contacts (RO)</strong><small>Read-only People lookup</small></span></label>
-          <label class="app-row"><input type="checkbox" name="cap_slides_read" value="1" checked /><span><strong>Slides (RO)</strong><small>Read-only deck text</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_gmail_read" value="1"${isChecked('mail.read')} /><span><strong>Gmail (read)</strong><small>Sync messages &amp; deadlines</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_gmail_send" value="1"${isChecked('mail.send')} /><span><strong>Gmail (send*)</strong><small>Optional: human-approved replies only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_calendar_read" value="1"${isChecked('calendar.read')} /><span><strong>Calendar (RO)</strong><small>List calendars &amp; read events</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_calendar_write" value="1"${isChecked('calendar.write')} /><span><strong>Calendar (R/W)</strong><small>Optional: writable calendars only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_classroom_read" value="1"${isChecked('classroom.read')} /><span><strong>Classroom (RO)</strong><small>Strictly read-only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_tasks_write" value="1"${isChecked('tasks.write')} /><span><strong>Tasks (R/W)</strong><small>Optional: Google Tasks sync</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_drive_read" value="1"${isChecked('drive.read')} /><span><strong>Drive (RO)</strong><small>Optional: metadata search only</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_docs_write" value="1"${isChecked('docs.write')} /><span><strong>Docs (R/W)</strong><small>Optional: read &amp; create Docs</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_sheets_write" value="1"${isChecked('sheets.write')} /><span><strong>Sheets (R/W)</strong><small>Optional: internal storage protected</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_contacts_read" value="1"${isChecked('contacts.read')} /><span><strong>Contacts (RO)</strong><small>Optional: read-only People lookup</small></span></label>
+          <label class="app-row"><input type="checkbox" name="cap_slides_read" value="1"${isChecked('slides.read')} /><span><strong>Slides (RO)</strong><small>Optional: read-only deck text</small></span></label>
         </div>
       </details>
       <div class="safety">Classroom, Drive, Contacts, and Slides are strictly read-only. Email sending always requires explicit human approval inside OrbitDesk.</div>
@@ -1544,7 +1720,7 @@ ${HAVEN_FONTS_HTML}
 async function handleWebLoginGet(url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
  const loginHint = sanitizeLoginHint(url.searchParams.get('login_hint'));
  if (url.searchParams.get('direct') === '1') {
-  return startWebLoginRedirect(env, [...ALL_LOGIN_CAPABILITIES], nowMs, loginHint);
+  return startWebLoginRedirect(env, [...MINIMAL_LOGIN_CAPABILITIES], nowMs, loginHint);
  }
  return renderWebLoginPage(normalizedBaseUrl(env), effectiveMode(env), undefined, undefined, loginHint);
 }
@@ -1616,16 +1792,82 @@ async function startWebLoginRedirect(
  return Response.redirect(googleUrl, 302);
 }
 
-async function handleLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
- let tenant = await authenticateSessionCookie(request, env, nowMs);
- if (!tenant) {
-  const auth = request.headers.get('authorization') ?? '';
-  if (auth.toLowerCase().startsWith('bearer ')) {
-   tenant = await authenticateBearerToken(auth.slice(7).trim(), env, nowMs);
-  }
+async function authenticateLinkRequest(request: Request, env: EdgeEnv, nowMs: number): Promise<TenantContext | null> {
+ const cookieTenant = await authenticateSessionCookie(request, env, nowMs);
+ if (cookieTenant) return cookieTenant;
+ const auth = request.headers.get('authorization') ?? '';
+ if (auth.toLowerCase().startsWith('bearer ')) {
+  return authenticateBearerToken(auth.slice(7).trim(), env, nowMs);
  }
+ return null;
+}
+
+async function handleLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const tenant = await authenticateLinkRequest(request, env, nowMs);
  if (!tenant) {
   return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before linking another Google account.', 401);
+ }
+ const allowedSet = new Set<Capability>(ALL_LOGIN_CAPABILITIES);
+ const rawCaps = (url.searchParams.get('caps') ?? '').trim();
+ const requestedCaps = rawCaps
+  ? [...new Set(rawCaps.split(',').map(c => c.trim()).filter((c): c is Capability => allowedSet.has(c as Capability)))]
+  : [...ALL_LOGIN_CAPABILITIES];
+ if (requestedCaps.length === 0) {
+  return renderSimplePage('Invalid permissions', 'Select at least one valid Google Workspace permission.', 400);
+ }
+ const hint = sanitizeLoginHint(url.searchParams.get('hint'));
+ const csrfToken = randomToken(24);
+ const baseUrl = normalizedBaseUrl(env);
+ const capSummary = requestedCaps
+  .map(cap => `<li><code>${escapeHtml(cap)}</code></li>`)
+  .join('');
+
+ const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Link Google account — OrbitDesk</title>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
+</head>
+<body>
+  <main class="card">
+    <div class="eyebrow-row">
+      <span class="brand-label">OrbitDesk</span>
+      <span class="badge">Account Link</span>
+    </div>
+    <h1>Link another Google account</h1>
+    <p>Confirm adding a Google account to <strong>${escapeHtml(tenant.email)}</strong>. Gmail remains draft-only and Classroom stays strictly read-only.</p>
+    ${hint ? `<div class="redirect-target"><span class="redirect-label">Suggested account</span><code class="redirect-host">${escapeHtml(hint)}</code></div>` : ''}
+    <div class="summary-box">
+      <div class="summary-title">Requested permissions</div>
+      <ul class="summary-items" style="flex-wrap:wrap;display:flex;gap:6px 10px;">${capSummary}</ul>
+    </div>
+    <form method="post" action="/oauth/link">
+      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
+      <input type="hidden" name="caps" value="${escapeHtml(requestedCaps.join(','))}" />${
+       hint ? `\n      <input type="hidden" name="hint" value="${escapeHtml(hint)}" />` : ''
+      }
+      <div class="actions">
+        <a class="deny" href="/?view=accounts" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Cancel</a>
+        <button class="approve" type="submit">${GOOGLE_G_MARK_SVG}<span>Continue with Google</span></button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>`;
+ return htmlResponse(html, 200, { 'Set-Cookie': csrfCookie(csrfToken, baseUrl) });
+}
+
+async function handleLinkPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const tenant = await authenticateLinkRequest(request, env, nowMs);
+ if (!tenant) {
+  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before linking another Google account.', 401);
+ }
+ const params = await parseBodyParams(request);
+ if (!verifyFormCsrf(request, env, params.csrf_token)) {
+  return renderSimplePage('Cross-site request blocked', 'Please confirm account linking from OrbitDesk directly.', 403);
  }
  const rateLimit = await checkRateLimit(
   env,
@@ -1642,13 +1884,20 @@ async function handleLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: nu
    { 'Retry-After': String(rateLimit.retryAfterSeconds) }
   );
  }
- const rawCaps = (url.searchParams.get('caps') ?? '').trim();
+ const rawCaps = (params.caps ?? '').trim();
  const requestedCaps = rawCaps
   ? (rawCaps.split(',').map(c => c.trim()).filter(Boolean) as Capability[])
   : [...ALL_LOGIN_CAPABILITIES];
- const hint = url.searchParams.get('hint') ?? undefined;
- const { authUrl } = await createLinkAuthUrl(env, tenant.tenantId, requestedCaps, hint, nowMs);
- return Response.redirect(authUrl, 302);
+ const hint = sanitizeLoginHint(params.hint);
+ try {
+  const { authUrl } = await createLinkAuthUrl(env, tenant.tenantId, requestedCaps, hint, nowMs);
+  return Response.redirect(authUrl, 302);
+ } catch (err) {
+  if (err instanceof AppError) {
+   return renderSimplePage('Invalid permissions', err.message, 400);
+  }
+  throw err;
+ }
 }
 
 async function handleGoogleCallback(
@@ -1673,11 +1922,48 @@ async function handleGoogleCallback(
   return renderSimplePage('Invalid or expired state', 'This sign-in request was already used or does not exist.', 400);
  }
  // Enforce single-use before any outbound call.
- await env.DB.prepare('DELETE FROM oauth_pending_google WHERE state_hash = ?').bind(stateHash).run();
+ const deleted = await env.DB.prepare('DELETE FROM oauth_pending_google WHERE state_hash = ?').bind(stateHash).run();
+ if ((deleted.meta?.changes ?? 0) === 0) {
+  return renderSimplePage('Invalid or expired state', 'This sign-in request was already used or does not exist.', 400);
+ }
  if (pending.expires_at <= nowMs) {
   return renderSimplePage('Sign-in expired', 'Please start a new authorization request.', 400);
  }
  if (upstreamError) {
+  const errorSubtype = url.searchParams.get('error_subtype') ?? '';
+  if (upstreamError === 'admin_policy_enforced' || errorSubtype === 'admin_policy_enforced') {
+   const domainHint =
+    url.searchParams.get('hd') ??
+    url.searchParams.get('domain') ??
+    url.searchParams.get('login_hint') ??
+    pending.connection_hint ??
+    undefined;
+   const diagnostic = renderAdminPolicyDiagnostic(domainHint);
+   const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Workspace Admin Approval Required — OrbitDesk</title>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
+</head>
+<body>
+  <main class="card" style="max-width:560px">
+    <div class="eyebrow-row">
+      <span class="brand-label">OrbitDesk</span>
+      <span class="badge">admin_policy_enforced</span>
+    </div>
+    <h1>Access blocked by Workspace policy</h1>
+    ${diagnostic.htmlSnippet}
+    <div class="actions" style="margin-top:16px;">
+      <a class="deny" href="/oauth/login" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Try another account</a>
+    </div>
+  </main>
+</body>
+</html>`;
+   return htmlResponse(html, 403);
+  }
   if (pending.mode === 'mcp' && pending.redirect_uri && isValidRedirectUri(pending.redirect_uri)) {
    return Response.redirect(
     appendParams(pending.redirect_uri, { error: 'access_denied', state: pending.client_state ?? undefined }),
@@ -1810,7 +2096,7 @@ async function handleGoogleCallback(
  })();
 
  const connectionId = 'g_' + (await sha256Hex(identity.sub)).slice(0, 16);
- const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+ const vault = createEdgeSecretVault(env, tenantId);
  const priorGrant = await vault.getJson<GoogleGrantRecord>(`grant:${connectionId}`);
  const grantRecord: GoogleGrantRecord = {
   connectionId,
@@ -1900,7 +2186,7 @@ async function handleGoogleCallback(
 
 async function mintTokenPair(
  env: EdgeEnv,
- params: { tenantId: string; clientId: string; scope: string; familyId?: string },
+ params: { tenantId: string; clientId: string; scope: string; familyId?: string; resource?: string | null },
  nowMs: number
 ): Promise<{ access_token: string; token_type: 'Bearer'; expires_in: number; refresh_token: string; scope: string }> {
  const familyId = params.familyId ?? 'fam_' + randomToken(16);
@@ -1938,6 +2224,10 @@ async function mintTokenPair(
   )
  ]);
 
+ if (params.resource) {
+  await saveFamilyResource(env, familyId, params.resource, nowMs);
+ }
+
  return {
   access_token: accessToken,
   token_type: 'Bearer',
@@ -1951,6 +2241,20 @@ async function handleToken(request: Request, env: EdgeEnv, nowMs: number): Promi
  const params = await parseBodyParams(request);
  const grantType = params.grant_type ?? '';
  const clientId = params.client_id ?? '';
+ const rateLimit = await checkRateLimit(
+  env,
+  `oauth:token:${requestClientKey(request, clientId || 'anon')}`,
+  TOKEN_RATE_LIMIT_MAX,
+  RATE_LIMIT_WINDOW_MS,
+  nowMs
+ );
+ if (!rateLimit.allowed) {
+  return jsonResponse(
+   { error: 'rate_limit_exceeded', error_description: 'Too many token requests; please try again later.' },
+   429,
+   { 'Retry-After': String(rateLimit.retryAfterSeconds) }
+  );
+ }
 
  if (grantType === 'authorization_code') {
   const code = params.code ?? '';
@@ -1983,6 +2287,19 @@ async function handleToken(request: Request, env: EdgeEnv, nowMs: number): Promi
    return oauthError('invalid_grant', 'Unsupported code_challenge_method');
   }
 
+  const reqResource = normalizeResource(params.resource);
+  const codeResource = normalizeResource(row.resource);
+  if (codeResource && !isAllowedResource(codeResource, env)) {
+   return oauthError('invalid_target', 'Authorization code resource audience is invalid');
+  }
+  if (params.resource && (!reqResource || !isAllowedResource(reqResource, env))) {
+   return oauthError('invalid_target', 'Requested resource audience is invalid');
+  }
+  if (reqResource && codeResource && reqResource !== codeResource) {
+   return oauthError('invalid_grant', 'Token request resource does not match authorization code resource');
+  }
+  const boundResource = codeResource ?? reqResource ?? null;
+
   const computed = await computeS256Challenge(codeVerifier);
   if (!timingSafeEqual(computed, row.code_challenge)) {
    return oauthError('invalid_grant', 'PKCE code_verifier verification failed');
@@ -2000,7 +2317,7 @@ async function handleToken(request: Request, env: EdgeEnv, nowMs: number): Promi
 
   const pair = await mintTokenPair(
    env,
-   { tenantId: row.tenant_id, clientId: row.client_id, scope: row.scope },
+   { tenantId: row.tenant_id, clientId: row.client_id, scope: row.scope, resource: boundResource },
    nowMs
   );
   return jsonResponse(pair, 200);
@@ -2031,6 +2348,15 @@ async function handleToken(request: Request, env: EdgeEnv, nowMs: number): Promi
    return oauthError('invalid_grant', 'Refresh token has expired');
   }
 
+  const boundResource = await getFamilyResource(env, row.family_id);
+  const reqResource = normalizeResource(params.resource);
+  if (params.resource && (!reqResource || !isAllowedResource(reqResource, env))) {
+   return oauthError('invalid_target', 'Requested resource audience is invalid');
+  }
+  if (reqResource && boundResource && reqResource !== boundResource) {
+   return oauthError('invalid_grant', 'Requested resource does not match token audience');
+  }
+
   const revoke = await env.DB.prepare(
    'UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL'
   )
@@ -2045,7 +2371,13 @@ async function handleToken(request: Request, env: EdgeEnv, nowMs: number): Promi
 
   const pair = await mintTokenPair(
    env,
-   { tenantId: row.tenant_id, clientId: row.client_id, scope: row.scope, familyId: row.family_id },
+   {
+    tenantId: row.tenant_id,
+    clientId: row.client_id,
+    scope: row.scope,
+    familyId: row.family_id,
+    resource: boundResource ?? reqResource ?? null
+   },
    nowMs
   );
   return jsonResponse(pair, 200);
@@ -2055,6 +2387,20 @@ async function handleToken(request: Request, env: EdgeEnv, nowMs: number): Promi
 }
 
 async function handleRevoke(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const rateLimit = await checkRateLimit(
+  env,
+  `oauth:revoke:${requestClientKey(request)}`,
+  REVOKE_RATE_LIMIT_MAX,
+  RATE_LIMIT_WINDOW_MS,
+  nowMs
+ );
+ if (!rateLimit.allowed) {
+  return jsonResponse(
+   { error: 'rate_limit_exceeded', error_description: 'Too many revocation requests; please try again later.' },
+   429,
+   { 'Retry-After': String(rateLimit.retryAfterSeconds) }
+  );
+ }
  const params = await parseBodyParams(request);
  const token = params.token ?? '';
  if (token) {
@@ -2145,7 +2491,314 @@ export async function handleOAuthRequest(
  if (path === '/oauth/authorize' && method === 'POST') return handleAuthorizePost(request, env, nowMs);
  if (path === '/oauth/login' && method === 'GET') return handleWebLoginGet(url, env, nowMs);
  if (path === '/oauth/login' && method === 'POST') return handleWebLoginPost(request, env, nowMs);
+ function renderZohoSetupGuidancePage(baseUrl: string, status = 200): Response {
+ const callbackUrl = `${baseUrl}/oauth/zoho/callback`;
+ const scopesText = ZOHO_DEFAULT_OAUTH_SCOPES.join(', ');
+ const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Zoho Mail Setup — OrbitDesk</title>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
+</head>
+<body>
+  <main class="card">
+    <div class="eyebrow-row">
+      <span class="brand-label">OrbitDesk</span>
+      <span class="badge">Zoho Mail · Setup Required</span>
+    </div>
+    <h1>Configure Zoho Mail OAuth</h1>
+    <p>Zoho Mail integration requires server OAuth credentials before linking a mailbox. OrbitDesk requests read and draft-only access and never sends email through Zoho.</p>
+    <div class="summary-box">
+      <div class="summary-title">Required Cloudflare Worker secrets</div>
+      <ul class="summary-items">
+        <li><strong>ZOHO_CLIENT_ID</strong><span class="summary-tag">OAuth Server-based App</span></li>
+        <li><strong>ZOHO_CLIENT_SECRET</strong><span class="summary-tag">Encrypted Worker secret</span></li>
+      </ul>
+    </div>
+    <div class="redirect-target">
+      <span class="redirect-label">Authorized Redirect URI</span>
+      <code class="redirect-host">${escapeHtml(callbackUrl)}</code>
+    </div>
+    <div class="redirect-target">
+      <span class="redirect-label">Requested Least-Privilege Scopes (Draft-Only)</span>
+      <code class="redirect-host">${escapeHtml(scopesText)}</code>
+    </div>
+    <div class="safety">Add these secrets via <code>wrangler secret put ZOHO_CLIENT_ID</code> and <code>wrangler secret put ZOHO_CLIENT_SECRET</code>, then return here to connect your mailbox.</div>
+    <div class="actions">
+      <a class="deny" href="/?view=accounts" style="flex:1;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Back to Accounts</a>
+    </div>
+  </main>
+</body>
+</html>`;
+ return htmlResponse(html, status);
+}
+
+async function handleZohoLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const tenant = await authenticateLinkRequest(request, env, nowMs);
+ if (!tenant) {
+  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before connecting Zoho Mail.', 401);
+ }
+ const baseUrl = normalizedBaseUrl(env);
+ if (!env.ZOHO_CLIENT_ID?.trim() || !env.ZOHO_CLIENT_SECRET?.trim()) {
+  return renderZohoSetupGuidancePage(baseUrl, 200);
+ }
+
+ const selectedRegion = parseZohoRegionParam(url.searchParams.get('region'), 'in');
+ const csrfToken = randomToken(24);
+ const optionsHtml = ZOHO_REGION_LIST.map(region => {
+  const cfg = getZohoRegionConfig(region);
+  const selected = cfg.region === selectedRegion ? ' selected' : '';
+  return `<option value="${escapeHtml(cfg.region)}"${selected}>${escapeHtml(cfg.label)} — ${escapeHtml(cfg.domain)}</option>`;
+ }).join('');
+
+ const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Connect Zoho Mail — OrbitDesk</title>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
+</head>
+<body>
+  <main class="card">
+    <div class="eyebrow-row">
+      <span class="brand-label">OrbitDesk</span>
+      <span class="badge">Zoho Mail · Draft-only</span>
+    </div>
+    <h1>Connect Zoho Mail</h1>
+    <p>Confirm adding a Zoho Mail account to <strong>${escapeHtml(tenant.email)}</strong>. Choose your Zoho datacenter region to continue.</p>
+    <form method="post" action="/oauth/zoho/link">
+      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
+      <div class="summary-box">
+        <label class="summary-title" for="zoho-region-select" style="display:block;margin-bottom:8px;">Zoho datacenter region</label>
+        <select id="zoho-region-select" name="region" style="width:100%;min-height:42px;padding:8px 12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);font-family:var(--font-body);font-size:14px;">
+          ${optionsHtml}
+        </select>
+      </div>
+      <div class="summary-box">
+        <div class="summary-title">Least-privilege permissions requested</div>
+        <ul class="summary-items">
+          <li><strong>Accounts (read)</strong><span class="summary-tag">ZohoMail.accounts.READ</span></li>
+          <li><strong>Messages (read)</strong><span class="summary-tag">ZohoMail.messages.READ</span></li>
+          <li><strong>Drafts (create only)</strong><span class="summary-tag">ZohoMail.messages.CREATE</span></li>
+        </ul>
+      </div>
+      <div class="safety"><strong>Read + Draft-Only Boundary:</strong> OrbitDesk saves Zoho drafts with <code>mode: 'draft'</code> and never sends email automatically through Zoho.</div>
+      <div class="actions">
+        <a class="deny" href="/?view=accounts" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Cancel</a>
+        <button class="approve" type="submit">Continue to Zoho Mail</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>`;
+ return htmlResponse(html, 200, { 'Set-Cookie': csrfCookie(csrfToken, baseUrl) });
+}
+
+async function handleZohoLinkPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const tenant = await authenticateLinkRequest(request, env, nowMs);
+ if (!tenant) {
+  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before connecting Zoho Mail.', 401);
+ }
+ const params = await parseBodyParams(request);
+ if (!verifyFormCsrf(request, env, params.csrf_token)) {
+  return renderSimplePage('Cross-site request blocked', 'Please confirm Zoho Mail linking from OrbitDesk directly.', 403);
+ }
+ const rateLimit = await checkRateLimit(
+  env,
+  `oauth:zoho_link:${tenant.tenantId}`,
+  LINK_RATE_LIMIT_MAX,
+  RATE_LIMIT_WINDOW_MS,
+  nowMs
+ );
+ if (!rateLimit.allowed) {
+  return renderSimplePage(
+   'Too many requests',
+   'You have started too many Zoho Mail link attempts recently. Please try again later.',
+   429,
+   { 'Retry-After': String(rateLimit.retryAfterSeconds) }
+  );
+ }
+ const baseUrl = normalizedBaseUrl(env);
+ const clientId = env.ZOHO_CLIENT_ID?.trim();
+ const clientSecret = env.ZOHO_CLIENT_SECRET?.trim();
+ if (!clientId || !clientSecret) {
+  return renderZohoSetupGuidancePage(baseUrl, 503);
+ }
+
+ const region = parseZohoRegionParam(params.region, ZOHO_DEFAULT_REGION);
+ const zohoState = randomToken(32);
+ const stateHash = await sha256Hex(zohoState);
+ const expiresAt = nowMs + PENDING_GOOGLE_TTL_MS;
+ const createdAt = new Date(nowMs).toISOString();
+
+ await env.DB.prepare(
+  'INSERT INTO oauth_pending_google (state_hash, mode, client_id, redirect_uri, scope, code_challenge, code_challenge_method, client_state, resource, pkce_verifier, tenant_id, connection_hint, capabilities_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+ )
+  .bind(
+   stateHash,
+   'zoho_link',
+   null,
+   null,
+   ZOHO_DEFAULT_OAUTH_SCOPES.join(' '),
+   null,
+   null,
+   null,
+   null,
+   'zoho_oauth2',
+   tenant.tenantId,
+   region,
+   JSON.stringify(['mail.read']),
+   expiresAt,
+   createdAt
+  )
+  .run();
+
+ const authUrl = buildZohoAuthorizeUrl({
+  region,
+  clientId,
+  redirectUri: `${baseUrl}/oauth/zoho/callback`,
+  state: zohoState,
+  scopes: [...ZOHO_DEFAULT_OAUTH_SCOPES]
+ });
+ return Response.redirect(authUrl, 302);
+}
+
+async function handleZohoCallback(
+ url: URL,
+ env: EdgeEnv,
+ options: OAuthHandlerOptions,
+ nowMs: number
+): Promise<Response> {
+ const state = url.searchParams.get('state') ?? '';
+ const code = url.searchParams.get('code') ?? '';
+ const upstreamError = url.searchParams.get('error');
+ if (!state) {
+  return renderSimplePage('Connection cancelled', 'Missing Zoho OAuth state token. Please start a new connection.', 400);
+ }
+ const stateHash = await sha256Hex(state);
+ const pending = await env.DB.prepare(
+  'SELECT state_hash, mode, tenant_id, connection_hint, expires_at FROM oauth_pending_google WHERE state_hash = ?'
+ )
+  .bind(stateHash)
+  .first<Pick<PendingGoogleRow, 'state_hash' | 'mode' | 'tenant_id' | 'connection_hint' | 'expires_at'>>();
+ if (!pending || pending.mode !== 'zoho_link' || !pending.tenant_id) {
+  return renderSimplePage('Invalid or expired state', 'This Zoho connection request was already used or does not exist.', 400);
+ }
+ const deleted = await env.DB.prepare('DELETE FROM oauth_pending_google WHERE state_hash = ?').bind(stateHash).run();
+ if ((deleted.meta?.changes ?? 0) === 0) {
+  return renderSimplePage('Invalid or expired state', 'This Zoho connection request was already used or does not exist.', 400);
+ }
+ if (pending.expires_at <= nowMs) {
+  return renderSimplePage('Connection expired', 'Please start a new Zoho Mail connection request.', 400);
+ }
+ if (upstreamError) {
+  return renderSimplePage('Access not granted', 'Zoho Mail authorization was cancelled. No account was changed.', 403);
+ }
+ if (!code) {
+  return renderSimplePage('Missing code', 'Zoho did not return an authorization code.', 400);
+ }
+
+ const clientId = env.ZOHO_CLIENT_ID?.trim();
+ const clientSecret = env.ZOHO_CLIENT_SECRET?.trim();
+ const baseUrl = normalizedBaseUrl(env);
+ if (!clientId || !clientSecret) {
+  return renderZohoSetupGuidancePage(baseUrl, 503);
+ }
+
+ // Use ONLY the region persisted server-side during POST /oauth/zoho/link (never trust query accounts-server).
+ const region = parseZohoRegionParam(pending.connection_hint, ZOHO_DEFAULT_REGION);
+ let tokens;
+ let accounts;
+ try {
+  tokens = await exchangeZohoCodeAsync({
+   region,
+   clientId,
+   clientSecret,
+   code,
+   redirectUri: `${baseUrl}/oauth/zoho/callback`,
+   fetchImpl: options.fetchImpl
+  });
+  accounts = await getZohoAccountsAsync({
+   region,
+   accessToken: tokens.accessToken,
+   fetchImpl: options.fetchImpl
+  });
+ } catch (err) {
+  const codeLabel = err instanceof AppError ? err.code : 'ZOHO_EXCHANGE_ERROR';
+  console.warn(`oauth zoho callback failed code=${codeLabel} region=${region}`);
+  return renderSimplePage('Zoho Mail connection failed', `Could not verify your Zoho Mail account (${codeLabel}). Please try again.`, 502);
+ }
+
+ const account = accounts.find(a => a.enabled) ?? accounts[0];
+ if (!account) {
+  return renderSimplePage('No Zoho mailbox found', 'Zoho returned no active mail accounts for this login.', 502);
+ }
+
+ const ownerTenant = await env.DB.prepare(
+  'SELECT tenant_id, email FROM tenants WHERE tenant_id = ?'
+ )
+  .bind(pending.tenant_id)
+  .first<Pick<TenantRow, 'tenant_id' | 'email'>>();
+ if (!ownerTenant) {
+  return renderSimplePage('Tenant not found', 'Your OrbitDesk session expired before linking finished. Please sign in and retry.', 400);
+ }
+
+ const iso = new Date(nowMs).toISOString();
+ const tenantId = ownerTenant.tenant_id;
+ const connectionId = 'z_' + (await sha256Hex(`zoho:${region}:${account.accountId}`)).slice(0, 16);
+ const vault = createEdgeSecretVault(env, tenantId, { now: () => nowMs, iso: () => iso });
+ const priorGrant = await vault.getJson<ZohoGrantRecord>(`grant:${connectionId}`);
+ const email = account.primaryEmailAddress.trim().toLowerCase();
+ const regionCfg = getZohoRegionConfig(region);
+ const grantRecord: ZohoGrantRecord = {
+  connectionId,
+  provider: 'zoho',
+  region,
+  accountId: account.accountId,
+  email,
+  displayName: account.displayName || email,
+  accessToken: tokens.accessToken,
+  refreshToken: tokens.refreshToken ?? priorGrant?.refreshToken,
+  expiresAt: nowMs + tokens.expiresIn * 1000,
+  scopes: tokens.scopes.length ? tokens.scopes : [...ZOHO_DEFAULT_OAUTH_SCOPES],
+  capabilities: ['mail.read'],
+  updatedAt: iso
+ };
+ await vault.setJson(`grant:${connectionId}`, grantRecord);
+
+ const store = await EdgeD1Store.load(env.DB, tenantId, { now: () => nowMs, iso: () => iso });
+ const existingConn = store.get<ConnectionView>('edge_connections', connectionId);
+ const connectionView: ConnectionView = {
+  id: connectionId,
+  email,
+  label: `${account.displayName || email} (${regionCfg.domain} · Draft-only)`,
+  provider: 'zoho',
+  status: 'active',
+  capabilities: ['mail.read'],
+  paused: false,
+  backgroundReady: Boolean(grantRecord.refreshToken),
+  backgroundCapabilities: grantRecord.refreshToken ? ['mail.read'] : [],
+  ...(existingConn?.data.lastSync ? { lastSync: existingConn.data.lastSync } : {})
+ };
+ store.put('edge_connections', connectionId, connectionView, existingConn?.version ?? null);
+ await store.flush();
+
+ return new Response(null, {
+  status: 302,
+  headers: { Location: '/?view=accounts&linked=1&provider=zoho' }
+ });
+}
+
+if (path === '/oauth/zoho/link' && method === 'GET') return handleZohoLinkGet(request, url, env, nowMs);
+ if (path === '/oauth/zoho/link' && method === 'POST') return handleZohoLinkPost(request, env, nowMs);
+ if (path === '/oauth/zoho/callback' && method === 'GET') return handleZohoCallback(url, env, options, nowMs);
  if (path === '/oauth/link' && method === 'GET') return handleLinkGet(request, url, env, nowMs);
+ if (path === '/oauth/link' && method === 'POST') return handleLinkPost(request, env, nowMs);
  if (path === '/oauth/logout' && method === 'POST') return handleLogout(request, env, nowMs);
  if (path === '/oauth/google/callback' && method === 'GET') {
   return handleGoogleCallback(url, env, options, nowMs);
@@ -2166,7 +2819,7 @@ export async function getGoogleAccessToken(
  options: OAuthHandlerOptions = {}
 ): Promise<{ accessToken: string; grant: GoogleGrantRecord }> {
  const nowMs = (options.now ?? Date.now)();
- const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+ const vault = createEdgeSecretVault(env, tenantId);
  const grant = await vault.getJson<GoogleGrantRecord>(`grant:${connectionId}`);
  if (!grant) {
   throw new AppError('NO_CONNECTION', 'Google connection not found for this tenant');
@@ -2199,6 +2852,64 @@ export async function getGoogleAccessToken(
   throw err;
  }
  const updated: GoogleGrantRecord = {
+  ...grant,
+  accessToken: refreshed.accessToken,
+  expiresAt: nowMs + refreshed.expiresIn * 1000,
+  scopes: refreshed.scopes?.length ? refreshed.scopes : grant.scopes,
+  updatedAt: new Date(nowMs).toISOString()
+ };
+ await vault.setJson(`grant:${connectionId}`, updated);
+ return { accessToken: updated.accessToken, grant: updated };
+}
+
+// Helper for server-side edge routes to obtain a valid Zoho Mail access token
+// for a tenant's encrypted draft-only grant. NEVER return to MCP clients or LLMs!
+export async function getZohoAccessToken(
+ env: EdgeEnv,
+ tenantId: string,
+ connectionId: string,
+ options: OAuthHandlerOptions = {}
+): Promise<{ accessToken: string; grant: ZohoGrantRecord }> {
+ const nowMs = (options.now ?? Date.now)();
+ const vault = createEdgeSecretVault(env, tenantId);
+ const grant = await vault.getJson<ZohoGrantRecord>(`grant:${connectionId}`);
+ if (!grant || grant.provider !== 'zoho') {
+  throw new AppError('NO_CONNECTION', 'Zoho Mail connection not found for this tenant');
+ }
+ if (grant.expiresAt > nowMs + 60_000) {
+  return { accessToken: grant.accessToken, grant };
+ }
+ if (!grant.refreshToken) {
+  throw new AppError('REAUTH_REQUIRED', 'Zoho Mail access token expired; reconnect your account');
+ }
+ const clientId = env.ZOHO_CLIENT_ID?.trim();
+ const clientSecret = env.ZOHO_CLIENT_SECRET?.trim();
+ if (!clientId || !clientSecret) {
+  throw new AppError('SETUP_REQUIRED', 'Zoho Mail OAuth credentials are not configured on this server.');
+ }
+ let refreshed;
+ try {
+  refreshed = await refreshZohoTokenAsync({
+   region: grant.region,
+   clientId,
+   clientSecret,
+   refreshToken: grant.refreshToken,
+   fetchImpl: options.fetchImpl
+  });
+ } catch (err) {
+  if (err instanceof AppError && err.code === 'REAUTH_REQUIRED') {
+   try {
+    const store = await EdgeD1Store.load(env.DB, tenantId, { now: () => nowMs, iso: () => new Date(nowMs).toISOString() });
+    const row = store.get<ConnectionView>('edge_connections', connectionId);
+    if (row) {
+     store.put('edge_connections', connectionId, { ...row.data, status: 'reconnect', error: err.message }, row.version);
+     await store.flush();
+    }
+   } catch {/* best-effort status persistence */}
+  }
+  throw err;
+ }
+ const updated: ZohoGrantRecord = {
   ...grant,
   accessToken: refreshed.accessToken,
   expiresAt: nowMs + refreshed.expiresIn * 1000,

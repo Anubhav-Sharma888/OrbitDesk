@@ -11,6 +11,7 @@ import {
  computeS256Challenge,
  createSessionToken,
  handleOAuthRequest,
+ isSameOriginPost,
  isValidRedirectUri
 } from '../../src/edge/oauth21.js';
 import { REMOTE_TOOL_NAMES, handleRemoteMcp } from '../../src/mcp/remote.js';
@@ -1099,5 +1100,422 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
   expect(out.roundsUsed).toBe(2);
   expect(out.toolTraces[0]).toEqual({ tool: 'orbitdesk_create_task', status: 'ok' });
   expect(JSON.stringify(agentRes.json)).not.toContain(secretKey);
+ });
+
+ it('fails closed when orbitdesk_add_to_calendar targets an uncached calendar', async () => {
+  const env = makeEnv();
+  const flow = await completeOAuthFlow(env, { sub: 'sub-cal-fc', email: 'owner@example.com' });
+  const connId = 'g_' + (await sha256Hex('sub-cal-fc')).slice(0, 16);
+
+  const created = await callMcp(env, flow.accessToken, {
+   jsonrpc: '2.0',
+   id: 1,
+   method: 'tools/call',
+   params: { name: 'orbitdesk_create_task', arguments: { title: 'Uncached cal task', dueDate: '2026-12-28' } }
+  });
+  const taskId = JSON.parse(created.json.result.content[0].text).task.id;
+
+  const res = await callMcp(env, flow.accessToken, {
+   jsonrpc: '2.0',
+   id: 2,
+   method: 'tools/call',
+   params: { name: 'orbitdesk_add_to_calendar', arguments: { taskId, connectionId: connId, calendarId: 'missing-cal' } }
+  });
+  expect(res.json.result.isError).toBe(true);
+  expect(res.json.result.content[0].text).toContain('CALENDAR_UNWRITABLE');
+  expect(res.json.result.content[0].text).toContain('Sync first');
+ });
+
+ it('applies security headers across all handleRemoteMcp responses while preserving MCP/CORS headers', async () => {
+  const env = makeEnv();
+  const flow = await completeOAuthFlow(env, { sub: 'sub-sec-hdr', email: 'owner@example.com' });
+
+  const expectSec = (res: Response) => {
+   expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+   expect(res.headers.get('x-frame-options')).toBe('DENY');
+   expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+   expect(res.headers.get('strict-transport-security')).toContain('max-age=31536000');
+   expect(res.headers.get('permissions-policy')).toContain('camera=()');
+   expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
+  };
+
+  const optRes = await handleRemoteMcp(new Request(`${BASE_URL}/mcp`, { method: 'OPTIONS' }), env);
+  expect(optRes.status).toBe(204);
+  expectSec(optRes);
+  expect(optRes.headers.get('allow')).toContain('POST');
+  expect(optRes.headers.get('access-control-expose-headers')).toContain('MCP-Session-Id');
+
+  const unauthRes = await handleRemoteMcp(
+   new Request(`${BASE_URL}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
+   env
+  );
+  expect(unauthRes.status).toBe(401);
+  expectSec(unauthRes);
+  expect(unauthRes.headers.get('www-authenticate')).toContain('Bearer');
+
+  const getRes = await handleRemoteMcp(
+   new Request(`${BASE_URL}/mcp`, { method: 'GET', headers: { Authorization: `Bearer ${flow.accessToken}` } }),
+   env
+  );
+  expect(getRes.status).toBe(405);
+  expectSec(getRes);
+  expect(getRes.headers.get('allow')).toBe('POST, DELETE, OPTIONS');
+
+  const initRes = await handleRemoteMcp(
+   new Request(`${BASE_URL}/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${flow.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
+   }),
+   env
+  );
+  expect(initRes.status).toBe(200);
+  expectSec(initRes);
+  expect(initRes.headers.get('mcp-session-id')).toBeTruthy();
+
+  const delRes = await handleRemoteMcp(
+   new Request(`${BASE_URL}/mcp`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${flow.accessToken}`, 'MCP-Session-Id': initRes.headers.get('mcp-session-id')! }
+   }),
+   env
+  );
+  expect(delRes.status).toBe(204);
+  expectSec(delRes);
+ });
+});
+
+describe('Wave 1 OAuth 2.1 Security Hardening', () => {
+ it('converts /oauth/link to CSRF-protected POST with Haven interstitial GET and strict CSP', async () => {
+  const env = makeEnv();
+  const tenantId = 't-link-csrf';
+  await env.DB.prepare(
+   'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).bind(tenantId, 'owner@example.com', 'Owner', new Date().toISOString(), new Date().toISOString(), null).run();
+  const sess = await createSessionToken(env, tenantId);
+  const sessCookie = `${SESSION_COOKIE_NAME}=${sess.token}`;
+
+  // GET /oauth/link must NOT redirect to Google anymore; renders confirmation form with CSRF token
+  const getRes = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/link?caps=mail.read,calendar.read&hint=second@example.com`, {
+    headers: { Cookie: sessCookie }
+   }),
+   env
+  );
+  expect(getRes?.status).toBe(200);
+  const csp = getRes!.headers.get('content-security-policy') ?? '';
+  const scriptSrc = csp.match(/script-src ([^;]+)/)?.[1] ?? '';
+  expect(scriptSrc).toBe("'self'");
+  expect(scriptSrc).not.toContain('unsafe-inline');
+  const html = await getRes!.text();
+  expect(html).toContain('method="post" action="/oauth/link"');
+  expect(html).toContain('second@example.com');
+  const csrfMatch = html.match(/name="csrf_token"\s+value="([^"]+)"/);
+  expect(csrfMatch).toBeTruthy();
+  const csrfCookiePair = (getRes!.headers.get('set-cookie') ?? '').split(';')[0];
+  expect(csrfCookiePair).toContain('orbitdesk_csrf=');
+
+  // POST without CSRF token -> 403
+  const badPost = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: sessCookie, Origin: BASE_URL },
+    body: new URLSearchParams({ caps: 'mail.read' })
+   }),
+   env
+  );
+  expect(badPost?.status).toBe(403);
+
+  // Unauthenticated POST -> 401
+  const unauthPost = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE_URL },
+    body: new URLSearchParams({ caps: 'mail.read', csrf_token: csrfMatch![1] })
+   }),
+   env
+  );
+  expect(unauthPost?.status).toBe(401);
+
+  // Valid POST with matching CSRF cookie + field -> 302 to Google with login_hint
+  const okPost = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/link`, {
+    method: 'POST',
+    headers: {
+     'Content-Type': 'application/x-www-form-urlencoded',
+     Cookie: `${sessCookie}; ${csrfCookiePair}`,
+     Origin: BASE_URL
+    },
+    body: new URLSearchParams({ caps: 'mail.read,calendar.read', hint: 'second@example.com', csrf_token: csrfMatch![1] })
+   }),
+   env
+  );
+  expect(okPost?.status).toBe(302);
+  const location = okPost!.headers.get('location') ?? '';
+  expect(location).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+  expect(location).toContain('login_hint=second%40example.com');
+ });
+
+ it('enforces meta.changes === 0 replay guard on oauth_pending_google delete', async () => {
+  const baseDb = new InMemoryD1Database();
+  const wrapStmt = (query: string, stmt: ReturnType<InMemoryD1Database['prepare']>): ReturnType<InMemoryD1Database['prepare']> => {
+   if (!/^DELETE FROM oauth_pending_google/i.test(query)) return stmt;
+   const wrapped: ReturnType<InMemoryD1Database['prepare']> = {
+    bind(...values: unknown[]) {
+     return wrapStmt(query, stmt.bind(...values));
+    },
+    first: stmt.first.bind(stmt),
+    all: stmt.all.bind(stmt),
+    async run() {
+     await stmt.run();
+     return { results: [], success: true, meta: { changes: 0 } };
+    }
+   };
+   return wrapped;
+  };
+  const env = makeEnv({
+   DB: {
+    prepare: (query: string) => wrapStmt(query, baseDb.prepare(query)),
+    batch: baseDb.batch.bind(baseDb)
+   }
+  });
+
+  const loginGet = await handleOAuthRequest(new Request(`${BASE_URL}/oauth/login`), env);
+  expect(loginGet?.status).toBe(200);
+  const loginHtml = await loginGet!.text();
+  const loginCsrf = loginHtml.match(/name="csrf_token"\s+value="([^"]+)"/)![1];
+  const loginCsrfCookie = (loginGet!.headers.get('set-cookie') ?? '').split(';')[0];
+  const loginPost = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/login`, {
+    method: 'POST',
+    headers: {
+     'Content-Type': 'application/x-www-form-urlencoded',
+     Cookie: loginCsrfCookie,
+     Origin: BASE_URL
+    },
+    body: new URLSearchParams({ csrf_token: loginCsrf, cap_gmail_read: '1' })
+   }),
+   env
+  );
+  expect(loginPost?.status).toBe(302);
+  const state = new URL(loginPost!.headers.get('location')!).searchParams.get('state')!;
+  const cbRes = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/google/callback?state=${encodeURIComponent(state)}&code=test-code`),
+   env,
+   { fetchImpl: makeGoogleMockFetch({ sub: 'sub-race', email: 'owner@example.com' }) }
+  );
+  expect(cbRes?.status).toBe(400);
+  expect(await cbRes!.text()).toContain('already used');
+ });
+
+ it('rate limits /oauth/token and /oauth/revoke with 429 and Retry-After', async () => {
+  const env = makeEnv();
+  let token429: Response | null = null;
+  for (let i = 0; i < 65; i++) {
+   const res = await handleOAuthRequest(
+    new Request(`${BASE_URL}/oauth/token`, {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.10' },
+     body: new URLSearchParams({ grant_type: 'refresh_token', client_id: 'c1', refresh_token: 'bad' })
+    }),
+    env
+   );
+   if (res?.status === 429) {
+    token429 = res;
+    break;
+   }
+  }
+  expect(token429?.status).toBe(429);
+  expect(Number(token429?.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+
+  let revoke429: Response | null = null;
+  for (let i = 0; i < 65; i++) {
+   const res = await handleOAuthRequest(
+    new Request(`${BASE_URL}/oauth/revoke`, {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.11' },
+     body: new URLSearchParams({ token: 'unknown' })
+    }),
+    env
+   );
+   if (res?.status === 429) {
+    revoke429 = res;
+    break;
+   }
+  }
+  expect(revoke429?.status).toBe(429);
+  expect(Number(revoke429?.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+ });
+
+ it('enforces RFC 8707 resource audience binding across authorize, token, refresh, and verification', async () => {
+  const env = makeEnv();
+  const redirectUri = 'http://127.0.0.1:4555/callback';
+  const regRes = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Aud Client', redirect_uris: [redirectUri] })
+   }),
+   env
+  );
+  const { client_id: clientId } = (await regRes!.json()) as { client_id: string };
+  const verifier = randomToken(36);
+  const challenge = await computeS256Challenge(verifier);
+
+  // Reject foreign resource at /oauth/authorize
+  const badAuthGet = await handleOAuthRequest(
+   new Request(
+    `${BASE_URL}/oauth/authorize?response_type=code&client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent('https://evil.example/mcp')}`
+   ),
+   env
+  );
+  expect(badAuthGet?.status).toBe(302);
+  expect(new URL(badAuthGet!.headers.get('location')!).searchParams.get('error')).toBe('invalid_target');
+
+  // Helper to run authorize -> callback with a specific resource
+  const runAuthCode = async (resource: string) => {
+   const post = await handleOAuthRequest(
+    new Request(`${BASE_URL}/oauth/authorize`, {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+     body: new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      scope: 'orbitdesk:read',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      resource,
+      decision: 'approve',
+      cap_gmail_read: '1'
+     })
+    }),
+    env
+   );
+   const state = new URL(post!.headers.get('location')!).searchParams.get('state')!;
+   const cb = await handleOAuthRequest(
+    new Request(`${BASE_URL}/oauth/google/callback?state=${encodeURIComponent(state)}&code=gc`),
+    env,
+    { fetchImpl: makeGoogleMockFetch({ sub: 'sub-aud', email: 'owner@example.com' }) }
+   );
+   return new URL(cb!.headers.get('location')!).searchParams.get('code')!;
+  };
+
+  // Authorize for baseUrl (not /mcp)
+  const codeBase = await runAuthCode(BASE_URL);
+  // Mismatched resource on token exchange -> rejected
+  const mismatchExchange = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'authorization_code',
+     client_id: clientId,
+     redirect_uri: redirectUri,
+     code: codeBase,
+     code_verifier: verifier,
+     resource: `${BASE_URL}/mcp`
+    })
+   }),
+   env
+  );
+  expect(mismatchExchange?.status).toBe(400);
+  expect(((await mismatchExchange!.json()) as any).error).toBe('invalid_grant');
+
+  // Matching resource on token exchange -> succeeds, but rejected at /mcp (wrong audience!)
+  const codeBase2 = await runAuthCode(BASE_URL);
+  const okBaseTok = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'authorization_code',
+     client_id: clientId,
+     redirect_uri: redirectUri,
+     code: codeBase2,
+     code_verifier: verifier,
+     resource: BASE_URL
+    })
+   }),
+   env
+  );
+  expect(okBaseTok?.status).toBe(200);
+  const basePair = (await okBaseTok!.json()) as { access_token: string; refresh_token: string };
+  expect(await authenticateBearerToken(basePair.access_token, env, Date.now(), `${BASE_URL}/mcp`)).toBeNull();
+  expect(await authenticateBearerToken(basePair.access_token, env, Date.now(), BASE_URL)).not.toBeNull();
+  const mcpReject = await handleRemoteMcp(
+   new Request(`${BASE_URL}/mcp`, { method: 'GET', headers: { Authorization: `Bearer ${basePair.access_token}` } }),
+   env
+  );
+  expect(mcpReject.status).toBe(401);
+
+  // Refresh with mismatched resource -> rejected
+  const badRefresh = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'refresh_token',
+     client_id: clientId,
+     refresh_token: basePair.refresh_token,
+     resource: `${BASE_URL}/mcp`
+    })
+   }),
+   env
+  );
+  expect(badRefresh?.status).toBe(400);
+  expect(((await badRefresh!.json()) as any).error).toBe('invalid_grant');
+
+  // Token bound to /mcp succeeds at /mcp
+  const codeMcp = await runAuthCode(`${BASE_URL}/mcp`);
+  const okMcpTok = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+     grant_type: 'authorization_code',
+     client_id: clientId,
+     redirect_uri: redirectUri,
+     code: codeMcp,
+     code_verifier: verifier,
+     resource: `${BASE_URL}/mcp`
+    })
+   }),
+   env
+  );
+  const mcpPair = (await okMcpTok!.json()) as { access_token: string };
+  expect(await authenticateBearerToken(mcpPair.access_token, env, Date.now(), `${BASE_URL}/mcp`)).not.toBeNull();
+ });
+
+ it('tightens isSameOriginPost to reject missing Origin when a session cookie is present', () => {
+  const env = makeEnv();
+  const reqWithCookieAndSecFetch = new Request(`${BASE_URL}/api/rpc`, {
+   method: 'POST',
+   headers: {
+    Cookie: `${SESSION_COOKIE_NAME}=ods_fake_session_token`,
+    'Sec-Fetch-Site': 'same-origin'
+   }
+  });
+  expect(isSameOriginPost(reqWithCookieAndSecFetch, env)).toBe(false);
+
+  const reqWithCookieNoOrigin = new Request(`${BASE_URL}/api/rpc`, {
+   method: 'POST',
+   headers: { Cookie: `${SESSION_COOKIE_NAME}=ods_fake_session_token` }
+  });
+  expect(isSameOriginPost(reqWithCookieNoOrigin, env)).toBe(false);
+
+  const reqNoCookieNoOrigin = new Request(`${BASE_URL}/api/rpc`, {
+   method: 'POST',
+   headers: { Authorization: 'Bearer odat_some_token' }
+  });
+  expect(isSameOriginPost(reqNoCookieNoOrigin, env)).toBe(true);
+
+  const reqWithCookieAndOrigin = new Request(`${BASE_URL}/api/rpc`, {
+   method: 'POST',
+   headers: {
+    Cookie: `${SESSION_COOKIE_NAME}=ods_fake_session_token`,
+    Origin: BASE_URL
+   }
+  });
+  expect(isSameOriginPost(reqWithCookieAndOrigin, env)).toBe(true);
  });
 });

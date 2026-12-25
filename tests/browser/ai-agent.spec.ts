@@ -181,15 +181,35 @@ class AgentMockRpc {
 }
 
 async function openView(page: Page, view: string) {
+  const railLabels: Record<string, string> = {
+    Dashboard: 'Today',
+    Chat: 'Assistant',
+    Replies: 'Inbox & Drafts',
+    Routines: 'Scheduled Tasks',
+    Accounts: 'Accounts & Apps',
+    Settings: 'Settings',
+    Tasks: 'Task triage',
+    Routing: 'Routing rules',
+    Activity: 'Activity log',
+  };
+  const rail = page.locator('.haven-rail');
+  if (await rail.isVisible()) {
+    await rail.getByRole('button', { name: railLabels[view] ?? view, exact: true }).click();
+    return;
+  }
   if (view === 'Chat') {
     await page.getByRole('button', { name: 'OrbitDesk', exact: true }).click();
     return;
   }
   const drawerLabels: Record<string, string> = {
-    Replies: 'Pending Drafts',
-    Settings: 'AI & Settings',
+    Dashboard: 'Today',
+    Chat: 'Assistant',
+    Replies: 'Inbox & Drafts',
+    Routines: 'Scheduled Tasks',
+    Accounts: 'Accounts & Apps',
+    Settings: 'Settings',
   };
-  const legacyViews = new Set(['Dashboard', 'Tasks', 'Routing', 'Activity']);
+  const legacyViews = new Set(['Tasks', 'Routing', 'Activity']);
   await page.getByRole('button', { name: 'Open menu', exact: true }).click();
   const drawer = page.getByTestId('chat-drawer');
   if (legacyViews.has(view)) {

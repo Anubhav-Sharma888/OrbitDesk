@@ -1012,12 +1012,36 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   );
   const chatJson = (await chatRes.json()) as any;
   expect(chatJson.ok).toBe(true);
-  expect(chatJson.state.routines).toHaveLength(1);
-  expect(chatJson.state.routines[0].title).toBe('Daily Standup Brief');
-  expect(chatJson.state.routines[0].allowCalendarWrite).toBe(false);
-  expect(chatJson.state.routines[0].nextRunAt).toBeTruthy();
+  // Wave 2B prompt-injection gating: interactive chat proposes a confirmation card first!
+  expect(chatJson.state.routines).toHaveLength(0);
+  const schedCard = (chatJson.value.pendingActions as any[]).find(
+   (a: any) => a.kind === 'confirm_agent_action' && a.tool === 'schedule_task_create'
+  );
+  expect(schedCard).toBeTruthy();
+  expect(schedCard.args.allowCalendarWrite).toBe(false);
 
-  const defaultRoutineId = chatJson.state.routines[0].id;
+  const confirmRes = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'agent.action.confirm',
+     requestId: 'st-confirm-1',
+     payload: { id: schedCard.id, approve: true, allowCalendarWrite: false }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  const confirmJson = (await confirmRes.json()) as any;
+  expect(confirmJson.ok).toBe(true);
+  expect(confirmJson.state.routines).toHaveLength(1);
+  expect(confirmJson.state.routines[0].title).toBe('Daily Standup Brief');
+  expect(confirmJson.state.routines[0].allowCalendarWrite).toBe(false);
+  expect(confirmJson.state.routines[0].nextRunAt).toBeTruthy();
+
+  const defaultRoutineId = confirmJson.state.routines[0].id;
 
   // 2. Routine with allowCalendarWrite=false blocks calendar_upsert_event_live during routine.runNow
   let runDefaultRound = 0;
@@ -1418,5 +1442,281 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(sysText).toMatch(/draftMode="curate"/);
   expect(sysText).toMatch(/draftMode="exact"/);
   expect(sysText).toMatch(/curate a polished email reply/i);
+ });
+
+ it('reports EDGE_VERSION 3.0.0, serves /boot.js and / with weak ETag, 304 Not Modified, and strict CSP without unsafe-inline', async () => {
+  const { env } = await setupEnv();
+
+  const healthRes = await handleEdgeRequest(new Request(`${BASE_URL}/api/health`), env);
+  expect(healthRes.status).toBe(200);
+  expect(((await healthRes.json()) as any).version).toBe('3.0.0');
+  const healthScriptSrc = (healthRes.headers.get('content-security-policy') ?? '').match(/script-src ([^;]+)/)?.[1] ?? '';
+  expect(healthScriptSrc).toBe("'self'");
+
+  const bootRes = await handleEdgeRequest(new Request(`${BASE_URL}/boot.js`), env);
+  expect(bootRes.status).toBe(200);
+  expect(bootRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
+  expect(bootRes.headers.get('cache-control')).toBe('public, max-age=3600');
+  const bootEtag = bootRes.headers.get('etag');
+  expect(bootEtag).toMatch(/^W\/"/);
+  const bootCsp = bootRes.headers.get('content-security-policy') ?? '';
+  expect(bootCsp).toMatch(/script-src 'self'(?:;|$)/);
+  const bootText = await bootRes.text();
+  expect(bootText).toContain('orbitdesk_theme');
+  expect(bootText).toContain('OrbitDeskNative.setThemeMode');
+
+  const boot304 = await handleEdgeRequest(
+   new Request(`${BASE_URL}/boot.js`, { headers: { 'If-None-Match': bootEtag! } }),
+   env
+  );
+  expect(boot304.status).toBe(304);
+
+  const inlineScript = 'window.__testBoot=1;';
+  const sampleHtml = `<!doctype html><html><head><script src="/boot.js"></script><script>${inlineScript}</script></head><body>ok</body></html>`;
+  const htmlRes = await handleEdgeRequest(new Request(`${BASE_URL}/`), env, undefined, { uiHtml: sampleHtml });
+  expect(htmlRes.status).toBe(200);
+  expect(htmlRes.headers.get('cache-control')).toBe('private, no-cache');
+  const htmlEtag = htmlRes.headers.get('etag');
+  expect(htmlEtag).toMatch(/^W\/"/);
+  const htmlCsp = htmlRes.headers.get('content-security-policy') ?? '';
+  const scriptSrcMatch = htmlCsp.match(/script-src ([^;]+)/);
+  expect(scriptSrcMatch).toBeTruthy();
+  expect(scriptSrcMatch![1]).not.toContain('unsafe-inline');
+  expect(scriptSrcMatch![1]).toContain("'sha256-");
+
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(inlineScript));
+  const expectedHash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+  expect(scriptSrcMatch![1]).toContain(`'sha256-${expectedHash}'`);
+
+  const html304 = await handleEdgeRequest(
+   new Request(`${BASE_URL}/`, { headers: { 'If-None-Match': htmlEtag! } }),
+   env,
+   undefined,
+   { uiHtml: sampleHtml }
+  );
+  expect(html304.status).toBe(304);
+ });
+
+ it('enforces draftMode curate vs exact validation, persists draftMode and rephrased, and includes draftMode in trace summary', async () => {
+  const fixedNow = Date.parse('2026-12-25T10:00:00Z');
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEY: 'AIza_DRAFT_MODE_ENFORCE',
+   GEMINI_FREE_PLAN_CONFIRMED: 'true'
+  });
+  await seedConnection(env, tenantId, 'g_dm', OWNER, ['mail.read', 'mail.send']);
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', { timeZone: 'Asia/Kolkata', aiEnabled: true, aiConsent: true, aiProvider: 'gemini' }, null);
+  store.put('conversations', 'c_dm2', {
+   id: 'c_dm2',
+   title: 'Draft Mode',
+   allowedConnectionIds: ['g_dm'],
+   version: 1,
+   createdAt: new Date(fixedNow).toISOString(),
+   updatedAt: new Date(fixedNow).toISOString()
+  }, null);
+  await store.flush();
+
+  let round = 0;
+  const mockFetch: typeof fetch = async () => {
+   round++;
+   if (round === 1) {
+    return new Response(JSON.stringify({
+     candidates: [{
+      content: {
+       parts: [
+        { functionCall: { name: 'gmail_create_draft', args: { connectionId: 'g_dm', to: ['a@b.com'], subject: 'Short Curate', body: 'ok thanks' } } },
+        { functionCall: { name: 'gmail_create_draft', args: { connectionId: 'g_dm', to: ['a@b.com'], subject: 'Bullet Curate', body: '- Confirm Friday\n- Ask for agenda\n- Sign off warmly', draftMode: 'curate' } } },
+        { functionCall: { name: 'gmail_create_draft', args: { connectionId: 'g_dm', to: ['a@b.com'], subject: 'Exact Short', body: 'ok thanks', draftMode: 'exact' } } },
+        { functionCall: { name: 'gmail_create_draft', args: { connectionId: 'g_dm', to: ['a@b.com'], subject: 'Good Curate', body: 'Hi Alex,\n\nThanks for reaching out. I will send the updated report tomorrow morning.\n\nBest,\nOwner', draftMode: 'curate' } } }
+       ]
+      },
+      finishReason: 'STOP'
+     }]
+    }), { status: 200 });
+   }
+   return new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'Handled all draft attempts.' }] }, finishReason: 'STOP' }]
+   }), { status: 200 });
+  };
+
+  const res = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'agent.run',
+     requestId: 'dm-enforce-1',
+     payload: { conversationId: 'c_dm2', text: 'Create drafts', allowedConnectionIds: ['g_dm'] }
+    })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch, now: () => fixedNow }
+  );
+  const json = (await res.json()) as any;
+  expect(json.ok).toBe(true);
+  const traces = json.value.message.toolTraces;
+  expect(traces[0].status).toBe('error');
+  expect(traces[0].summary).toContain('curate');
+  expect(traces[1].status).toBe('error');
+  expect(traces[2].status).toBe('needs_confirmation');
+  expect(traces[2].summary).toContain('(exact)');
+  expect(traces[3].status).toBe('needs_confirmation');
+  expect(traces[3].summary).toContain('(curate)');
+
+  const drafts = json.state.drafts as any[];
+  const exactDraft = drafts.find(d => d.subject === 'Exact Short');
+  const curateDraft = drafts.find(d => d.subject === 'Good Curate');
+  expect(exactDraft).toMatchObject({ draftMode: 'exact', rephrased: false });
+  expect(curateDraft).toMatchObject({ draftMode: 'curate', rephrased: true });
+ });
+
+ it('formats INR spend milestone activity logs with ₹ and secondary USD equivalent', async () => {
+  const fixedNow = Date.parse('2026-12-25T10:00:00Z');
+  const { env, cookie, tenantId } = await setupEnv({
+   OPENAI_API_KEY: 'sk-test-inr-milestone-key',
+   OPENAI_PAYG_CONFIRMED: 'true'
+  });
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', {
+   timeZone: 'Asia/Kolkata',
+   aiEnabled: true,
+   aiConsent: true,
+   aiProvider: 'openai',
+   aiModel: 'gpt-4o',
+   aiBillingTier: 'byok_payg'
+  }, null);
+  store.put('conversations', 'c_inr', {
+   id: 'c_inr',
+   title: 'INR Cap',
+   version: 1,
+   createdAt: new Date(fixedNow).toISOString(),
+   updatedAt: new Date(fixedNow).toISOString()
+  }, null);
+  await store.flush();
+
+  await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'ai.usage.budget.save',
+     requestId: 'inr-cap-1',
+     payload: {
+      dailyRequestLimit: 1000,
+      monthlyTokenLimit: 10_000_000,
+      currency: 'INR',
+      inrPerUsd: 86,
+      weeklySpendCapEnabled: true,
+      weeklySpendCapAmount: 500
+     }
+    })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+
+  const openAiFetch: typeof fetch = async () =>
+   new Response(
+    JSON.stringify({
+     choices: [{ message: { role: 'assistant', content: 'Done.' } }],
+     usage: { prompt_tokens: 200_000, completion_tokens: 120_000, total_tokens: 320_000 }
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }
+   );
+
+  const res = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({ type: 'agent.run', requestId: 'inr-run-1', payload: { conversationId: 'c_inr', text: 'Analyze' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: openAiFetch, now: () => fixedNow }
+  );
+  const json = (await res.json()) as any;
+  expect(json.ok).toBe(true);
+  const milestone = json.state.activity.find((a: any) => a.kind === 'ai.spend_milestone');
+  expect(milestone).toBeDefined();
+  expect(milestone.message).toContain('₹86');
+  expect(milestone.message).toContain('(≈$1)');
+  expect(milestone.message).toContain('₹');
+ });
+
+ it('fails closed when calendar_upsert_event_live targets an uncached calendar', async () => {
+  const fixedNow = Date.parse('2026-12-25T10:00:00Z');
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEY: 'AIza_CAL_FAIL_CLOSED',
+   GEMINI_FREE_PLAN_CONFIRMED: 'true'
+  });
+  await seedConnection(env, tenantId, 'g_cal_fc', OWNER, ['calendar.read', 'calendar.write']);
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', { timeZone: 'Asia/Kolkata', aiEnabled: true, aiConsent: true, aiProvider: 'gemini' }, null);
+  store.put('conversations', 'c_cal_fc', {
+   id: 'c_cal_fc',
+   title: 'Cal Fail Closed',
+   allowedConnectionIds: ['g_cal_fc'],
+   version: 1,
+   createdAt: new Date(fixedNow).toISOString(),
+   updatedAt: new Date(fixedNow).toISOString()
+  }, null);
+  await store.flush();
+
+  let googleCalled = false;
+  let round = 0;
+  const mockFetch: typeof fetch = async (input) => {
+   const url = String(input);
+   if (url.includes('generativelanguage.googleapis.com')) {
+    round++;
+    if (round === 1) {
+     return new Response(JSON.stringify({
+      candidates: [{
+       content: {
+        parts: [{
+         functionCall: {
+          name: 'calendar_upsert_event_live',
+          args: {
+           connectionId: 'g_cal_fc',
+           calendarId: 'uncached_cal',
+           summary: 'Should fail closed',
+           start: { dateTime: '2026-12-25T11:00:00Z' },
+           end: { dateTime: '2026-12-25T12:00:00Z' }
+          }
+         }
+        }]
+       },
+       finishReason: 'STOP'
+      }]
+     }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+     candidates: [{ content: { parts: [{ text: 'Refused unverified calendar.' }] }, finishReason: 'STOP' }]
+    }), { status: 200 });
+   }
+   googleCalled = true;
+   return new Response('should not hit Google', { status: 500 });
+  };
+
+  const res = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'agent.run',
+     requestId: 'cal-fc-1',
+     payload: { conversationId: 'c_cal_fc', text: 'Create event', allowedConnectionIds: ['g_cal_fc'] }
+    })
+   }),
+   env,
+   undefined,
+   { fetchImpl: mockFetch, now: () => fixedNow }
+  );
+  const json = (await res.json()) as any;
+  expect(json.ok).toBe(true);
+  expect(googleCalled).toBe(false);
+  expect(json.value.message.toolTraces[0].status).toBe('error');
+  expect(json.value.message.toolTraces[0].summary).toContain('Sync first');
  });
 });

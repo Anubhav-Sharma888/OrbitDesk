@@ -5,6 +5,10 @@ const TENANT_ID_RE = /^[-A-Za-z0-9_:.]{1,128}$/;
 const KIND_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 const RECORD_ID_RE = /^[-A-Za-z0-9_:.]{1,300}$/;
 const SECRET_KEY_RE = /^[-A-Za-z0-9_:.]{1,200}$/;
+const KEY_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const VERSIONED_CIPHERTEXT_RE = /^(v[1-9][0-9]*):([A-Za-z0-9_-]{1,32}):([A-Za-z0-9+/=_-]+)$/;
+export const MIN_MASTER_KEY_LENGTH = 16;
+const MIN_MASTER_KEY_DISTINCT_CHARS = 4;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8');
@@ -21,7 +25,9 @@ function nowMs(): number {
 }
 
 function deepCopy<T>(value: T): T {
- return JSON.parse(JSON.stringify(value)) as T;
+ return typeof structuredClone === 'function'
+  ? structuredClone(value)
+  : (JSON.parse(JSON.stringify(value)) as T);
 }
 
 function assertTenantId(tenantId: string): void {
@@ -351,6 +357,72 @@ interface D1SecretRow {
  updated_at: string;
 }
 
+interface D1KeyedSecretRow extends D1SecretRow {
+ key: string;
+}
+
+export interface ParsedVersionedCiphertext {
+ version: string | null;
+ keyId: string | null;
+ ciphertext: string;
+}
+
+export interface EdgeSecretVaultOptions {
+ keyId?: string;
+}
+
+export function parseVersionedCiphertext(stored: string): ParsedVersionedCiphertext {
+ const match = VERSIONED_CIPHERTEXT_RE.exec(stored);
+ if (!match) {
+  return { version: null, keyId: null, ciphertext: stored };
+ }
+ return { version: match[1], keyId: match[2], ciphertext: match[3] };
+}
+
+export function formatVersionedCiphertext(
+ ciphertext: string,
+ keyId: string,
+ version = 'v1'
+): string {
+ if (!/^v[1-9][0-9]*$/.test(version) || !KEY_ID_RE.test(keyId)) {
+  throw new AppError('INVALID_INPUT', 'Invalid secret version or keyId');
+ }
+ return `${version}:${keyId}:${ciphertext}`;
+}
+
+function prefixUpperBound(prefix: string): string | null {
+ for (let i = prefix.length - 1; i >= 0; i--) {
+  const code = prefix.charCodeAt(i);
+  if (code < 0xffff) {
+   return prefix.slice(0, i) + String.fromCharCode(code + 1);
+  }
+ }
+ return null;
+}
+
+function isSafeObjectKey(key: string): boolean {
+ return key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
+}
+
+function assertMasterKeyStrength(masterKey: string): void {
+ if (typeof masterKey !== 'string') {
+  throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is required');
+ }
+ const trimmed = masterKey.trim();
+ if (!trimmed) {
+  throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is required');
+ }
+ if (trimmed.length < MIN_MASTER_KEY_LENGTH) {
+  throw new AppError(
+   'SETUP_REQUIRED',
+   `ORBITDESK_MASTER_KEY must be at least ${MIN_MASTER_KEY_LENGTH} characters`
+  );
+ }
+ if (new Set(trimmed).size < MIN_MASTER_KEY_DISTINCT_CHARS) {
+  throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is too weak; use a high-entropy secret');
+ }
+}
+
 function tryDecodeRawKey32(masterKey: string): Uint8Array | null {
  if (!/^[A-Za-z0-9+/=_-]{43,44}$/.test(masterKey)) return null;
  try {
@@ -369,16 +441,24 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 
 export class EdgeSecretVault {
  private cryptoKeyPromise: Promise<CryptoKey> | null = null;
+ private readonly keyId: string | null;
 
  constructor(
   private db: D1Database,
   public readonly tenantId: string,
   private masterKey: string,
-  private clock: Clock = defaultClock
+  private clock: Clock = defaultClock,
+  options?: EdgeSecretVaultOptions
  ) {
   assertTenantId(tenantId);
-  if (!masterKey || !masterKey.trim()) {
-   throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is required');
+  assertMasterKeyStrength(masterKey);
+  if (options?.keyId !== undefined) {
+   if (!KEY_ID_RE.test(options.keyId)) {
+    throw new AppError('INVALID_INPUT', 'Invalid secret vault keyId');
+   }
+   this.keyId = options.keyId;
+  } else {
+   this.keyId = null;
   }
  }
 
@@ -401,6 +481,30 @@ export class EdgeSecretVault {
   return toArrayBuffer(textEncoder.encode(`${this.tenantId}\0${key}`));
  }
 
+ private async decryptSecretRow(key: string, row: D1SecretRow, cryptoKey: CryptoKey): Promise<string> {
+  if (row.alg !== 'AES-256-GCM') {
+   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret could not be decrypted');
+  }
+  const parsed = parseVersionedCiphertext(row.ciphertext);
+  if (parsed.keyId !== null && this.keyId !== null && parsed.keyId !== this.keyId) {
+   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret keyId does not match active key');
+  }
+  try {
+   const decrypted = await crypto.subtle.decrypt(
+    {
+     name: 'AES-GCM',
+     iv: toArrayBuffer(base64UrlDecode(row.iv)),
+     additionalData: this.aad(key)
+    },
+    cryptoKey,
+    toArrayBuffer(base64UrlDecode(parsed.ciphertext))
+   );
+   return textDecoder.decode(new Uint8Array(decrypted));
+  } catch {
+   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret could not be decrypted');
+  }
+ }
+
  async set(key: string, value: string): Promise<void> {
   assertSecretKey(key);
   const cryptoKey = await this.keyMaterial();
@@ -411,7 +515,8 @@ export class EdgeSecretVault {
    cryptoKey,
    toArrayBuffer(textEncoder.encode(value))
   );
-  const ciphertext = base64UrlEncode(new Uint8Array(encrypted));
+  const rawCiphertext = base64UrlEncode(new Uint8Array(encrypted));
+  const ciphertext = this.keyId ? formatVersionedCiphertext(rawCiphertext, this.keyId) : rawCiphertext;
   const ivB64 = base64UrlEncode(iv);
   const updatedAt = this.clock.iso();
   await this.db
@@ -429,24 +534,8 @@ export class EdgeSecretVault {
    .bind(this.tenantId, key)
    .first<D1SecretRow>();
   if (!row) return null;
-  if (row.alg !== 'AES-256-GCM') {
-   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret could not be decrypted');
-  }
   const cryptoKey = await this.keyMaterial();
-  try {
-   const decrypted = await crypto.subtle.decrypt(
-    {
-     name: 'AES-GCM',
-     iv: toArrayBuffer(base64UrlDecode(row.iv)),
-     additionalData: this.aad(key)
-    },
-    cryptoKey,
-    toArrayBuffer(base64UrlDecode(row.ciphertext))
-   );
-   return textDecoder.decode(new Uint8Array(decrypted));
-  } catch {
-   throw new AppError('SECRET_DECRYPT_FAILED', 'Stored secret could not be decrypted');
-  }
+  return this.decryptSecretRow(key, row, cryptoKey);
  }
 
  async remove(key: string): Promise<void> {
@@ -459,10 +548,19 @@ export class EdgeSecretVault {
 
  async listKeys(prefix = ''): Promise<string[]> {
   if (prefix) {
-   const res = await this.db
-    .prepare('SELECT key FROM tenant_secrets WHERE tenant_id = ? AND key LIKE ? ORDER BY key ASC')
-    .bind(this.tenantId, `${prefix.replace(/[%_]/g, '')}%`)
-    .all<{ key: string }>();
+   assertSecretKey(prefix);
+   const upper = prefixUpperBound(prefix);
+   const res = upper
+    ? await this.db
+       .prepare(
+        'SELECT key FROM tenant_secrets WHERE tenant_id = ? AND key >= ? AND key < ? ORDER BY key ASC'
+       )
+       .bind(this.tenantId, prefix, upper)
+       .all<{ key: string }>()
+    : await this.db
+       .prepare('SELECT key FROM tenant_secrets WHERE tenant_id = ? AND key >= ? ORDER BY key ASC')
+       .bind(this.tenantId, prefix)
+       .all<{ key: string }>();
    return (res.results ?? []).map(r => r.key).filter(k => k.startsWith(prefix));
   }
   const res = await this.db
@@ -470,6 +568,70 @@ export class EdgeSecretVault {
    .bind(this.tenantId)
    .all<{ key: string }>();
   return (res.results ?? []).map(r => r.key);
+ }
+
+ async getManyByPrefix(prefix: string): Promise<Record<string, string>> {
+  if (prefix) {
+   assertSecretKey(prefix);
+  }
+  const upper = prefix ? prefixUpperBound(prefix) : null;
+  const res = prefix
+   ? upper
+     ? await this.db
+        .prepare(
+         'SELECT key, ciphertext, iv, alg, updated_at FROM tenant_secrets WHERE tenant_id = ? AND key >= ? AND key < ? ORDER BY key ASC'
+        )
+        .bind(this.tenantId, prefix, upper)
+        .all<D1KeyedSecretRow>()
+     : await this.db
+        .prepare(
+         'SELECT key, ciphertext, iv, alg, updated_at FROM tenant_secrets WHERE tenant_id = ? AND key >= ? ORDER BY key ASC'
+        )
+        .bind(this.tenantId, prefix)
+        .all<D1KeyedSecretRow>()
+   : await this.db
+      .prepare(
+       'SELECT key, ciphertext, iv, alg, updated_at FROM tenant_secrets WHERE tenant_id = ? ORDER BY key ASC'
+      )
+      .bind(this.tenantId)
+      .all<D1KeyedSecretRow>();
+
+  const rows = (res.results ?? []).filter(
+   r => typeof r.key === 'string' && r.key.startsWith(prefix) && isSafeObjectKey(r.key)
+  );
+  if (rows.length === 0) return {};
+
+  const cryptoKey = await this.keyMaterial();
+  const decryptedPairs = await Promise.all(
+   rows.map(async row => {
+    try {
+     const plaintext = await this.decryptSecretRow(row.key, row, cryptoKey);
+     return [row.key, plaintext] as const;
+    } catch {
+     return null;
+    }
+   })
+  );
+
+  const out: Record<string, string> = {};
+  for (const pair of decryptedPairs) {
+   if (pair) out[pair[0]] = pair[1];
+  }
+  return out;
+ }
+
+ async getJsonManyByPrefix<T = unknown>(prefix: string): Promise<Record<string, T>> {
+  const entries = await this.getManyByPrefix(prefix);
+  const out: Record<string, T> = {};
+  for (const [key, raw] of Object.entries(entries)) {
+   if (!isSafeObjectKey(key)) continue;
+   try {
+    out[key] = JSON.parse(raw) as T;
+   } catch {
+    // Skip corrupt JSON entries so sibling secrets remain accessible.
+   }
+  }
+  return out;
  }
 
  async setJson(key: string, value: unknown): Promise<void> {

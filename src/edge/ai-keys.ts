@@ -190,7 +190,19 @@ export async function loadTenantAiKeyMap(
  vault: EdgeSecretVault
 ): Promise<Partial<Record<AiProviderId, StoredTenantAiKeyRecord>>> {
  const out: Partial<Record<AiProviderId, StoredTenantAiKeyRecord>> = {};
- // Call listKeys with empty prefix because EdgeD1Store.listKeys strips '_' from LIKE prefixes.
+ if (typeof (vault as Partial<EdgeSecretVault>).getJsonManyByPrefix === 'function') {
+  const entries = await vault.getJsonManyByPrefix<unknown>(TENANT_AI_KEY_PREFIX);
+  for (const [secretName, raw] of Object.entries(entries)) {
+   if (!secretName.startsWith(TENANT_AI_KEY_PREFIX)) continue;
+   const provider = secretName.slice(TENANT_AI_KEY_PREFIX.length);
+   if (!isAiProviderId(provider)) continue;
+   const normalized = normalizeStoredRecord(raw);
+   if (normalized) out[provider] = normalized;
+  }
+  return out;
+ }
+
+ // Fallback for mock vaults in unit tests that do not implement getJsonManyByPrefix.
  const allKeys = await vault.listKeys('');
  const aiKeyNames = allKeys.filter(name => name.startsWith(TENANT_AI_KEY_PREFIX));
  if (aiKeyNames.length === 0) return out;

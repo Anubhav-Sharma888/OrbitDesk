@@ -577,7 +577,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
                 connectionId: 'acc_legacy',
                 to: ['team@uni.edu'],
                 subject: 'Legacy draft',
-                body: 'Local only body.',
+                body: 'Hi team, here is the local only reply body.',
               },
             },
             {
@@ -586,7 +586,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
                 connectionId: 'acc_403',
                 to: ['hr@corp.com'],
                 subject: 'Fallback draft',
-                body: '403 fallback body.',
+                body: 'Hello HR, this is the 403 fallback reply body.',
               },
             },
           ]);
@@ -811,6 +811,42 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     );
     expect(res.ok).toBe(true);
 
+    // Interactive chat MUST gate calendar writes behind pending confirmation cards (zero Google calls yet!).
+    expect(calendarCalls).toHaveLength(0);
+    const pendingCalCards = (res.value.pendingActions as AgentPendingAction[]).filter(
+      (a): a is Extract<AgentPendingAction, { kind: 'confirm_agent_action' }> => a.kind === 'confirm_agent_action'
+    );
+    expect(pendingCalCards).toHaveLength(2);
+    expect(pendingCalCards[0].tool).toBe('calendar_upsert_event_live');
+    expect(pendingCalCards[0].status).toBe('pending');
+    expect(pendingCalCards[1].tool).toBe('calendar_upsert_event_live');
+    expect(pendingCalCards[1].status).toBe('pending');
+
+    // Explicitly approve both cards via agent.action.confirm to execute POST & PATCH.
+    const approve1 = await rpcCall(
+      env,
+      cookie,
+      'agent.action.confirm',
+      { id: pendingCalCards[0].id, approve: true },
+      mockFetch
+    );
+    expect(approve1.ok).toBe(true);
+    expect(approve1.value.status).toBe('executed');
+    expect(approve1.value.result.action).toBe('created');
+    expect(approve1.value.result.htmlLink).toBe('https://calendar.google.com/calendar/event?eid=created_1');
+
+    const approve2 = await rpcCall(
+      env,
+      cookie,
+      'agent.action.confirm',
+      { id: pendingCalCards[1].id, approve: true },
+      mockFetch
+    );
+    expect(approve2.ok).toBe(true);
+    expect(approve2.value.status).toBe('executed');
+    expect(approve2.value.result.action).toBe('updated');
+    expect(approve2.value.result.htmlLink).toBe('https://calendar.google.com/calendar/event?eid=manual_evt_1');
+
     const postCall = calendarCalls.find(c => c.method === 'POST');
     expect(postCall).toBeTruthy();
     expect(postCall!.body.extendedProperties.private.orbitdesk).toBe('v1');
@@ -820,15 +856,6 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     expect(patchCall).toBeTruthy();
     expect(patchCall!.url).toContain('/events/manual_evt_1');
     expect(patchCall!.body.extendedProperties).toBeUndefined();
-
-    const savedCards = (res.value.pendingActions as AgentPendingAction[]).filter(
-      (a): a is Extract<AgentPendingAction, { kind: 'calendar_event_saved' }> => a.kind === 'calendar_event_saved'
-    );
-    expect(savedCards).toHaveLength(2);
-    expect(savedCards[0].action).toBe('created');
-    expect(savedCards[0].htmlLink).toBe('https://calendar.google.com/calendar/event?eid=created_1');
-    expect(savedCards[1].action).toBe('updated');
-    expect(savedCards[1].htmlLink).toBe('https://calendar.google.com/calendar/event?eid=manual_evt_1');
   });
 
   it('failsClosedWhenGmailDraftDivergedAndDeletesAfterCleanSend', async () => {
@@ -1108,14 +1135,15 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     const gemFnPart = gemBodies[1].contents
       .flatMap((c: any) => c.parts ?? [])
       .find((p: any) => p.functionResponse?.name === 'gmail_read_attachment');
+    // Multimodal isolation invariant: attachment bytes MUST NOT be elevated into role:'user' inlineData.
     expect(JSON.stringify(gemFnPart)).not.toContain(pdfBase64);
-    expect(gemRound2Json).toContain('"inlineData"');
-    expect(gemRound2Json).toContain(pdfBase64);
-    // All functionResponse parts must appear before the injected user attachment message.
-    const fnRespIdx = gemBodies[1].contents.findIndex((c: any) => c.parts?.some((p: any) => p.functionResponse));
-    const userInlineIdx = gemBodies[1].contents.findIndex((c: any) => c.parts?.some((p: any) => p.inlineData));
-    expect(fnRespIdx).toBeGreaterThanOrEqual(0);
-    expect(userInlineIdx).toBeGreaterThan(fnRespIdx);
+    expect(JSON.stringify(gemFnPart)).toContain('UNTRUSTED_ATTACHMENT');
+    expect(JSON.stringify(gemFnPart)).toContain('syllabus.pdf');
+    const gemFnResult = gemFnPart.functionResponse.response?.result ?? gemFnPart.functionResponse.response;
+    expect(gemFnResult.attachedInline).toBe(false);
+    expect(gemFnResult.untrustedExternalData).toBe(true);
+    expect(gemRound2Json).not.toContain('"inlineData"');
+    expect(gemRound2Json).not.toContain(pdfBase64);
 
     // OpenAI-compat inline PNG
     const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -1191,11 +1219,12 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     expect(oaiRes.ok).toBe(true);
     const toolMsg = oaiBodies[1].messages.find((m: any) => m.role === 'tool');
     expect(toolMsg.content).not.toContain(pngBase64);
+    expect(toolMsg.content).toContain('UNTRUSTED_ATTACHMENT');
+    expect(toolMsg.content).toContain('chart.png');
     const inlineUserMsg = oaiBodies[1].messages.find(
       (m: any) => Array.isArray(m.content) && m.content.some((p: any) => p.type === 'image_url')
     );
-    expect(inlineUserMsg).toBeTruthy();
-    expect(JSON.stringify(inlineUserMsg)).toContain(`data:image/png;base64,${pngBase64}`);
+    expect(inlineUserMsg).toBeUndefined();
 
     // Quick verification that ExportService accepts new Conversation, ReplyDraft, and AgentPendingAction union fields.
     const exportEnv = await setupEnv();
@@ -1891,7 +1920,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     );
     expect(emptyRes.ok).toBe(true);
     const sysText = JSON.stringify(emptyRequests[0].systemInstruction ?? '');
-    expect(sysText).toMatch(/no google accounts/i);
+    expect(sysText).toMatch(/no connected accounts/i);
     expect(sysText).toMatch(/toggle/i);
   });
 

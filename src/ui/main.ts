@@ -19,8 +19,10 @@ import type {
   Task,
   UiState,
 } from '../shared/contracts';
+import { appendInlineMarkdown, appendMarkdownContent, safeHttpsUrl } from './components/markdown.js';
 import { googleMark, icon, momentumRing, orbitMark, type IconName } from './icons.js';
-import { call, getNativeBridge, safeUuid } from './rpc-client.js';
+import { call, getNativeBridge, safeUuid, streamAgent } from './rpc-client.js';
+import { renderSetupChecklistCard } from './views/setup-checklist.js';
 
 type AiProviderId =
   | 'gemini'
@@ -92,6 +94,21 @@ type MessageWithAgent = ChatMessage & {
   pendingActions?: AgentPendingAction[];
   agentMeta?: AgentMetaLike;
 };
+type AccountWithProvider = UiState['accounts'][number] & {
+  region?: string;
+  zohoRegion?: string;
+  draftOnly?: boolean;
+};
+
+const ZOHO_DATACENTERS: { value: string; label: string }[] = [
+  { value: 'zoho.in', label: 'India (zoho.in)' },
+  { value: 'zoho.com', label: 'US / Global (zoho.com)' },
+  { value: 'zoho.eu', label: 'Europe (zoho.eu)' },
+  { value: 'zoho.com.au', label: 'Australia (zoho.com.au)' },
+  { value: 'zoho.jp', label: 'Japan (zoho.jp)' },
+  { value: 'zoho.sa', label: 'Saudi Arabia (zoho.sa)' },
+  { value: 'zohocloud.ca', label: 'Canada (zohocloud.ca)' },
+];
 type AppWithAi = UiState['app'] & {
   ai?: AiStatusLike;
 };
@@ -378,17 +395,17 @@ const viewEyebrows: Record<View, string> = {
   Settings: 'AI keys · spending caps · workspace · session',
 };
 const viewHeadings: Record<View, string> = {
-  Dashboard: 'Your Living Orbit',
+  Dashboard: 'Today',
   Tasks: 'Tasks & Triage',
-  Chat: 'AI Agent Chat',
-  Replies: 'Replies',
+  Chat: 'Assistant',
+  Replies: 'Inbox & Drafts',
   Routines: 'Scheduled Tasks',
-  Accounts: 'Connected Orbit',
+  Accounts: 'Accounts & Apps',
   Routing: 'Routing',
   Activity: 'Activity',
-  Settings: 'Preferences & Safety',
+  Settings: 'Settings',
 };
-const legacyDrawerViews: View[] = ['Dashboard', 'Tasks', 'Routing', 'Activity'];
+const legacyDrawerViews: View[] = ['Tasks', 'Routing', 'Activity'];
 
 function parseHashView(rawHash: string): View {
   const clean = rawHash.replace(/^#/, '');
@@ -434,8 +451,483 @@ const composerDrafts = new Map<string, string>();
 const toastedCalendarEvents = new Set<string>();
 let agentPendingText = '';
 let agentRunning = false;
+let agentStreamActive = false;
+let agentStreamText = '';
+let agentStreamTraces: ToolTraceLike[] = [];
+let agentStreamActions: AgentPendingAction[] = [];
+let selectedZohoRegion = 'zoho.in';
+const confirmedAgentActions = new Map<
+  string,
+  { status: 'pending' | 'approved' | 'dismissed' | 'failed'; allowCalendarWrite?: boolean; note?: string; error?: string }
+>();
+const pendingCalendarWriteOptIn = new Map<string, boolean>();
 let focusAiSettings = false;
 let focusAiUsage = false;
+
+// Wave 3: Offline banner, Web Push toggle, Delete My Data, and Voice Dictation state
+const PUSH_ENABLED_STORAGE_KEY = 'orbitdesk_push_enabled';
+let isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+let reconnectedBanner = false;
+let reconnectTimer: number | null = null;
+let pushEnabled = (() => {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(PUSH_ENABLED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+})();
+let pushBusy = false;
+let deleteBusy = false;
+let pushStatusSyncedForMode = '';
+let cachedVapidPublicKey = '';
+
+interface SpeechRecognitionResultAlternativeLike {
+  transcript?: string;
+}
+interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionResultAlternativeLike | undefined;
+}
+interface SpeechRecognitionEventLike {
+  resultIndex?: number;
+  results?: ArrayLike<SpeechRecognitionResultLike>;
+}
+interface SpeechRecognitionErrorEventLike {
+  error?: string;
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort?(): void;
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+let activeRecognition: SpeechRecognitionLike | null = null;
+let voiceListening = false;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  const ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  return typeof ctor === 'function' ? ctor : null;
+}
+
+function micIconSvg(size = 16): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const specs = [
+    'M10 3.2A2.6 2.6 0 0 0 7.4 5.8V10A2.6 2.6 0 0 0 12.6 10V5.8A2.6 2.6 0 0 0 10 3.2Z',
+    'M5.2 9.6A4.8 4.8 0 0 0 14.8 9.6M10 14.4V17.1M7.4 17.1H12.6',
+  ];
+  for (const d of specs) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('stroke', 'currentColor');
+    p.setAttribute('stroke-width', '1.6');
+    p.setAttribute('stroke-linecap', 'round');
+    p.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+function syncVoiceMicButtonVisual() {
+  const btn = document.querySelector<HTMLButtonElement>('.voice-mic-btn');
+  if (!btn) return;
+  btn.classList.toggle('is-listening', voiceListening);
+  btn.setAttribute('aria-pressed', String(voiceListening));
+  btn.setAttribute('aria-label', voiceListening ? 'Stop voice dictation' : 'Start voice dictation');
+  btn.title = voiceListening ? 'Stop voice dictation' : 'Voice dictation';
+}
+
+function stopVoiceDictation() {
+  const rec = activeRecognition;
+  activeRecognition = null;
+  voiceListening = false;
+  syncVoiceMicButtonVisual();
+  if (rec) {
+    try {
+      rec.stop();
+    } catch {
+      // ignore if already stopped
+    }
+  }
+}
+
+function isBrowserOnline(): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  return !isOffline;
+}
+
+function buildOfflineBannerElement(): HTMLElement | null {
+  if (!isOffline && !reconnectedBanner) return null;
+  const bar = el(
+    'div',
+    isOffline ? 'offline-banner' : 'offline-banner is-reconnected'
+  );
+  bar.dataset.testid = 'offline-banner';
+  bar.setAttribute('role', 'status');
+  bar.setAttribute('aria-live', 'polite');
+  const dot = el('span', 'offline-banner-dot');
+  dot.setAttribute('aria-hidden', 'true');
+  const copy = el(
+    'span',
+    '',
+    isOffline
+      ? "You're offline — showing cached view. Actions will resume when reconnected."
+      : 'Back online — connection restored.'
+  );
+  add(bar, dot, copy);
+  return bar;
+}
+
+function updateOfflineBannerSlot() {
+  const slot = document.getElementById('offline-banner-slot');
+  if (!slot) return;
+  const banner = buildOfflineBannerElement();
+  if (banner) {
+    slot.replaceChildren(banner);
+    slot.hidden = false;
+  } else {
+    slot.replaceChildren();
+    slot.hidden = true;
+  }
+}
+
+function isPushSupported(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
+}
+
+function persistPushEnabled(enabled: boolean) {
+  pushEnabled = enabled;
+  try {
+    localStorage.setItem(PUSH_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // storage may be unavailable
+  }
+}
+
+function buildEdgeAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = { ...extra };
+  try {
+    const token = getNativeBridge()?.getSessionToken?.() || '';
+    if (token) headers['authorization'] = `Bearer ${token}`;
+  } catch {
+    // ignore native bridge errors
+  }
+  return headers;
+}
+
+function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
+  const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+  const raw = atob(padded.replace(/-/g, '+').replace(/_/g, '/'));
+  const buffer = new ArrayBuffer(raw.length);
+  const out = new Uint8Array(buffer);
+  for (let i = 0; i < raw.length; i += 1) {
+    out[i] = raw.charCodeAt(i);
+  }
+  return out;
+}
+
+async function syncPushStatusFromEdge(s: UiState) {
+  if (!isEdgeMode() || s.app.mode !== 'live' || !isBrowserOnline()) return;
+  const syncKey = `${s.app.mode}:${s.app.owner}`;
+  if (pushStatusSyncedForMode === syncKey) return;
+  pushStatusSyncedForMode = syncKey;
+  try {
+    const res = await fetch('/api/push/status', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: buildEdgeAuthHeaders(),
+    });
+    if (!res.ok) return;
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      hasPushSubscription?: boolean;
+      pushSubscriptionCount?: number;
+      vapidPublicKey?: string;
+    } | null;
+    if (!data) return;
+    if (typeof data.vapidPublicKey === 'string' && data.vapidPublicKey.trim()) {
+      cachedVapidPublicKey = data.vapidPublicKey.trim();
+    }
+    const serverEnabled =
+      typeof data.hasPushSubscription === 'boolean'
+        ? data.hasPushSubscription
+        : typeof data.pushSubscriptionCount === 'number'
+          ? data.pushSubscriptionCount > 0
+          : null;
+    if (serverEnabled !== null && serverEnabled !== pushEnabled) {
+      persistPushEnabled(serverEnabled);
+      if (view === 'Settings' && settingsTab === 'workspace') render();
+    }
+  } catch {
+    // stay quiet if endpoint unavailable or offline
+  }
+}
+
+async function handleTogglePush(enable: boolean) {
+  const s = state;
+  if (!s || s.app.mode === 'demo') {
+    persistPushEnabled(false);
+    showToast('Web Push notifications require a live OrbitDesk server.');
+    render();
+    return;
+  }
+  if (!isEdgeMode()) {
+    persistPushEnabled(false);
+    showToast('Web Push notifications are only available on the Edge web server.');
+    render();
+    return;
+  }
+
+  pushBusy = true;
+  render();
+  try {
+    if (!enable) {
+      let endpoint = '';
+      if ('serviceWorker' in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+          if (sub) {
+            endpoint = sub.endpoint;
+            await sub.unsubscribe().catch(() => false);
+          }
+        } catch {
+          // ignore local unsubscribe failures
+        }
+      }
+      const res = await fetch('/api/push/subscribe', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: buildEdgeAuthHeaders({ 'content-type': 'application/json' }),
+        body: JSON.stringify(endpoint ? { endpoint } : {}),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+        showToast(data?.error?.message || `Could not turn off push alerts (HTTP ${res.status}).`);
+      } else {
+        persistPushEnabled(false);
+        showToast('Push notifications turned off.');
+      }
+      return;
+    }
+
+    if (!isPushSupported()) {
+      persistPushEnabled(false);
+      showToast('Web Push is not supported in this browser.');
+      return;
+    }
+
+    let perm: NotificationPermission = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm !== 'granted') {
+      persistPushEnabled(false);
+      showToast('Browser notification permission was not granted.');
+      return;
+    }
+
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg || !reg.pushManager) {
+      persistPushEnabled(false);
+      showToast('Web Push service worker is not active yet. Reload over HTTPS once configured.');
+      return;
+    }
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub && cachedVapidPublicKey) {
+      try {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: base64UrlToUint8Array(cachedVapidPublicKey),
+        });
+      } catch (err) {
+        persistPushEnabled(false);
+        showToast(
+          err instanceof Error && err.message
+            ? `Could not create push subscription: ${err.message}`
+            : 'Could not create browser push subscription.'
+        );
+        return;
+      }
+    }
+
+    if (!sub) {
+      persistPushEnabled(false);
+      showToast('Browser notifications are allowed, but Web Push VAPID is not configured on this server yet.');
+      return;
+    }
+
+    const json = sub.toJSON();
+    const res = await fetch('/api/push/subscribe', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: buildEdgeAuthHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({
+        endpoint: json.endpoint,
+        expirationTime: json.expirationTime ?? null,
+        keys: json.keys,
+        userAgent: typeof navigator.userAgent === 'string' ? navigator.userAgent.slice(0, 200) : undefined,
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: { message?: string } } | null;
+    if (!res.ok || (data && data.ok === false)) {
+      persistPushEnabled(false);
+      showToast(data?.error?.message || `Could not save push subscription (HTTP ${res.status}).`);
+      return;
+    }
+    persistPushEnabled(true);
+    showToast('Push notifications enabled on this device (₹0).');
+  } catch (err) {
+    persistPushEnabled(false);
+    showToast(
+      err instanceof Error && err.message
+        ? err.message
+        : 'Push notification setup failed. Please try again.'
+    );
+  } finally {
+    pushBusy = false;
+    render();
+  }
+}
+
+async function handleDeleteAllData(): Promise<void> {
+  const s = state;
+  if (!s || s.app.mode === 'demo') {
+    throw new Error('Delete My Data is disabled in Demo mode. Connect a live OrbitDesk server to manage stored data.');
+  }
+  deleteBusy = true;
+  try {
+    const res = await fetch('/api/account', {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: buildEdgeAuthHeaders({
+        'content-type': 'application/json',
+        'X-OrbitDesk-Confirm': 'DELETE',
+      }),
+      body: JSON.stringify({ confirm: 'DELETE' }),
+    });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: { message?: string } } | null;
+    if (!res.ok || (data && data.ok === false)) {
+      throw new Error(data?.error?.message || `Could not delete account data (HTTP ${res.status}).`);
+    }
+    persistPushEnabled(false);
+    pushStatusSyncedForMode = '';
+    cachedVapidPublicKey = '';
+    stopVoiceDictation();
+    const nativeBridge = getNativeBridge();
+    if (nativeBridge?.clearSession) {
+      try {
+        nativeBridge.clearSession();
+      } catch {
+        // ignore native bridge errors
+      }
+    }
+    state = undefined;
+    sessionExpired = false;
+    preferNewChat = true;
+    selectedChat = '';
+    signInLoginHint = '';
+    problem = '';
+    problemCode = 'UNAUTHENTICATED';
+    settingsAiDraft = null;
+    composerDrafts.clear();
+    drawerOpen = false;
+    closeOpenDialogs();
+    render();
+    showToast('All OrbitDesk data has been permanently deleted from this server.');
+  } finally {
+    deleteBusy = false;
+    if (state) render();
+  }
+}
+
+function isEdgeMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as { __orbitdeskEdge?: boolean; google?: { script?: { run?: unknown } } };
+  if (w.__orbitdeskEdge) return true;
+  return !w.google?.script?.run && state?.app.mode === 'live';
+}
+
+function isZohoAccount(account: UiState['accounts'][number]): boolean {
+  const a = account as AccountWithProvider;
+  if (typeof a.provider === 'string' && a.provider.toLowerCase() === 'zoho') return true;
+  const idLower = a.id.toLowerCase();
+  if (idLower.startsWith('zoho:') || idLower.startsWith('zoho-')) return true;
+  if (typeof a.label === 'string' && /\bzoho\b/i.test(a.label)) return true;
+  const email = a.email.toLowerCase();
+  if (/@zoho(?:mail)?\.(?:in|com|eu|com\.au|jp|sa)$/.test(email) || /@zohocloud\.ca$/.test(email)) return true;
+  return false;
+}
+
+function getZohoAccountRegion(account: UiState['accounts'][number]): string {
+  const a = account as AccountWithProvider;
+  const raw = typeof a.zohoRegion === 'string' ? a.zohoRegion : typeof a.region === 'string' ? a.region : '';
+  const match = ZOHO_DATACENTERS.find(dc => dc.value === raw || dc.value.split('.')[1] === raw);
+  return match ? match.value : 'zoho.in';
+}
+
+async function computeDraftBodyHash(exact: { to: string[]; subject: string; body: string }): Promise<string> {
+  const canonical = `${exact.to.map(a => a.trim().toLowerCase()).sort().join(',')}\0${exact.subject.trim()}\0${exact.body.replace(/\r\n?/g, '\n').trim()}`;
+  const bytes = new TextEncoder().encode(canonical);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function formatAgentToolTitle(tool: string): string {
+  if (tool === 'schedule_task_create') return 'Create scheduled routine';
+  if (tool === 'calendar_upsert_event_live') return 'Save Calendar event';
+  return tool
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map(part => part[0].toUpperCase() + part.slice(1))
+    .join(' ') || 'Confirm action';
+}
+
+function normalizeStreamTrace(raw: Record<string, unknown>, idx: number): ToolTraceLike {
+  const statusRaw = raw.status;
+  const status: ToolTraceLike['status'] =
+    statusRaw === 'error' || statusRaw === 'needs_confirmation' ? statusRaw : 'ok';
+  const args =
+    raw.args && typeof raw.args === 'object' && !Array.isArray(raw.args)
+      ? (raw.args as Record<string, unknown>)
+      : {};
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `stream-trace-${idx}`,
+    tool: typeof raw.tool === 'string' && raw.tool ? raw.tool : 'tool',
+    args,
+    summary: typeof raw.summary === 'string' ? raw.summary : '',
+    status,
+  };
+}
+
+function buildStreamTraceChip(trace: ToolTraceLike): HTMLSpanElement {
+  const tone = trace.status === 'error' ? 'red' : trace.status === 'needs_confirmation' ? 'amber' : 'teal';
+  const label = trace.summary ? `${trace.tool} · ${trace.summary}` : trace.tool;
+  const chip = badge(label, `${tone} stream-trace-badge`);
+  chip.title = label;
+  return chip;
+}
 
 const COMMON_TIMEZONES = [
   'Asia/Kolkata',
@@ -801,18 +1293,6 @@ function makeDue(label: string, due?: Due) {
   };
 }
 
-function safeHttpsUrl(raw?: string): string | undefined {
-  if (!raw || typeof raw !== 'string') return undefined;
-  try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol !== 'https:') return undefined;
-    if (parsed.username || parsed.password) return undefined;
-    return parsed.href;
-  } catch {
-    return undefined;
-  }
-}
-
 function safeLink(url?: string): HTMLAnchorElement | undefined {
   const href = safeHttpsUrl(url);
   if (!href) return;
@@ -972,6 +1452,7 @@ function getConnectedServerHost(): string {
 }
 
 async function signOutWorkspace() {
+  stopVoiceDictation();
   const nativeBridge = getNativeBridge();
   drawerOpen = false;
   closeOpenDialogs();
@@ -1421,6 +1902,98 @@ function getAiUsage(s: UiState): AiUsageSummaryLike | undefined {
   return (s as UiStateWithUsage).aiUsage;
 }
 
+function getDemoPreviewUsage(): AiUsageSummaryLike {
+  const today = new Date().toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  return {
+    dateKey: today,
+    monthKey: month,
+    weekKey: `${today.slice(0, 4)}-W01`,
+    weekStartIso: `${today}T00:00:00.000Z`,
+    weekResetLabel: 'Demo sample · resets weekly on live servers',
+    activeProvider: 'gemini',
+    activeModel: 'gemini-3.8-flash',
+    activeTier: 'free',
+    requestsToday: 6,
+    requestsMonth: 18,
+    tokensToday: 9420,
+    tokensMonth: 42500,
+    lastPromptTokens: 1240,
+    lastCompletionTokens: 680,
+    lastTurnTokens: 1920,
+    dailyRequestLimit: 25,
+    monthlyTokenLimit: 250000,
+    contextWindowLimit: 128000,
+    dailyRequestPct: 24,
+    monthlyTokenPct: 17,
+    contextPct: 1.5,
+    currency: 'INR',
+    inrPerUsd: 85,
+    weeklySpendUsd: 0,
+    weeklyCapEnabled: false,
+    weeklyCapAmount: null,
+    weeklyCapUsd: null,
+    weeklyRemainingUsd: null,
+    weeklySpendPct: 0,
+    weeklyCapReached: false,
+    nextMilestoneUsd: 1,
+    notifiedMilestonesUsd: [],
+    activeSpendAlerts: [],
+    budget: {
+      dailyRequestLimit: 25,
+      monthlyTokenLimit: 250000,
+      contextWindowOverride: undefined,
+      currency: 'INR',
+      inrPerUsd: 85,
+      weeklySpendCapEnabled: false,
+      weeklySpendCapAmount: undefined,
+    },
+    providers: [
+      {
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        tier: 'free',
+        requestsToday: 6,
+        tokensToday: 9420,
+        requestsMonth: 18,
+        tokensMonth: 42500,
+        promptTokensMonth: 28900,
+        completionTokensMonth: 13600,
+        thoughtsTokensMonth: 0,
+        errors429Today: 0,
+        errors503Today: 0,
+      },
+    ],
+    note: AI_USAGE_HONEST_NOTE,
+  };
+}
+
+function isTaskOverdue(t: Task, timeZone: string): boolean {
+  if (t.status !== 'open') return false;
+  const due = t.plannedDue || t.officialDue;
+  if (!due || due.kind === 'unknown') return false;
+  if (due.kind === 'instant') {
+    const ms = Date.parse(due.at);
+    return Number.isFinite(ms) && ms < Date.now();
+  }
+  const todayKey = new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: timeZone || 'UTC',
+  }).format(new Date());
+  return due.date < todayKey;
+}
+
+function autoGrowComposer(ta: HTMLTextAreaElement) {
+  ta.style.height = 'auto';
+  const minH = isViewportMin(641) ? 44 : 38;
+  const maxH = 180;
+  const next = Math.min(maxH, Math.max(minH, ta.scrollHeight));
+  ta.style.height = `${next}px`;
+  ta.style.overflowY = ta.scrollHeight > maxH ? 'auto' : 'hidden';
+}
+
 function clampedPct(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(100, value));
@@ -1754,13 +2327,13 @@ function buildHavenLeftRail(
   }
   add(acctsSection, el('p', 'eyebrow', 'Connected Accounts'), acctsBox);
 
-  // Weekly Spend / Usage Anchor Card with circular SVG ring
-  const aiUsage = getAiUsage(s);
+  // Weekly Spend / Usage Anchor Card with circular SVG ring (uses synced demo preview when unpopulated)
+  const aiUsage = getAiUsage(s) || (s.app.mode === 'demo' ? getDemoPreviewUsage() : undefined);
   let ringPct = 0;
   let isWarn = false;
   let anchorTitle = 'Usage & Caps';
   let anchorVal = 'Preview';
-  let anchorSub = s.app.mode === 'demo' ? 'Demo mode' : 'Open usage caps';
+  let anchorSub = s.app.mode === 'demo' ? 'Demo sample' : 'Open usage caps';
   if (aiUsage) {
     const dailyPct = clampedPct(aiUsage.dailyRequestPct);
     const weeklyPct = aiUsage.weeklyCapEnabled ? clampedPct(aiUsage.weeklySpendPct ?? 0) : 0;
@@ -1778,9 +2351,9 @@ function buildHavenLeftRail(
           : `${spent} wk`;
       anchorSub = aiUsage.weeklyCapReached ? 'Cap reached · Tap to review' : 'BYOK API budget';
     } else {
-      anchorTitle = 'Daily usage';
+      anchorTitle = s.app.mode === 'demo' && !getAiUsage(s) ? 'Daily usage (Demo)' : 'Daily usage';
       anchorVal = `${formatCount(aiUsage.requestsToday)} / ${formatCount(aiUsage.dailyRequestLimit)} req`;
-      anchorSub = 'Free tier request count';
+      anchorSub = s.app.mode === 'demo' && !getAiUsage(s) ? 'Sample preview telemetry' : 'Free tier request count';
     }
   }
   const spendAnchor = button(
@@ -1791,7 +2364,7 @@ function buildHavenLeftRail(
     true
   );
   const ringWrap = el('span', 'haven-spend-ring');
-  add(ringWrap, createUsageRingSvg(ringPct, 40, 3.2, isWarn), el('span', 'haven-spend-ring-val', formatPctLabel(ringPct)));
+  add(ringWrap, createUsageRingSvg(ringPct, 44, 3.4, isWarn), el('span', 'haven-spend-ring-val', formatPctLabel(ringPct)));
   const spendCopy = el('span', 'haven-spend-copy');
   add(
     spendCopy,
@@ -1811,11 +2384,26 @@ function buildHavenLeftRail(
   add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
 
   const footActions = el('div', 'haven-rail-footer-actions');
+  const railThemeIsDark = getTheme() === 'dark';
+  const railThemeBtn = button(
+    '',
+    () => {
+      applyTheme(railThemeIsDark ? 'light' : 'dark');
+      render();
+    },
+    'sidebar-theme-btn theme-toggle',
+    railThemeIsDark ? 'Switch to light theme' : 'Switch to dark theme',
+    true
+  );
+  railThemeBtn.dataset.testid = 'theme-toggle';
+  add(railThemeBtn, icon(railThemeIsDark ? 'sun' : 'moon', 14), el('span', '', railThemeIsDark ? 'Light mode' : 'Dark mode'));
+  footActions.append(railThemeBtn);
+
   const railSettingsBtn = button(
     '',
     () => navigate('Settings'),
     'sidebar-theme-btn',
-    'Workspace settings',
+    'Settings',
     true
   );
   add(railSettingsBtn, icon('settings', 14), el('span', '', 'Settings'));
@@ -1901,21 +2489,25 @@ function buildHavenPulseRail(s: UiState): HTMLElement {
     const list = el('div', 'haven-pulse-list');
     upcomingTasks.forEach(t => {
       const { cls, tag } = agendaToneForTask(t);
+      const overdue = isTaskOverdue(t, s.settings.timeZone);
       const item = button(
         '',
         () => {
           selectedTask = t.id;
           navigate('Tasks');
         },
-        `haven-agenda-block ${cls}`,
+        `haven-agenda-block ${cls}${overdue ? ' is-overdue' : ''}`,
         `Open task ${t.title}`,
         true
       );
-      add(
-        item,
-        el('span', 'haven-agenda-meta', `${tag} · ${shortDueLabel(t.plannedDue || t.officialDue)}`),
-        el('span', 'haven-agenda-title', t.title)
-      );
+      const metaRow = el('div', 'haven-agenda-meta-row');
+      add(metaRow, el('span', 'haven-agenda-meta', `${tag} · ${shortDueLabel(t.plannedDue || t.officialDue)}`));
+      if (overdue) {
+        const overdueBadge = badge('Overdue', 'coral');
+        overdueBadge.classList.add('haven-overdue-pill');
+        metaRow.append(overdueBadge);
+      }
+      add(item, metaRow, el('span', 'haven-agenda-title', t.title));
       list.append(item);
     });
     scheduleCard.append(list);
@@ -2015,25 +2607,34 @@ function buildHavenPulseRail(s: UiState): HTMLElement {
   return rail;
 }
 
-function buildHavenMobileNav(): HTMLElement {
+function buildHavenMobileNav(draftCount: number): HTMLElement {
   const nav = el('nav', 'haven-mobile-nav');
   nav.setAttribute('aria-label', 'Quick navigation');
-  const tabs: { target: View; label: string; glyph: IconName }[] = [
+  const tabs: { target: View; label: string; glyph: IconName; badgeCount?: number }[] = [
     { target: 'Dashboard', label: 'Today', glyph: 'dashboard' },
     { target: 'Chat', label: 'Ask AI', glyph: 'spark' },
+    { target: 'Replies', label: 'Drafts', glyph: 'replies', badgeCount: draftCount },
     { target: 'Routines', label: 'Schedule', glyph: 'clock' },
     { target: 'Accounts', label: 'Accounts', glyph: 'accounts' },
   ];
   tabs.forEach(tab => {
     const active = view === tab.target;
+    const count = tab.badgeCount || 0;
     const b = button(
       '',
       () => navigate(tab.target),
       `haven-mobile-nav-item ${active ? 'active' : ''}`,
-      tab.label,
+      count > 0 ? `${tab.label} (${count} pending)` : tab.label,
       true
     );
-    b.append(icon(tab.glyph, 18), el('span', 'haven-mobile-nav-label', tab.label));
+    const iconWrap = el('span', 'haven-mobile-nav-icon-wrap');
+    iconWrap.append(icon(tab.glyph, 17));
+    if (count > 0) {
+      const countBadge = el('span', 'haven-mobile-nav-badge', count > 9 ? '9+' : String(count));
+      countBadge.setAttribute('aria-hidden', 'true');
+      iconWrap.append(countBadge);
+    }
+    b.append(iconWrap, el('span', 'haven-mobile-nav-label', tab.label));
     if (active) b.setAttribute('aria-current', 'page');
     nav.append(b);
   });
@@ -2047,14 +2648,13 @@ function render() {
       const loginUrl = `${location.origin}/oauth/login`;
       const serverHost = getConnectedServerHost();
       const screen = el('div', 'auth-screen');
-      const cornerBar = el('div', 'auth-corner');
-      cornerBar.append(themeToggleBtn('topbar-icon-btn theme-toggle auth-theme-btn'));
-
       const card = el('section', 'panel auth-card');
+      const cardHead = el('div', 'auth-card-head');
       const brandRow = el('div', 'auth-brand-row');
       const orb = el('div', 'brand-orb auth-orb');
       orb.append(orbitMark(24));
       add(brandRow, orb, el('span', 'auth-brand-wordmark', 'OrbitDesk'));
+      add(cardHead, brandRow, themeToggleBtn('topbar-icon-btn theme-toggle auth-theme-btn'));
 
       const serverRow = el('div', 'auth-server-row');
       const hostPill = el('span', 'auth-server-pill');
@@ -2076,6 +2676,7 @@ function render() {
       const hintInput = el('input', 'auth-hint-input');
       hintInput.type = 'email';
       hintInput.autocomplete = 'email';
+      hintInput.dataset.focusKey = 'auth-hint-input';
       hintInput.placeholder = 'name@example.com';
       hintInput.value = signInLoginHint;
       hintInput.addEventListener('input', () => {
@@ -2121,8 +2722,8 @@ function render() {
 
       add(
         card,
+        cardHead,
         buildHavenSigninArt(),
-        brandRow,
         el('p', 'eyebrow', 'Private AI Workspace'),
         el('h1', '', 'Sign in with Google'),
         el(
@@ -2137,9 +2738,13 @@ function render() {
         expiredNotice.setAttribute('role', 'status');
         card.append(expiredNotice);
       }
+      const authOfflineSlot = el('div');
+      authOfflineSlot.id = 'offline-banner-slot';
+      authOfflineSlot.hidden = true;
       add(card, actions, trustList);
-      add(screen, cornerBar, card);
-      root.replaceChildren(screen);
+      add(screen, card);
+      root.replaceChildren(authOfflineSlot, screen);
+      updateOfflineBannerSlot();
       return;
     }
 
@@ -2173,28 +2778,55 @@ function render() {
   const isDesktop = isViewportMin(1024);
   const showPulseRail = isViewportMin(1280) && (view === 'Chat' || view === 'Dashboard');
 
+  // Capture focused element + caret selection across render()
+  const prevActive = document.activeElement as HTMLElement | null;
+  let savedFocusKey = '';
+  let savedSelStart: number | null = null;
+  let savedSelEnd: number | null = null;
+  if (prevActive && root.contains(prevActive)) {
+    savedFocusKey = prevActive.dataset.focusKey || (prevActive.id ? `#${prevActive.id}` : '');
+    if (prevActive instanceof HTMLTextAreaElement || prevActive instanceof HTMLInputElement) {
+      try {
+        savedSelStart = prevActive.selectionStart;
+        savedSelEnd = prevActive.selectionEnd;
+      } catch {
+        // ignore input types that do not support selection
+      }
+    }
+  }
+
   root.replaceChildren();
   const shell = el('div', isChatView ? 'shell is-chat' : 'shell');
   const layout = el('div', showPulseRail ? 'haven-layout has-pulse-rail' : 'haven-layout');
   const center = el('div', 'haven-main-col');
 
-  // Slim unified top bar: [☰], OrbitDesk, [+ New], theme toggle, settings shortcut
+  // Slim unified top bar: mobile full controls; desktop deduped to contextual actions only
   const topbar = el('header', 'app-topbar');
   const topLeft = el('div', 'app-topbar-left');
-  const menuBtn = iconBtn('menu', openDrawer, 'Open menu', 'topbar-icon-btn', 18, true);
+  const menuBtn = iconBtn('menu', openDrawer, 'Open menu', 'topbar-icon-btn topbar-menu-btn', 18, true);
   menuBtn.setAttribute('aria-expanded', String(drawerOpen));
   menuBtn.setAttribute('aria-controls', 'chat-drawer');
   const brandBtn = button('', () => navigate('Chat'), 'topbar-brand', 'OrbitDesk', true);
   const orb = el('span', 'topbar-orb');
   orb.append(orbitMark(18));
   add(brandBtn, orb, el('span', 'topbar-brand-name', 'OrbitDesk'));
-  add(topLeft, menuBtn, brandBtn);
+  const desktopContextLabel = el(
+    'span',
+    'app-topbar-desktop-label',
+    view === 'Settings' && settingsTab === 'usage' ? 'Usage & Caps' : viewHeadings[view]
+  );
+  add(topLeft, menuBtn, brandBtn, desktopContextLabel);
 
   const topRight = el('div', 'app-topbar-right');
   const newChatBtn = button('', createQuickConversation, 'topbar-new-btn', 'New chat');
   add(newChatBtn, icon('plus', 14), el('span', 'topbar-new-label', 'New'));
-  const settingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'topbar-icon-btn', 16, true);
-  add(topRight, newChatBtn, themeToggleBtn('topbar-icon-btn theme-toggle'), settingsBtn);
+  if (!isDesktop) {
+    const topbarThemeBtn = themeToggleBtn('topbar-icon-btn theme-toggle topbar-theme-btn');
+    const settingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'topbar-icon-btn topbar-settings-btn', 16, true);
+    add(topRight, newChatBtn, topbarThemeBtn, settingsBtn);
+  } else {
+    topRight.append(newChatBtn);
+  }
   add(topbar, topLeft, topRight);
 
   // Main workspace area
@@ -2203,25 +2835,29 @@ function render() {
   if (!isChatView) {
     const viewHead = el('header', 'view-header');
     const viewHeadTitle = el('div', 'view-header-title');
-    add(viewHeadTitle, el('p', 'eyebrow', viewEyebrows[view]), el('h1', '', viewHeadings[view]));
+    const headingText = view === 'Settings' && settingsTab === 'usage' ? 'Usage & Caps' : viewHeadings[view];
+    add(viewHeadTitle, el('p', 'eyebrow', viewEyebrows[view]), el('h1', '', headingText));
     const actions = el('div', 'top-actions');
-    const pill = el('span', 'sync-pill');
-    add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
-    add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
-    if (view !== 'Tasks' && view !== 'Routines') {
-      const quickAdd = button('', () => taskDialog(), 'button primary', 'Quick task');
-      quickAdd.append(icon('plus', 15), el('span', '', 'Quick task'));
-      actions.append(quickAdd);
+    if (view !== 'Settings') {
+      const pill = el('span', 'sync-pill');
+      add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
+      add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
+      if (view !== 'Tasks' && view !== 'Routines') {
+        const quickAdd = button('', () => taskDialog(), 'button primary', 'Quick task');
+        quickAdd.append(icon('plus', 15), el('span', '', 'Quick task'));
+        actions.append(quickAdd);
+      }
     }
     add(viewHead, viewHeadTitle, actions);
     main.append(viewHead);
   }
 
-  if (s.app.mode === 'demo') {
+  const hasNativeDemoBar = Boolean(nativeBridge?.isNative?.() && s.app.mode === 'demo');
+  if (s.app.mode === 'demo' && !hasNativeDemoBar) {
     const demo = el('div', isChatView ? 'demo-banner compact' : 'demo-banner');
     add(demo, badge('DEMO', 'amber'), el('span', '', 'Demo workspace · Sample data only. No connected Google accounts or live sends.'));
     main.append(demo);
-  } else if (!s.app.storageReady || s.app.setupRequired.length) {
+  } else if (s.app.mode !== 'demo' && (!s.app.storageReady || s.app.setupRequired.length)) {
     const setup = el('div', isChatView ? 'demo-banner compact' : 'demo-banner');
     add(
       setup,
@@ -2275,7 +2911,10 @@ function render() {
     center,
     showPulseRail ? buildHavenPulseRail(s) : false
   );
-  add(shell, layout, !isDesktop ? buildHavenMobileNav() : false);
+  const offlineSlot = el('div');
+  offlineSlot.id = 'offline-banner-slot';
+  offlineSlot.hidden = true;
+  add(shell, offlineSlot, layout, !isDesktop ? buildHavenMobileNav(draftCount) : false);
 
   // Slide-out navigation drawer (mobile & full menu access; zero duplicate IDs)
   if (drawerOpen) {
@@ -2345,11 +2984,26 @@ function render() {
     };
     add(
       primaryNav,
-      mkDrawerNavBtn('Accounts', 'Accounts'),
-      mkDrawerNavBtn('Replies', 'Pending Drafts', draftCount, 'purple'),
+      mkDrawerNavBtn('Dashboard', 'Today'),
+      mkDrawerNavBtn('Chat', 'Assistant'),
+      mkDrawerNavBtn('Replies', 'Inbox & Drafts', draftCount, 'coral'),
       mkDrawerNavBtn('Routines', 'Scheduled Tasks', enabledRoutineCount, 'teal'),
-      mkDrawerNavBtn('Settings', 'AI & Settings')
+      mkDrawerNavBtn('Accounts', 'Accounts & Apps'),
+      mkDrawerNavBtn('Settings', 'Settings')
     );
+
+    const usageDrawerBtn = button(
+      '',
+      () => {
+        closeDrawer(false);
+        jumpToUsageSettings();
+      },
+      `nav-item ${view === 'Settings' && settingsTab === 'usage' ? 'active' : ''}`,
+      'Usage & Caps',
+      true
+    );
+    usageDrawerBtn.append(icon('activity', 18), el('span', 'nav-label', 'Usage & Caps'));
+    primaryNav.insertBefore(usageDrawerBtn, primaryNav.lastElementChild);
 
     const legacyDetails = el('details', 'drawer-legacy');
     const legacySummary = el('summary', 'drawer-legacy-summary');
@@ -2416,7 +3070,30 @@ function render() {
   }
 
   root.append(shell);
+  updateOfflineBannerSlot();
   renderAlerts();
+  void syncPushStatusFromEdge(s);
+
+  // Restore focused element identity + caret selection when not superseded by drawer open
+  if (savedFocusKey && !drawerOpen) {
+    const target = savedFocusKey.startsWith('#')
+      ? document.getElementById(savedFocusKey.slice(1))
+      : root.querySelector<HTMLElement>(`[data-focus-key="${savedFocusKey}"]`);
+    if (target) {
+      target.focus({ preventScroll: true });
+      if (
+        (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) &&
+        savedSelStart !== null &&
+        savedSelEnd !== null
+      ) {
+        try {
+          target.setSelectionRange(savedSelStart, savedSelEnd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
 }
 
 function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean }) {
@@ -3080,98 +3757,9 @@ function taskDialog(task?: Task) {
   title.input.focus();
 }
 
-function appendInlineMarkdown(parent: HTMLElement, text: string) {
-  const pattern = /(\[([^\]\n]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*(?!\s)([^*\n]+?)(?<!\s)\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
-    }
-    if (match[2] !== undefined && match[3] !== undefined) {
-      const safeHref = safeHttpsUrl(match[3]);
-      if (safeHref) {
-        const a = el('a', 'md-link', match[2]);
-        a.href = safeHref;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        parent.append(a);
-      } else {
-        parent.append(document.createTextNode(match[2]));
-      }
-    } else if (match[4] !== undefined) {
-      parent.append(el('code', 'inline-code', match[4]));
-    } else if (match[5] !== undefined) {
-      parent.append(el('strong', '', match[5]));
-    } else if (match[6] !== undefined) {
-      parent.append(el('em', '', match[6]));
-    }
-    lastIndex = pattern.lastIndex;
-  }
-  if (lastIndex < text.length) {
-    parent.append(document.createTextNode(text.slice(lastIndex)));
-  }
-}
-
 function renderRichText(text: string): HTMLElement {
   const rootDiv = el('div', 'rich-text');
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim()) {
-      i += 1;
-      continue;
-    }
-    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(line.trim());
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const h = el(level === 1 ? 'h3' : 'h4', `md-h${level}`);
-      appendInlineMarkdown(h, headingMatch[2].trim());
-      rootDiv.append(h);
-      i += 1;
-      continue;
-    }
-    if (/^\s*[-*•]\s+/.test(line)) {
-      const ul = el('ul', 'md-list');
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-        const li = el('li');
-        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*•]\s+/, ''));
-        ul.append(li);
-        i += 1;
-      }
-      rootDiv.append(ul);
-      continue;
-    }
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const ol = el('ol', 'md-list');
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        const li = el('li');
-        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ''));
-        ol.append(li);
-        i += 1;
-      }
-      rootDiv.append(ol);
-      continue;
-    }
-    const p = el('p', 'prewrap md-p');
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !/^#{1,3}\s+/.test(lines[i].trim()) &&
-      !/^\s*[-*•]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
-    ) {
-      paraLines.push(lines[i]);
-      i += 1;
-    }
-    paraLines.forEach((pl, idx) => {
-      if (idx > 0) p.append(document.createElement('br'));
-      appendInlineMarkdown(p, pl);
-    });
-    rootDiv.append(p);
-  }
+  appendMarkdownContent(rootDiv, text);
   return rootDiv;
 }
 
@@ -3267,6 +3855,150 @@ function getAllowedConnectionIds(conv: Conversation | undefined, s: UiState): st
 }
 
 function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
+  if (action.kind === 'confirm_agent_action') {
+    const isScheduleCreate = action.tool === 'schedule_task_create';
+    const isCalendarTool = isScheduleCreate || action.tool.includes('calendar');
+    const localState = confirmedAgentActions.get(action.id);
+    const serverStatus = action.status;
+    const mappedServerStatus: 'pending' | 'approved' | 'dismissed' | 'failed' =
+      serverStatus === 'executed'
+        ? 'approved'
+        : serverStatus === 'dismissed'
+          ? 'dismissed'
+          : serverStatus === 'failed'
+            ? 'failed'
+            : 'pending';
+    const effectiveStatus: 'pending' | 'approved' | 'dismissed' | 'failed' =
+      mappedServerStatus !== 'pending'
+        ? mappedServerStatus
+        : localState?.status || 'pending';
+    const isInFlight = localState?.status === 'pending';
+    const isResolved = effectiveStatus === 'approved' || effectiveStatus === 'dismissed';
+
+    const card = el('div', `action-card confirm-agent-card ${isCalendarTool ? 'tone-apricot' : 'tone-iris'}`);
+    card.dataset.testid = 'confirm-agent-action-card';
+    card.dataset.actionId = action.id;
+    card.dataset.actionTool = action.tool;
+    card.dataset.actionStatus = effectiveStatus;
+
+    const head = el('div', 'approval-head');
+    const tile = el('div', `cat-tile sm confirm-agent-icon ${isCalendarTool ? 'tone-apricot' : 'tone-iris'}`);
+    tile.append(icon(isScheduleCreate ? 'clock' : action.tool.includes('calendar') ? 'calendar' : 'shield', 15));
+    const headCopy = el('div', 'approval-head-copy');
+    add(
+      headCopy,
+      el('p', `eyebrow ${isCalendarTool ? 'amber' : 'purple'}`, 'Action confirmation required'),
+      el('h4', 'approval-title', action.title || formatAgentToolTitle(action.tool))
+    );
+    const badgeSpec =
+      effectiveStatus === 'approved'
+        ? { text: 'Approved', tone: 'teal' }
+        : effectiveStatus === 'dismissed'
+          ? { text: 'Dismissed', tone: '' }
+          : effectiveStatus === 'failed'
+            ? { text: 'Failed', tone: 'red' }
+            : isInFlight
+              ? { text: 'Processing…', tone: 'blue' }
+              : { text: 'Awaiting approval', tone: isCalendarTool ? 'amber' : 'iris' };
+    add(head, tile, headCopy, badge(badgeSpec.text, badgeSpec.tone));
+    card.append(head);
+
+    const toolRow = el('div', 'confirm-agent-tool-row');
+    toolRow.append(badge(action.tool, 'blue trace-tool'));
+    if (action.summary) {
+      toolRow.append(el('span', 'small muted', action.summary));
+    }
+    card.append(toolRow);
+
+    const paramsObj = action.args ?? {};
+    const paramsDetails = el('details', 'confirm-agent-params');
+    paramsDetails.open = true;
+    const paramsSummary = el('summary', 'xs subtle', 'Parameters preview');
+    let paramsJson = '{}';
+    try {
+      paramsJson = JSON.stringify(paramsObj, null, 2);
+    } catch {
+      paramsJson = '{}';
+    }
+    const pre = el('pre', 'confirm-agent-pre', paramsJson);
+    add(paramsDetails, paramsSummary, pre);
+    card.append(paramsDetails);
+
+    // Explicitly unchecked by default — LLM can never pre-authorize Calendar writes.
+    let calOptInInput: HTMLInputElement | undefined;
+    if (isScheduleCreate) {
+      const checkedVal = isResolved
+        ? Boolean(localState?.allowCalendarWrite ?? false)
+        : Boolean(pendingCalendarWriteOptIn.get(action.id) ?? false);
+      const optIn = check('Allow Calendar writes when this routine runs', checkedVal);
+      optIn.wrap.classList.add('confirm-cal-opt-in');
+      optIn.input.disabled = isResolved || isInFlight;
+      optIn.input.addEventListener('change', () => {
+        pendingCalendarWriteOptIn.set(action.id, optIn.input.checked);
+      });
+      calOptInInput = optIn.input;
+      card.append(optIn.wrap);
+    }
+
+    const resultNote = action.resultSummary || localState?.note;
+    if (resultNote && effectiveStatus !== 'failed') {
+      card.append(el('p', 'xs muted confirm-agent-note', resultNote));
+    }
+    const errNote = localState?.error || (effectiveStatus === 'failed' ? action.resultSummary : undefined);
+    if (errNote && effectiveStatus === 'failed') {
+      card.append(el('p', 'xs confirm-agent-error', errNote));
+    }
+
+    if (!isResolved) {
+      const submitConfirm = (approve: boolean) => {
+        if (isInFlight) return;
+        const allowCalendarWrite = Boolean(approve && isScheduleCreate && calOptInInput?.checked);
+        confirmedAgentActions.set(action.id, { status: 'pending', allowCalendarWrite });
+        render();
+        void perform(
+          'agent.action.confirm',
+          { id: action.id, approve, allowCalendarWrite },
+          val => {
+            const valObj = val && typeof val === 'object' ? (val as Record<string, unknown>) : undefined;
+            const summaryText = typeof valObj?.summary === 'string' ? valObj.summary : undefined;
+            confirmedAgentActions.set(action.id, {
+              status: approve ? 'approved' : 'dismissed',
+              allowCalendarWrite,
+              ...(summaryText ? { note: summaryText } : {}),
+            });
+            pendingCalendarWriteOptIn.delete(action.id);
+            showToast(approve ? 'Action approved.' : 'Action dismissed.');
+          },
+          approve ? 'Action approved.' : 'Action dismissed.',
+          true,
+          errMsg => {
+            const message = errMsg || 'Could not confirm action.';
+            confirmedAgentActions.set(action.id, {
+              status: 'failed',
+              allowCalendarWrite,
+              error: message,
+            });
+            problem = message;
+            showToast(message);
+          }
+        );
+      };
+
+      const foot = el('div', 'approval-foot action-card-foot');
+      const hint = el('span', 'xs subtle', 'Nothing executes until you approve.');
+      const btns = el('div', 'approval-actions');
+      const dismissBtn = button('Dismiss', () => submitConfirm(false), 'button secondary');
+      const approveBtn = button('Approve', () => submitConfirm(true), 'button primary');
+      dismissBtn.disabled = isInFlight;
+      approveBtn.disabled = isInFlight;
+      add(btns, dismissBtn, approveBtn);
+      add(foot, hint, btns);
+      card.append(foot);
+    }
+
+    return card;
+  }
+
   if (action.kind === 'calendar_event_saved') {
     const card = el('div', 'action-card calendar-action-card');
     const head = el('div', 'approval-head');
@@ -3492,13 +4224,118 @@ async function submitAgentRun(text: string, onDone?: () => void) {
 
   const activeConv = state.conversations.find(c => c.id === convId);
   const allowedConnectionIds = getAllowedConnectionIds(activeConv, state);
+  const payload = { conversationId: convId, text: trimmed, allowedConnectionIds };
+
+  if (isEdgeMode()) {
+    agentRunning = true;
+    agentStreamActive = true;
+    agentPendingText = trimmed;
+    agentStreamText = '';
+    agentStreamTraces = [];
+    agentStreamActions = [];
+    problem = '';
+    problemCode = '';
+    notice = '';
+    render();
+
+    const scrollIfNearBottom = () => {
+      const container = document.querySelector<HTMLElement>('.chat-messages');
+      if (!container) return;
+      const dist = container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (dist < 140) container.scrollTop = container.scrollHeight;
+    };
+
+    try {
+      const streamRes = await streamAgent(payload, {
+        onTrace: rawTrace => {
+          const normalized = normalizeStreamTrace(rawTrace as Record<string, unknown>, agentStreamTraces.length);
+          agentStreamTraces.push(normalized);
+          const traceWrap = document.getElementById('agent-stream-traces');
+          if (traceWrap) {
+            traceWrap.hidden = false;
+            traceWrap.append(buildStreamTraceChip(normalized));
+            const label = document.getElementById('agent-stream-label');
+            if (label && !agentStreamText) {
+              label.textContent = `Checking ${normalized.tool}…`;
+            }
+            scrollIfNearBottom();
+          }
+        },
+        onDelta: delta => {
+          if (!delta) return;
+          agentStreamText += delta;
+          const textEl = document.getElementById('agent-stream-bubble-text');
+          if (textEl) {
+            textEl.hidden = false;
+            textEl.textContent = agentStreamText;
+            const label = document.getElementById('agent-stream-label');
+            if (label) label.textContent = 'Streaming response…';
+            scrollIfNearBottom();
+          }
+        },
+        onPendingAction: rawAction => {
+          if (!rawAction || typeof rawAction !== 'object') return;
+          const act = rawAction as AgentPendingAction;
+          agentStreamActions.push(act);
+          const actWrap = document.getElementById('agent-stream-actions');
+          if (actWrap) {
+            actWrap.hidden = false;
+            actWrap.append(renderPendingActionCard(act));
+            scrollIfNearBottom();
+          }
+        },
+      });
+
+      if (!streamRes.ok) {
+        if (streamRes.state) state = streamRes.state;
+        const errCode = streamRes.error?.code || '';
+        const errMsg = streamRes.error?.message || 'Agent request failed.';
+        if (errCode === 'UNAUTHENTICATED') {
+          handleUnauthenticated(errMsg);
+          return;
+        }
+        problem = errMsg;
+        problemCode = errCode;
+        showToast(errMsg);
+        return;
+      }
+
+      if (streamRes.state) {
+        state = streamRes.state;
+      } else {
+        const refreshed = await call('state.get').catch(() => null);
+        if (refreshed && refreshed.ok && refreshed.state) {
+          state = refreshed.state;
+        }
+      }
+      const updatedConv = state?.conversations.find(c => c.id === convId);
+      if (updatedConv && Array.isArray(updatedConv.allowedConnectionIds)) {
+        delete chatAccountOverrides[convId];
+      }
+      onDone?.();
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Agent stream failed. Try again.';
+      problem = errMsg;
+      showToast(errMsg);
+    } finally {
+      agentRunning = false;
+      agentStreamActive = false;
+      agentPendingText = '';
+      agentStreamText = '';
+      agentStreamTraces = [];
+      agentStreamActions = [];
+      render();
+    }
+    return;
+  }
+
   agentRunning = true;
   agentPendingText = trimmed;
   render();
   // Reset running flag right before perform's single final render to avoid double-render flash.
   perform(
     'agent.run',
-    { conversationId: convId, text: trimmed, allowedConnectionIds },
+    payload,
     () => {
       const updatedConv = state?.conversations.find(c => c.id === convId);
       if (updatedConv && Array.isArray(updatedConv.allowedConnectionIds)) {
@@ -3761,14 +4598,53 @@ function chat(host: HTMLElement) {
     add(optimistic, el('p', 'eyebrow', 'You'), el('p', 'prewrap', agentPendingText));
     messages.append(optimistic);
 
-    const thinking = el('article', 'message assistant thinking-bubble');
-    thinking.setAttribute('role', 'status');
-    thinking.setAttribute('aria-live', 'polite');
-    const dots = el('span', 'thinking-dots');
-    dots.setAttribute('aria-hidden', 'true');
-    add(dots, el('span'), el('span'), el('span'));
-    add(thinking, dots, el('span', 'thinking-label', 'OrbitDesk Agent is thinking & checking tools…'));
-    messages.append(thinking);
+    if (agentStreamActive) {
+      const streaming = el('article', 'message assistant stream-bubble');
+      streaming.dataset.testid = 'agent-stream-bubble';
+      streaming.setAttribute('role', 'status');
+      streaming.setAttribute('aria-live', 'polite');
+      streaming.setAttribute('aria-atomic', 'false');
+
+      const statusRow = el('div', 'stream-status-row');
+      const dots = el('span', 'thinking-dots');
+      dots.setAttribute('aria-hidden', 'true');
+      add(dots, el('span'), el('span'), el('span'));
+      const label = el(
+        'span',
+        'thinking-label',
+        agentStreamText ? 'Streaming response…' : 'OrbitDesk Agent is thinking & checking tools…'
+      );
+      label.id = 'agent-stream-label';
+      add(statusRow, dots, label);
+
+      const traceWrap = el('div', 'stream-trace-strip');
+      traceWrap.id = 'agent-stream-traces';
+      traceWrap.dataset.testid = 'agent-stream-traces';
+      traceWrap.setAttribute('aria-label', 'Live tool activity');
+      traceWrap.hidden = agentStreamTraces.length === 0;
+      agentStreamTraces.forEach(tr => traceWrap.append(buildStreamTraceChip(tr)));
+
+      const textEl = el('p', 'prewrap stream-delta-text', agentStreamText);
+      textEl.id = 'agent-stream-bubble-text';
+      textEl.hidden = !agentStreamText;
+
+      const actionsWrap = el('div', 'approval-list');
+      actionsWrap.id = 'agent-stream-actions';
+      actionsWrap.hidden = agentStreamActions.length === 0;
+      agentStreamActions.forEach(act => actionsWrap.append(renderPendingActionCard(act)));
+
+      add(streaming, statusRow, traceWrap, textEl, actionsWrap);
+      messages.append(streaming);
+    } else {
+      const thinking = el('article', 'message assistant thinking-bubble');
+      thinking.setAttribute('role', 'status');
+      thinking.setAttribute('aria-live', 'polite');
+      const dots = el('span', 'thinking-dots');
+      dots.setAttribute('aria-hidden', 'true');
+      add(dots, el('span'), el('span'), el('span'));
+      add(thinking, dots, el('span', 'thinking-label', 'OrbitDesk Agent is thinking & checking tools…'));
+      messages.append(thinking);
+    }
   }
 
   main.append(messages);
@@ -3782,6 +4658,7 @@ function chat(host: HTMLElement) {
 
     // Starter prompt chips (auto-collapsed once conversation has messages, toggled via Prompts chip)
     if (showStarters) {
+      const startersWrap = el('div', 'starter-chips-wrap');
       const starters = el('div', 'starter-chips');
       starters.setAttribute('aria-label', 'Starter prompts');
       AGENT_STARTER_PROMPTS.forEach(prompt => {
@@ -3802,19 +4679,23 @@ function chat(host: HTMLElement) {
         chip.disabled = agentRunning || agentUnavailable;
         starters.append(chip);
       });
-      dock.append(starters);
+      startersWrap.append(starters);
+      dock.append(startersWrap);
     }
 
-    // Per-chat Account Access Chips bar above composer
+    // Per-chat Account Access Chips bar above composer (scrollable chips + pinned + Add end-cap)
     const accessBar = el('div', 'account-access-bar');
     accessBar.dataset.testid = 'account-access-bar';
     accessBar.setAttribute('role', 'group');
     accessBar.setAttribute('aria-label', 'Account access for this chat');
     const activeAccounts = s.accounts.filter(a => a.status === 'active' && !a.paused);
     const allowedIds = new Set(getAllowedConnectionIds(activeConversation, s));
-    accessBar.append(el('span', 'access-bar-label', 'Accounts'));
+    const scrollWrap = el('div', 'account-access-scroll-wrap');
+    const scrollRow = el('div', 'account-access-scroll');
+    scrollRow.append(el('span', 'access-bar-label', 'Accounts'));
     activeAccounts.forEach((a, idx) => {
       const enabled = allowedIds.has(a.id);
+      const isZoho = isZohoAccount(a);
       const chip = button(
         '',
         () => {
@@ -3823,21 +4704,27 @@ function chat(host: HTMLElement) {
           chatAccountOverrides[activeConversation?.id || PENDING_NEW_CHAT_KEY] = next;
           render();
         },
-        `access-chip ${enabled ? 'active' : 'off'}`,
+        `access-chip ${enabled ? 'active' : 'off'}${isZoho ? ' has-zoho' : ''}`,
         undefined,
         true
       );
       chip.dataset.acctIdx = String(idx % 6);
       chip.setAttribute('aria-pressed', String(enabled));
-      chip.title = `${a.email} (${enabled ? 'allowed in this chat' : 'excluded from this chat'})`;
+      chip.title = `${a.email}${isZoho ? ' · ZOHO · Draft-only' : ''} (${enabled ? 'allowed in this chat' : 'excluded from this chat'})`;
       add(chip, el('span', `access-dot ${enabled ? 'on' : ''}`), el('span', 'access-chip-text', a.email));
-      accessBar.append(chip);
+      if (isZoho) {
+        chip.append(badge('ZOHO · Draft-only', 'iris zoho-chip-badge'));
+      }
+      scrollRow.append(chip);
     });
     if (!activeAccounts.length) {
-      accessBar.append(el('span', 'xs subtle', 'No active accounts'));
+      scrollRow.append(el('span', 'xs subtle', 'No active accounts'));
     }
+    scrollWrap.append(scrollRow);
+
+    const pinned = el('div', 'account-access-pinned');
     const addAccChip = button('+ Add', () => navigate('Accounts'), 'access-chip add-chip', undefined, true);
-    accessBar.append(addAccChip);
+    pinned.append(addAccChip);
     if (hasConversationTurns) {
       const promptsToggle = button(
         '',
@@ -3851,22 +4738,26 @@ function chat(host: HTMLElement) {
       );
       promptsToggle.setAttribute('aria-expanded', String(starterPromptsOpen));
       add(promptsToggle, icon('spark', 12), el('span', '', 'Prompts'));
-      accessBar.append(promptsToggle);
+      pinned.append(promptsToggle);
     }
+    add(accessBar, scrollWrap, pinned);
     dock.append(accessBar);
 
     const form = el('form', 'chat-compose');
     const savedDraftText = composerDrafts.get(draftKey) ?? '';
     const text = area('Message', savedDraftText, 2, 'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…');
     text.input.required = true;
+    text.input.dataset.focusKey = 'chat-composer-textarea';
     const chatIdForDraft = draftKey;
     text.input.addEventListener('input', () => {
+      autoGrowComposer(text.input);
       if (text.input.value) {
         composerDrafts.set(chatIdForDraft, text.input.value);
       } else {
         composerDrafts.delete(chatIdForDraft);
       }
     });
+    queueMicrotask(() => autoGrowComposer(text.input));
     text.input.addEventListener('keydown', e => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.input.value.trim()) {
         e.preventDefault();
@@ -3875,6 +4766,7 @@ function chat(host: HTMLElement) {
           void saveMessageEnsuringChat(toSave, () => {
             composerDrafts.delete(chatIdForDraft);
             text.input.value = '';
+            autoGrowComposer(text.input);
           });
           return;
         }
@@ -3882,6 +4774,7 @@ function chat(host: HTMLElement) {
         composerDrafts.delete(chatIdForDraft);
         void submitAgentRun(toSend, () => {
           text.input.value = '';
+          autoGrowComposer(text.input);
         });
       }
     });
@@ -3900,6 +4793,7 @@ function chat(host: HTMLElement) {
           void saveMessageEnsuringChat(msg, () => {
             composerDrafts.delete(chatIdForDraft);
             text.input.value = '';
+            autoGrowComposer(text.input);
           });
         },
         agentUnavailable ? 'button primary' : 'button secondary'
@@ -3908,11 +4802,88 @@ function chat(host: HTMLElement) {
       composeFoot.append(saveOnly);
     }
 
+    const SpeechRec = getSpeechRecognitionCtor();
+    if (SpeechRec) {
+      const micBtn = el('button', voiceListening ? 'voice-mic-btn is-listening' : 'voice-mic-btn');
+      micBtn.type = 'button';
+      micBtn.dataset.testid = 'voice-mic-btn';
+      micBtn.setAttribute('aria-pressed', String(voiceListening));
+      micBtn.setAttribute('aria-label', voiceListening ? 'Stop voice dictation' : 'Start voice dictation');
+      micBtn.title = voiceListening ? 'Stop voice dictation' : 'Voice dictation';
+      micBtn.disabled = agentRunning;
+      micBtn.append(micIconSvg(16));
+      micBtn.addEventListener('click', () => {
+        if (voiceListening && activeRecognition) {
+          stopVoiceDictation();
+          return;
+        }
+        try {
+          const rec = new SpeechRec();
+          rec.lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+          rec.continuous = false;
+          rec.interimResults = false;
+          rec.onresult = (event: SpeechRecognitionEventLike) => {
+            const results = event.results;
+            if (!results) return;
+            const chunks: string[] = [];
+            const startIdx = typeof event.resultIndex === 'number' && event.resultIndex >= 0 ? event.resultIndex : 0;
+            for (let i = startIdx; i < results.length; i += 1) {
+              const res = results[i];
+              if (!res || res.isFinal === false) continue;
+              const alt = res[0];
+              const chunk = typeof alt?.transcript === 'string' ? alt.transcript.trim() : '';
+              if (chunk) chunks.push(chunk);
+            }
+            if (!chunks.length) return;
+            const liveTa = text.input.isConnected
+              ? text.input
+              : document.querySelector<HTMLTextAreaElement>('[data-focus-key="chat-composer-textarea"]');
+            if (!liveTa) return;
+            const added = chunks.join(' ');
+            const current = liveTa.value;
+            const sep = current.length > 0 && !/\s$/.test(current) ? ' ' : '';
+            liveTa.value = `${current}${sep}${added}`;
+            composerDrafts.set(chatIdForDraft, liveTa.value);
+            autoGrowComposer(liveTa);
+          };
+          rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
+            const code = event?.error || '';
+            activeRecognition = null;
+            voiceListening = false;
+            syncVoiceMicButtonVisual();
+            if (code && code !== 'no-speech' && code !== 'aborted') {
+              showToast(
+                code === 'not-allowed' || code === 'service-not-allowed'
+                  ? 'Microphone permission was denied.'
+                  : `Voice dictation stopped (${code}).`
+              );
+            }
+          };
+          rec.onend = () => {
+            activeRecognition = null;
+            voiceListening = false;
+            syncVoiceMicButtonVisual();
+          };
+          activeRecognition = rec;
+          voiceListening = true;
+          syncVoiceMicButtonVisual();
+          rec.start();
+        } catch {
+          activeRecognition = null;
+          voiceListening = false;
+          syncVoiceMicButtonVisual();
+          showToast('Voice dictation could not start on this device.');
+        }
+      });
+      composeFoot.append(micBtn);
+    }
+
     const sendBtn = formSubmit(
       form,
       '',
       () => {
         if (!text.input.value.trim()) return;
+        stopVoiceDictation();
         if (agentUnavailable) {
           showError(
             showActivateBanner
@@ -3925,6 +4896,7 @@ function chat(host: HTMLElement) {
         composerDrafts.delete(chatIdForDraft);
         void submitAgentRun(toSend, () => {
           text.input.value = '';
+          autoGrowComposer(text.input);
         });
       },
       agentUnavailable ? 'button secondary' : 'button primary'
@@ -4194,22 +5166,42 @@ function confirmReply(draft: ReplyDraft) {
     'Send this exact reply',
     () => {
       if (!authorize.input.checked) return;
-      d.close();
+      send.disabled = true;
       const recipients = exact.to.join(', ') || 'recipient';
-      perform(
-        'draft.send',
-        { id: exact.id, version: exact.version, instruction: 'send' },
-        () => {
-          showToast(`Email sent to ${recipients}`);
-        },
-        `Email sent to ${recipients}.`,
-        true,
-        errMsg => {
-          const msg = `Email send failed: ${errMsg || 'Request was rejected.'}`;
-          problem = msg;
+      void (async () => {
+        let bodyHash: string;
+        try {
+          bodyHash = await computeDraftBodyHash(exact);
+        } catch (err) {
+          send.disabled = false;
+          const msg = `Could not compute send integrity hash: ${err instanceof Error ? err.message : 'crypto unavailable'}`;
+          showError(msg);
           showToast(msg);
+          return;
         }
-      );
+        d.close();
+        perform(
+          'draft.send',
+          {
+            id: exact.id,
+            version: exact.version,
+            instruction: 'send',
+            to: exact.to,
+            subject: exact.subject,
+            bodyHash,
+          },
+          () => {
+            showToast(`Email sent to ${recipients}`);
+          },
+          `Email sent to ${recipients}.`,
+          true,
+          errMsg => {
+            const msg = `Email send failed: ${errMsg || 'Request was rejected.'}`;
+            problem = msg;
+            showToast(msg);
+          }
+        );
+      })();
     },
     'button accent-send'
   );
@@ -4235,13 +5227,24 @@ function accounts(host: HTMLElement) {
   const grid = el('div', 'account-grid');
   s.accounts.forEach((a, idx) => {
     const warn = a.status === 'reconnect' || a.status === 'blocked';
+    const isZoho = isZohoAccount(a);
+    const zohoRegion = isZoho ? getZohoAccountRegion(a) : '';
     const p = panel();
     p.classList.add('account-card', warn ? 'warn-card' : 'active-card');
+    if (isZoho) p.classList.add('zoho-account-card');
     const head = el('div', 'account-card-head');
-    const orb = el('div', `acc-orb ${warn ? 'warn' : idx % 2 === 1 ? 'violet' : ''}`, a.email[0]?.toUpperCase() || 'G');
+    const orb = el(
+      'div',
+      `acc-orb ${warn ? 'warn' : isZoho ? 'zoho' : idx % 2 === 1 ? 'violet' : ''}`,
+      isZoho ? 'Z' : a.email[0]?.toUpperCase() || 'G'
+    );
     const meta = el('div', 'account-card-meta');
-    const distinctLabel = a.label && a.label.trim().toLowerCase() !== a.email.trim().toLowerCase() ? a.label : 'Google account';
-    add(meta, el('p', `eyebrow ${warn ? 'amber' : ''}`, distinctLabel), el('h3', 'account-email', a.email));
+    const distinctLabel = isZoho
+      ? `Zoho Mail${zohoRegion ? ` · ${zohoRegion}` : ''}`
+      : a.label && a.label.trim().toLowerCase() !== a.email.trim().toLowerCase()
+        ? a.label
+        : 'Google account';
+    add(meta, el('p', `eyebrow ${warn ? 'amber' : isZoho ? 'purple' : ''}`, distinctLabel), el('h3', 'account-email', a.email));
     const st = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
     const stKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
     add(head, orb, meta, badge(st, stKind));
@@ -4269,26 +5272,31 @@ function accounts(host: HTMLElement) {
     const hasSheetsWrite = capSet.has('sheets.write');
     const hasContactsRead = capSet.has('contacts.read');
     const hasSlidesRead = capSet.has('slides.read');
-    if (hasMailRead || hasMailSend) {
-      capabilities.append(badge(`Gmail: ${hasMailRead && hasMailSend ? 'Read & Reply' : hasMailSend ? 'Send only' : 'Read-only'}`, 'blue'));
+    if (isZoho) {
+      capabilities.append(badge('ZOHO · Draft-only', 'iris'));
+      capabilities.append(badge('Zoho Mail: Read & Draft only', 'blue'));
+    } else {
+      if (hasMailRead || hasMailSend) {
+        capabilities.append(badge(`Gmail: ${hasMailRead && hasMailSend ? 'Read & Reply' : hasMailSend ? 'Send only' : 'Read-only'}`, 'blue'));
+      }
+      if (hasCalList || hasCalRead || hasCalWrite) {
+        capabilities.append(badge(`Calendar: ${hasCalWrite ? 'Read & Write' : hasCalRead ? 'Read-only' : 'List only'}`, 'teal'));
+      }
+      if (hasClassRead) capabilities.append(badge('Classroom: Read-only', 'purple'));
+      if (hasTasksRead || hasTasksWrite) {
+        capabilities.append(badge(`Tasks: ${hasTasksWrite ? 'Read & Write' : 'Read-only'}`, 'teal'));
+      }
+      if (hasDriveRead) capabilities.append(badge('Drive: Read-only', 'blue'));
+      if (hasDocsRead || hasDocsWrite) {
+        capabilities.append(badge(`Docs: ${hasDocsWrite ? 'Read & Write' : 'Read-only'}`, 'blue'));
+      }
+      if (hasSheetsRead || hasSheetsWrite) {
+        capabilities.append(badge(`Sheets: ${hasSheetsWrite ? 'Read & Write' : 'Read-only'}`, 'teal'));
+      }
+      if (hasContactsRead) capabilities.append(badge('Contacts: Read-only', 'purple'));
+      if (hasSlidesRead) capabilities.append(badge('Slides: Read-only', 'amber'));
+      if (!a.capabilities.length) capabilities.append(badge('No app access', 'amber'));
     }
-    if (hasCalList || hasCalRead || hasCalWrite) {
-      capabilities.append(badge(`Calendar: ${hasCalWrite ? 'Read & Write' : hasCalRead ? 'Read-only' : 'List only'}`, 'teal'));
-    }
-    if (hasClassRead) capabilities.append(badge('Classroom: Read-only', 'purple'));
-    if (hasTasksRead || hasTasksWrite) {
-      capabilities.append(badge(`Tasks: ${hasTasksWrite ? 'Read & Write' : 'Read-only'}`, 'teal'));
-    }
-    if (hasDriveRead) capabilities.append(badge('Drive: Read-only', 'blue'));
-    if (hasDocsRead || hasDocsWrite) {
-      capabilities.append(badge(`Docs: ${hasDocsWrite ? 'Read & Write' : 'Read-only'}`, 'blue'));
-    }
-    if (hasSheetsRead || hasSheetsWrite) {
-      capabilities.append(badge(`Sheets: ${hasSheetsWrite ? 'Read & Write' : 'Read-only'}`, 'teal'));
-    }
-    if (hasContactsRead) capabilities.append(badge('Contacts: Read-only', 'purple'));
-    if (hasSlidesRead) capabilities.append(badge('Slides: Read-only', 'amber'));
-    if (!a.capabilities.length) capabilities.append(badge('No app access', 'amber'));
     p.append(capabilities);
 
     if (a.status === 'disconnected') {
@@ -4303,17 +5311,27 @@ function accounts(host: HTMLElement) {
     const foot = el('div', 'account-card-foot');
     const actions = el('div', 'form-actions');
     if (warn) {
+      if (isZoho) {
+        const zohoReconnect = el('a', 'button primary', 'Reconnect Zoho');
+        zohoReconnect.href = `/oauth/zoho/link?region=${encodeURIComponent(zohoRegion)}`;
+        actions.append(zohoReconnect);
+      } else {
+        actions.append(
+          button(
+            'Reconnect',
+            () => perform('account.connect', { email: a.email, capabilities: a.capabilities, workflow: 'manual' }, value => authorizationResult(value, a.email)),
+            'button primary'
+          )
+        );
+      }
+    }
+    if (!isZoho) {
       actions.append(
-        button(
-          'Reconnect',
-          () => perform('account.connect', { email: a.email, capabilities: a.capabilities, workflow: 'manual' }, value => authorizationResult(value, a.email)),
-          'button primary'
-        )
+        button('Apps & access', () => connectDialog({ email: a.email, capabilities: a.capabilities, workflow: 'manual' }), 'button secondary')
       );
     }
     add(
       actions,
-      button('Apps & access', () => connectDialog({ email: a.email, capabilities: a.capabilities, workflow: 'manual' }), 'button secondary'),
       button(a.paused ? 'Resume' : 'Pause', () => perform('account.pause', { id: a.id, paused: !a.paused }), 'button secondary'),
       button(
         'Disconnect',
@@ -4337,8 +5355,12 @@ function accounts(host: HTMLElement) {
         'button danger'
       )
     );
-    const bgBtnLabel = a.backgroundReady ? 'Update background access' : 'Authorize background access';
-    add(foot, actions, button(bgBtnLabel, () => backgroundDialog(a.email, a.backgroundCapabilities), 'text-button'));
+    if (isZoho) {
+      add(foot, actions, el('span', 'xs subtle', 'Draft-only connector — emails are never sent automatically.'));
+    } else {
+      const bgBtnLabel = a.backgroundReady ? 'Update background access' : 'Authorize background access';
+      add(foot, actions, button(bgBtnLabel, () => backgroundDialog(a.email, a.backgroundCapabilities), 'text-button'));
+    }
     p.append(foot);
     grid.append(p);
   });
@@ -4350,6 +5372,45 @@ function accounts(host: HTMLElement) {
     grid.append(emptyPanel);
   }
   host.append(grid);
+
+  // Calm Zoho Mail Connect Card (Read + Draft Only, Multi-DC region picker)
+  const zohoCard = panel();
+  zohoCard.classList.add('zoho-connect-card');
+  zohoCard.dataset.testid = 'zoho-connect-card';
+  const zohoHead = el('div', 'zoho-card-head');
+  const zohoTitleWrap = el('div', 'zoho-card-title-wrap');
+  const zohoOrb = el('div', 'acc-orb zoho', 'Z');
+  const zohoMeta = el('div', 'account-card-meta');
+  add(
+    zohoMeta,
+    el('p', 'eyebrow purple', 'Optional mail connector'),
+    el('h2', '', 'Connect Zoho Mail (Read + Draft Only)')
+  );
+  add(zohoTitleWrap, zohoOrb, zohoMeta);
+  add(zohoHead, zohoTitleWrap, badge('ZOHO · Draft-only', 'iris'));
+  const zohoCopy = el(
+    'p',
+    'muted small',
+    'Reads messages and creates drafts only — OrbitDesk never sends emails autonomously through Zoho. Choose your Zoho datacenter region to open the safe confirmation interstitial. Requires ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET configured on the server.'
+  );
+  const zohoControls = el('div', 'zoho-connect-controls');
+  const regionSelect = select(
+    'Zoho datacenter region',
+    ZOHO_DATACENTERS.map(dc => ({ value: dc.value, text: dc.label })),
+    selectedZohoRegion
+  );
+  regionSelect.input.dataset.testid = 'zoho-region-select';
+  regionSelect.input.setAttribute('aria-label', 'Zoho datacenter region');
+  const zohoLink = el('a', 'button primary zoho-connect-link', 'Connect Zoho Mail');
+  zohoLink.dataset.testid = 'zoho-connect-link';
+  zohoLink.href = `/oauth/zoho/link?region=${encodeURIComponent(selectedZohoRegion)}`;
+  regionSelect.input.addEventListener('change', () => {
+    selectedZohoRegion = regionSelect.input.value || 'zoho.in';
+    zohoLink.href = `/oauth/zoho/link?region=${encodeURIComponent(selectedZohoRegion)}`;
+  });
+  add(zohoControls, regionSelect.wrap, zohoLink);
+  add(zohoCard, zohoHead, zohoCopy, zohoControls);
+  host.append(zohoCard);
 
   const calendar = panel('Calendar destinations', 'Only explicitly authorized writable calendars can receive events.');
   const calList = el('div', 'calendar-list');
@@ -5946,7 +7007,9 @@ function buildUsageBar(labelText: string, valueText: string, pct: number, barKey
 }
 
 function buildAiUsageCard(s: UiState): HTMLElement {
-  const usage = getAiUsage(s);
+  const realUsage = getAiUsage(s);
+  const isDemoPreview = s.app.mode === 'demo' && !realUsage;
+  const usage = realUsage || (isDemoPreview ? getDemoPreviewUsage() : undefined);
   const card = el('section', 'panel ai-usage-card');
   card.id = 'ai-usage-card';
 
@@ -5960,16 +7023,10 @@ function buildAiUsageCard(s: UiState): HTMLElement {
       headCopy,
       el('p', 'eyebrow', 'AI Usage & Spending Caps'),
       el('h2', '', 'Usage & Spending Caps'),
-      el(
-        'p',
-        'xs muted',
-        s.app.mode === 'demo'
-          ? 'Usage metering activates on live deployments with real provider token counts.'
-          : 'No usage telemetry recorded yet. Run the agent to populate token and spend counts.'
-      )
+      el('p', 'xs muted', 'No usage telemetry recorded yet. Run the agent to populate token and spend counts.')
     );
     add(headLeft, ringWrap, headCopy);
-    add(head, headLeft, badge(s.app.mode === 'demo' ? 'DEMO' : 'Pending', ''));
+    add(head, headLeft, badge('Pending', ''));
     add(card, head, el('p', 'xs subtle ai-usage-note', AI_USAGE_HONEST_NOTE));
     return card;
   }
@@ -6011,11 +7068,20 @@ function buildAiUsageCard(s: UiState): HTMLElement {
   add(headLeft, ringWrap, headCopy);
 
   const headBadges = el('div', 'ai-usage-head-badges');
+  if (isDemoPreview) {
+    headBadges.append(badge('DEMO', 'amber'));
+  }
   add(
     headBadges,
     badge(
-      weeklyCapReached ? 'Weekly cap reached' : heroWarn ? 'Near soft limit' : 'Within budget',
-      heroWarn ? 'coral' : 'teal'
+      isDemoPreview
+        ? 'Sample preview'
+        : weeklyCapReached
+          ? 'Weekly cap reached'
+          : heroWarn
+            ? 'Near soft limit'
+            : 'Within budget',
+      isDemoPreview ? '' : heroWarn ? 'coral' : 'teal'
     ),
     badge(`Month ${usage.monthKey}`, '')
   );
@@ -6407,23 +7473,51 @@ function settings(host: HTMLElement) {
     { id: 'workspace', label: 'Workspace' },
     { id: 'session', label: 'Session' },
   ];
-  tabDefs.forEach(t => {
+  tabDefs.forEach((t, idx) => {
+    const isActive = settingsTab === t.id;
     const tBtn = button(
       t.label,
       () => {
         settingsTab = t.id;
         render();
       },
-      `settings-subtab ${settingsTab === t.id ? 'active' : ''}`,
+      `settings-subtab ${isActive ? 'active' : ''}`,
       t.label,
       true
     );
+    tBtn.id = `settings-tab-${t.id}`;
+    tBtn.dataset.focusKey = `settings-tab-${t.id}`;
     tBtn.setAttribute('role', 'tab');
-    tBtn.setAttribute('aria-selected', String(settingsTab === t.id));
+    tBtn.setAttribute('aria-selected', String(isActive));
+    tBtn.setAttribute('aria-controls', `settings-panel-${t.id}`);
+    tBtn.tabIndex = isActive ? 0 : -1;
     tBtn.dataset.settingsTab = t.id;
+    tBtn.addEventListener('keydown', e => {
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabDefs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabDefs.length) % tabDefs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabDefs.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        const nextTab = tabDefs[nextIdx].id;
+        settingsTab = nextTab;
+        render();
+        queueMicrotask(() => {
+          document.getElementById(`settings-tab-${nextTab}`)?.focus();
+        });
+      }
+    });
     tabBar.append(tBtn);
   });
   host.append(tabBar);
+
+  const tabPanel = el('div', 'settings-tabpanel');
+  tabPanel.id = `settings-panel-${settingsTab}`;
+  tabPanel.setAttribute('role', 'tabpanel');
+  tabPanel.setAttribute('aria-labelledby', `settings-tab-${settingsTab}`);
+  host.append(tabPanel);
+  const panelHost = tabPanel;
 
   // Build AI draft state (persisted across sub-tab switches)
   const catalog = resolveProviderCatalog(ai);
@@ -6689,7 +7783,7 @@ function settings(host: HTMLElement) {
     );
     aiCard.append(aiForm);
 
-    host.append(vaultCard, aiCard);
+    panelHost.append(vaultCard, aiCard);
     if (focusAiSettings) {
       focusAiSettings = false;
       queueMicrotask(() => {
@@ -6701,7 +7795,7 @@ function settings(host: HTMLElement) {
 
   if (settingsTab === 'usage') {
     const usageCard = buildAiUsageCard(s);
-    host.append(usageCard);
+    panelHost.append(usageCard);
     if (focusAiUsage) {
       focusAiUsage = false;
       queueMicrotask(() => {
@@ -6764,7 +7858,7 @@ function settings(host: HTMLElement) {
       'Signing out clears your session token and cookies on this device. Your encrypted keys, tasks, and scheduled tasks remain safely stored on your server.'
     );
     add(sessionCard, sessionHead, hostRow, sessionActions, privacyNote);
-    host.append(sessionCard);
+    panelHost.append(sessionCard);
     return;
   }
 
@@ -6935,7 +8029,25 @@ function settings(host: HTMLElement) {
   add(data, importForm, preview, el('p', 'xs subtle', 'Imports never authorize sends. Imported tasks may need review before automation.'));
 
   add(grid, p, data);
-  host.append(grid);
+  panelHost.append(grid);
+
+  const isLiveServer = s.app.mode !== 'demo';
+  const checklistCard = renderSetupChecklistCard({
+    serverConnected: isLiveServer && isBrowserOnline() && problemCode !== 'OFFLINE',
+    encryptedStorageReady: isLiveServer && Boolean(s.app.storageReady) && s.app.setupRequired.length === 0,
+    accountsLinkedCount: s.accounts.filter(a => a.status === 'active').length,
+    aiKeyConfigured: isAiLiveConfigured(s),
+    scheduledCronActive: Boolean(s.settings.automationEnabled),
+    pushSupported: isPushSupported(),
+    pushEnabled,
+    pushBusy,
+    deleteBusy,
+    privacyPath: '/privacy',
+    termsPath: '/terms',
+    onTogglePush: handleTogglePush,
+    onDeleteAllData: handleDeleteAllData,
+  });
+  panelHost.append(checklistCard);
 
   const defaults = panel('Account routing defaults', 'A matching item override or rule takes priority. Each account default has one explicit destination.');
   const defStack = el('div', 'defaults-stack');
@@ -6973,8 +8085,36 @@ function settings(host: HTMLElement) {
     defStack.append(df);
   });
   defaults.append(defStack);
-  host.append(defaults);
+  panelHost.append(defaults);
 }
+
+window.addEventListener('offline', () => {
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  isOffline = true;
+  reconnectedBanner = false;
+  updateOfflineBannerSlot();
+});
+
+window.addEventListener('online', () => {
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  const wasOffline = isOffline;
+  isOffline = false;
+  if (wasOffline) {
+    reconnectedBanner = true;
+    reconnectTimer = window.setTimeout(() => {
+      reconnectedBanner = false;
+      reconnectTimer = null;
+      updateOfflineBannerSlot();
+    }, 4000);
+  }
+  updateOfflineBannerSlot();
+});
 
 window.addEventListener('hashchange', () => {
   const next = parseHashView(location.hash);
@@ -6987,9 +8127,33 @@ window.addEventListener('hashchange', () => {
 });
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && drawerOpen && !document.querySelector('dialog[open]')) {
+  if (!drawerOpen || document.querySelector('dialog[open]')) return;
+  if (e.key === 'Escape') {
     e.preventDefault();
     closeDrawer(true);
+    return;
+  }
+  if (e.key === 'Tab') {
+    const drawer = document.getElementById('chat-drawer');
+    if (!drawer) return;
+    const focusables = Array.from(
+      drawer.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter(node => node.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (e.shiftKey) {
+      if (!active || !drawer.contains(active) || active === first) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (!active || !drawer.contains(active) || active === last) {
+      e.preventDefault();
+      first.focus();
+    }
   }
 });
 

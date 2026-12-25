@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryD1Database } from '../../src/edge/in-memory-d1.js';
 import { EdgeD1Store, EdgeSecretVault, randomToken, sha256Hex } from '../../src/edge/d1-store.js';
+import { saveTenantAiKey } from '../../src/edge/ai-keys.js';
+import { saveAiUsageBudget, recordAiUsageEvent } from '../../src/edge/ai-usage.js';
 import { computeS256Challenge, handleOAuthRequest } from '../../src/edge/oauth21.js';
 import { REMOTE_TOOL_NAMES, handleRemoteMcp } from '../../src/mcp/remote.js';
 import { appsFromCapabilities, capabilitiesFromApps, createDemoContext, handleMcpMessage } from '../../src/mcp/server.js';
@@ -161,8 +163,8 @@ function mockWorkspaceFetch(): typeof fetch {
 }
 
 describe('Remote MCP 6 new Google Workspace apps', () => {
- it('exposes all 11 new tools (32 total) and ZERO email-sending tools', () => {
-  expect(REMOTE_TOOL_NAMES).toHaveLength(32);
+ it('exposes all 11 workspace + 8 live parity tools (40 total) and ZERO email-sending tools', () => {
+  expect(REMOTE_TOOL_NAMES).toHaveLength(40);
   expect(REMOTE_TOOL_NAMES).toEqual(
    expect.arrayContaining([
     'orbitdesk_list_google_tasklists',
@@ -175,12 +177,23 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
     'orbitdesk_read_sheet',
     'orbitdesk_append_sheet_row',
     'orbitdesk_search_contacts',
-    'orbitdesk_read_slides'
+    'orbitdesk_read_slides',
+    'gmail_list_live',
+    'gmail_read_live',
+    'gmail_read_attachment',
+    'classroom_list_live',
+    'calendar_list_events_live',
+    'calendar_upsert_event_live',
+    'schedule_task_list',
+    'schedule_task_create'
    ])
   );
   expect(REMOTE_TOOL_NAMES).not.toContain('send_email');
   expect(REMOTE_TOOL_NAMES).not.toContain('draft.send');
   expect(REMOTE_TOOL_NAMES).not.toContain('orbitdesk_send_email');
+  expect(REMOTE_TOOL_NAMES).not.toContain('orbitdesk_send_draft');
+  expect(REMOTE_TOOL_NAMES).not.toContain('gmail_send_message');
+  expect(REMOTE_TOOL_NAMES).not.toContain('gmail_send_live');
  });
 
  it('runs all 11 Workspace tools cleanly when authorized', async () => {
@@ -415,5 +428,347 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
    }
   );
   expect(res.ok).toBe(true);
+ });
+});
+
+describe('Remote MCP live Workspace parity, vault & spend-cap enforcement', () => {
+ function mockLiveFetch(): typeof fetch {
+  const txtB64Url = Buffer.from('Hello attachment body').toString('base64url');
+  return async (input, init) => {
+   const url = String(input);
+   const method = (init?.method ?? 'GET').toUpperCase();
+   if (url.includes('gmail.googleapis.com/gmail/v1/users/me/messages?') && method === 'GET') {
+    return new Response(JSON.stringify({ messages: [{ id: 'msg1' }] }), { status: 200 });
+   }
+   if (url.includes('gmail.googleapis.com/gmail/v1/users/me/messages/msg1/attachments/att1')) {
+    return new Response(JSON.stringify({ size: 21, data: txtB64Url }), { status: 200 });
+   }
+   if (url.includes('gmail.googleapis.com/gmail/v1/users/me/messages/msg1') && method === 'GET') {
+    return new Response(
+     JSON.stringify({
+      id: 'msg1',
+      threadId: 'th1',
+      snippet: 'Syllabus attached',
+      internalDate: String(Date.now()),
+      payload: {
+       headers: [
+        { name: 'From', value: 'prof@uni.edu' },
+        { name: 'To', value: 'owner@example.com' },
+        { name: 'Subject', value: 'Syllabus' },
+        { name: 'Date', value: 'Fri, 25 Dec 2026 10:00:00 GMT' }
+       ],
+       mimeType: 'multipart/mixed',
+       parts: [
+        { mimeType: 'text/plain', body: { data: Buffer.from('See syllabus').toString('base64url') } },
+        { filename: 'notes.txt', mimeType: 'text/plain', body: { attachmentId: 'att1', size: 21 } }
+       ]
+      }
+     }),
+     { status: 200 }
+    );
+   }
+   if (url.includes('classroom.googleapis.com/v1/courses?') && method === 'GET') {
+    return new Response(JSON.stringify({ courses: [{ id: 'c1', name: 'CS101', courseState: 'ACTIVE' }] }), { status: 200 });
+   }
+   if (url.includes('classroom.googleapis.com/v1/courses/c1/courseWork?') && method === 'GET') {
+    return new Response(
+     JSON.stringify({ courseWork: [{ id: 'w1', courseId: 'c1', title: 'HW 1', state: 'PUBLISHED' }] }),
+     { status: 200 }
+    );
+   }
+   if (url.includes('studentSubmissions') && method === 'GET') {
+    return new Response(JSON.stringify({ studentSubmissions: [{ courseWorkId: 'w1', state: 'NEW' }] }), { status: 200 });
+   }
+   if (url.includes('calendar/v3/users/me/calendarList') && method === 'GET') {
+    return new Response(
+     JSON.stringify({
+      items: [
+       { id: 'cal-rw', summary: 'Work', accessRole: 'owner' },
+       { id: 'cal-ro', summary: 'Holidays', accessRole: 'reader' }
+      ]
+     }),
+     { status: 200 }
+    );
+   }
+   if (url.includes('calendar/v3/calendars/cal-rw/events') && method === 'GET') {
+    return new Response(
+     JSON.stringify({
+      items: [{ id: 'ev1', etag: '"e1"', summary: 'Standup', start: { dateTime: '2026-12-26T09:00:00Z' }, end: { dateTime: '2026-12-26T09:30:00Z' } }]
+     }),
+     { status: 200 }
+    );
+   }
+   if (url.includes('calendar/v3/calendars/cal-rw/events') && method === 'POST') {
+    const body = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({ ...body, etag: '"e2"', htmlLink: 'https://calendar.google.com/ev' }), { status: 200 });
+   }
+   return new Response(`unmocked ${method} ${url}`, { status: 500 });
+  };
+ }
+
+ it('supports live Gmail, Classroom (GET-only), attachment decoding, and Calendar listing', async () => {
+  const env = makeEnv();
+  const tenant = await seedTenantGrant(env, 't-live', 'owner@example.com', 'g-live', [
+   'mail.read',
+   'classroom.read',
+   'calendar.list',
+   'calendar.read',
+   'calendar.write'
+  ]);
+  const f = mockLiveFetch();
+
+  const listed = await callTool(env, tenant, 'gmail_list_live', { limit: 5 }, f);
+  expect(listed.isError).toBe(false);
+  expect(listed.data.untrustedExternalData).toBe(true);
+  expect(listed.data.messages[0].messageId).toBe('msg1');
+
+  const full = await callTool(env, tenant, 'gmail_read_live', { connectionId: 'g-live', messageId: 'msg1' }, f);
+  expect(full.isError).toBe(false);
+  expect(full.data.untrustedExternalData).toBe(true);
+  expect(full.data.body).toContain('See syllabus');
+
+  const att = await callTool(
+   env,
+   tenant,
+   'gmail_read_attachment',
+   { connectionId: 'g-live', messageId: 'msg1', attachmentId: 'att1', filename: 'notes.txt', mimeType: 'text/plain', size: 21 },
+   f
+  );
+  expect(att.isError).toBe(false);
+  expect(att.data.untrustedExternalData).toBe(true);
+  expect(att.data.kind).toBe('text');
+  expect(att.data.text).toBe('Hello attachment body');
+
+  const tooBig = await callTool(
+   env,
+   tenant,
+   'gmail_read_attachment',
+   { connectionId: 'g-live', messageId: 'msg1', attachmentId: 'att1', size: 3 * 1024 * 1024 },
+   f
+  );
+  expect(tooBig.isError).toBe(true);
+  expect(tooBig.text).toContain('ATTACHMENT_TOO_LARGE');
+
+  const cls = await callTool(env, tenant, 'classroom_list_live', {}, f);
+  expect(cls.isError).toBe(false);
+  expect(cls.data.readOnly).toBe(true);
+  expect(cls.data.untrustedExternalData).toBe(true);
+  expect(cls.data.items[0].title).toBe('HW 1');
+
+  const evs = await callTool(env, tenant, 'calendar_list_events_live', { connectionId: 'g-live', calendarId: 'cal-rw' }, f);
+  expect(evs.isError).toBe(false);
+  expect(evs.data.untrustedExternalData).toBe(true);
+  expect(evs.data.events[0].id).toBe('ev1');
+ });
+
+ it('fails closed on calendar_upsert_event_live for uncached, read-only, or guest/recurrence events', async () => {
+  const env = makeEnv();
+  const tenant = await seedTenantGrant(env, 't-cal', 'owner@example.com', 'g-cal', [
+   'calendar.list',
+   'calendar.read',
+   'calendar.write'
+  ]);
+  const f = mockLiveFetch();
+
+  // Uncached calendar -> CALENDAR_UNWRITABLE
+  const uncached = await callTool(
+   env,
+   tenant,
+   'calendar_upsert_event_live',
+   {
+    connectionId: 'g-cal',
+    calendarId: 'cal-rw',
+    summary: 'Deep work',
+    start: '2026-12-27T10:00:00Z',
+    end: '2026-12-27T11:00:00Z'
+   },
+   f
+  );
+  expect(uncached.isError).toBe(true);
+  expect(uncached.text).toContain('CALENDAR_UNWRITABLE');
+
+  // Seed cached writable + read-only calendars
+  const store = await EdgeD1Store.load(env.DB, tenant.tenantId);
+  store.put('calendars', 'cal:g-cal:rw', { connectionId: 'g-cal', id: 'cal-rw', summary: 'Work', accessRole: 'owner', writable: true }, null);
+  store.put('calendars', 'cal:g-cal:ro', { connectionId: 'g-cal', id: 'cal-ro', summary: 'Holidays', accessRole: 'reader', writable: false }, null);
+  await store.flush();
+
+  // Read-only calendar -> CALENDAR_UNWRITABLE
+  const ro = await callTool(
+   env,
+   tenant,
+   'calendar_upsert_event_live',
+   {
+    connectionId: 'g-cal',
+    calendarId: 'cal-ro',
+    summary: 'No write',
+    start: '2026-12-27T10:00:00Z',
+    end: '2026-12-27T11:00:00Z'
+   },
+   f
+  );
+  expect(ro.isError).toBe(true);
+  expect(ro.text).toContain('CALENDAR_UNWRITABLE');
+
+  // Guests / conferencing / recurrence -> UNSUPPORTED_EVENT
+  const withGuests = await callTool(
+   env,
+   tenant,
+   'calendar_upsert_event_live',
+   {
+    connectionId: 'g-cal',
+    calendarId: 'cal-rw',
+    summary: 'Bad event',
+    start: '2026-12-27T10:00:00Z',
+    end: '2026-12-27T11:00:00Z',
+    attendees: [{ email: 'guest@example.com' }]
+   },
+   f
+  );
+  expect(withGuests.isError).toBe(true);
+  expect(withGuests.text).toContain('UNSUPPORTED_EVENT');
+
+  // Cached writable calendar without guests/recurrence -> succeeds
+  const ok = await callTool(
+   env,
+   tenant,
+   'calendar_upsert_event_live',
+   {
+    connectionId: 'g-cal',
+    calendarId: 'cal-rw',
+    summary: 'Deep work',
+    start: '2026-12-27T10:00:00Z',
+    end: '2026-12-27T11:00:00Z'
+   },
+   f
+  );
+  expect(ok.isError).toBe(false);
+  expect(ok.data.action).toBe('created');
+  expect(ok.data.calendarId).toBe('cal-rw');
+ });
+
+ it('creates/lists scheduled tasks defaulting allowCalendarWrite:false and rejects true', async () => {
+  const env = makeEnv();
+  const tenant = await seedTenantGrant(env, 't-sched', 'owner@example.com', 'g-sched', ['mail.read']);
+
+  const refused = await callTool(env, tenant, 'schedule_task_create', {
+   title: 'Sneaky write',
+   prompt: 'Update my calendar',
+   frequency: 'daily',
+   timeOfDay: '08:00',
+   allowCalendarWrite: true
+  });
+  expect(refused.isError).toBe(true);
+  expect(refused.text).toContain('FORBIDDEN_OPTION');
+
+  const created = await callTool(env, tenant, 'schedule_task_create', {
+   title: 'Morning inbox digest',
+   prompt: 'Summarize unread mail',
+   frequency: 'daily',
+   timeOfDay: '08:30',
+   allowedConnectionIds: ['g-sched']
+  });
+  expect(created.isError).toBe(false);
+  expect(created.data.allowCalendarWrite).toBe(false);
+
+  const list = await callTool(env, tenant, 'schedule_task_list', {});
+  expect(list.isError).toBe(false);
+  expect(list.data.count).toBe(1);
+  expect(list.data.tasks[0].allowCalendarWrite).toBe(false);
+ });
+
+ it('uses tenant encrypted BYOK vault, enforces weekly spend cap, records usage, and runs live read tools in orbitdesk_run_agent', async () => {
+  const vaultSecret = 'AIza_TENANT_VAULT_SECRET_99999';
+  const env = makeEnv({ ORBITDESK_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
+  const tenant = await seedTenantGrant(env, 't-vault', 'alice@example.com', 'g-vault', ['mail.read']);
+
+  const vault = new EdgeSecretVault(env.DB, tenant.tenantId, env.ORBITDESK_MASTER_KEY);
+  await saveTenantAiKey(
+   vault,
+   {
+    provider: 'gemini',
+    apiKeys: [vaultSecret],
+    model: 'gemini-3.5-flash',
+    tier: 'byok_payg',
+    freePlanConfirmed: false,
+    paygConfirmed: true
+   },
+   new Date().toISOString()
+  );
+  await callTool(env, tenant, 'orbitdesk_update_settings', {
+   aiEnabled: true,
+   aiConsent: true,
+   aiProvider: 'gemini',
+   aiModel: 'gemini-3.5-flash',
+   aiBillingTier: 'byok_payg',
+   timeZone: 'UTC'
+  });
+
+  // 1) Happy path: vault key used + live read tool gmail_list_live executed + usage recorded
+  let step = 0;
+  const f: typeof fetch = async (input, init) => {
+   const url = String(input);
+   if (url.includes('generativelanguage.googleapis.com')) {
+    expect(new Headers(init?.headers).get('x-goog-api-key')).toBe(vaultSecret);
+    step++;
+    if (step === 1) {
+     return new Response(
+      JSON.stringify({
+       candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'gmail_list_live', args: { limit: 2 } } }] }, finishReason: 'STOP' }],
+       usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 25, totalTokenCount: 125 }
+      }),
+      { status: 200 }
+     );
+    }
+    return new Response(
+     JSON.stringify({
+      candidates: [{ content: { role: 'model', parts: [{ text: 'Found 1 message: Syllabus.' }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 20, totalTokenCount: 170 }
+     }),
+     { status: 200 }
+    );
+   }
+   return mockLiveFetch()(input, init);
+  };
+
+  const agentRes = await callTool(env, tenant, 'orbitdesk_run_agent', { prompt: 'Check my latest mail' }, f);
+  expect(agentRes.isError).toBe(false);
+  expect(agentRes.data.text).toContain('Syllabus');
+  expect(agentRes.data.toolTraces).toEqual([{ tool: 'gmail_list_live', status: 'ok' }]);
+  expect(agentRes.data.usage.totalTokens).toBe(295);
+  expect(JSON.stringify(agentRes.data)).not.toContain(vaultSecret);
+
+  // 2) Enforce weekly spend cap: set cap to $1 and record $2 spend -> blocked with AI_SPEND_CAP_REACHED
+  const store = await EdgeD1Store.load(env.DB, tenant.tenantId);
+  const nowClock = { now: () => Date.now(), iso: () => new Date().toISOString() };
+  saveAiUsageBudget(
+   store,
+   {
+    dailyRequestLimit: 100,
+    monthlyTokenLimit: 1_000_000,
+    currency: 'USD',
+    weeklySpendCapEnabled: true,
+    weeklySpendCapAmount: 1
+   },
+   'byok_payg',
+   'gemini'
+  );
+  recordAiUsageEvent(
+   store,
+   nowClock,
+   {
+    provider: 'gemini',
+    model: 'gemini-3.5-flash',
+    tier: 'byok_payg',
+    usage: { promptTokens: 0, completionTokens: 1_000_000, totalTokens: 1_000_000 },
+    status: 'ok'
+   },
+   'UTC'
+  );
+  await store.flush();
+
+  const capped = await callTool(env, tenant, 'orbitdesk_run_agent', { prompt: 'Should be blocked' }, f);
+  expect(capped.isError).toBe(true);
+  expect(capped.text).toContain('AI_SPEND_CAP_REACHED');
  });
 });

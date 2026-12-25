@@ -34,7 +34,7 @@ description: "Calm, high-clarity design system for OrbitDesk. Morning Mist (#F3F
 | `--border-strong` | `#C4D2CE` | `#384B4A` | Input & button borders |
 | `--text` | `#142624` | `#E8F1EF` | Primary ink |
 | `--muted` | `#4C6360` | `#9BB2AE` | Secondary copy |
-| `--subtle` | `#647A77` | `#829A96` | Metadata & hints (WCAG AA) |
+| `--subtle` | `#516764` | `#829A96` | Metadata & hints (WCAG AA: `5.56:1` on `#F3F6F5`, `5.34:1` on `#EDF2F0`, `6.04:1` on `#FFFFFF` light; `5.50:1–6.11:1` dark) |
 | `--primary` | `#1A6F67` | `#56BBAE` | Brand teal / seafoam accent |
 | `--on-primary` | `#FFFFFF` | `#0F1616` | Text on primary fill |
 | `--primary-container` | `#155953` | `#45A89C` | Primary hover fill |
@@ -51,6 +51,24 @@ description: "Calm, high-clarity design system for OrbitDesk. Morning Mist (#F3F
 | **AI / Automation Dusty Iris** (`--ai`) | `#685EB0` / `#EFEFF9` / `#4B4388` | `#9E96DF` / `#26233B` / `#C4BFF0` | AI assistant, automations, milestones |
 | **Coral Approvals & Hard Caps** (`--tertiary`) | `#C64B55` / `#FCEDEE` / `#A53841` | `#C64B55` / `#381E22` / `#F0939A` | Unsent draft approval & hard spend cap |
 
+## Accessibility & Contrast Floor
+
+Verified WCAG 2.1 contrast ratios (all body, hint, metadata, and disabled button text `>= 4.5:1`):
+
+| Pair | Light Mode | Dark Mode |
+| --- | --- | --- |
+| Primary text (`--text` on `--bg`) | `#142624` / `#F3F6F5` (**14.49:1**) | `#E8F1EF` / `#0F1616` (AA+) |
+| Subtle metadata (`--subtle` on `--bg`) | `#516764` / `#F3F6F5` (**5.56:1**) | `#829A96` / `#0F1616` (**6.11:1**) |
+| Subtle metadata (`--subtle` on `--sidebar-bg`) | `#516764` / `#EDF2F0` (**5.34:1**) | `#829A96` / `#131C1C` (**5.79:1**) |
+| Subtle metadata (`--subtle` on `--surface`) | `#516764` / `#FFFFFF` (**6.04:1**) | `#829A96` / `#172121` (**5.50:1**) |
+| Subtle metadata (`--subtle` on `--surface-container`) | `#516764` / `#E9EFED` (**5.19:1**) | `#829A96` / `#1D2929` (AA+) |
+| Disabled buttons (`--muted` on `--surface-container`) | `#4C6360` / `#E9EFED` (**5.53:1**) | `#9BB2AE` / `#1D2929` (**6.69:1**) |
+| Primary CTA (`--on-primary` on `--primary`) | `#FFFFFF` / `#1A6F67` (**5.98:1**) | `#0F1616` / `#56BBAE` (**7.95:1**) |
+| Coral approval CTA (`--on-tertiary` on `--tertiary`) | `#FFFFFF` / `#C64B55` (**4.63:1**) | `#FFFFFF` / `#C64B55` (**4.63:1**) |
+| Coral badge text (`--tertiary-text` on `--tertiary-soft`) | `#A53841` / `#FCEDEE` (**5.70:1**) | `#F0939A` / `#381E22` (AA+) |
+
+- **Font floor:** Minimum `11px` for eyebrows, badges, timestamps, and metadata; `12px` for chips, controls, and compact UI copy. Zero CSS `opacity` dimming on disabled buttons (solid `--surface-container` / `--muted` / `--border` tokens).
+
 ## Elevation & Radii
 
 - **Radii:** `--r-sm: 8px`, `--r-default: 11px`, `--r-md: 14px`, `--r-lg: 18px`, `--r-xl: 22px`, `--r-pill: 9999px`
@@ -66,7 +84,7 @@ description: "Calm, high-clarity design system for OrbitDesk. Morning Mist (#F3F
   - Left rail holds brand mark (`orbitMark`), primary navigation (`.haven-rail-item`), compact connected accounts with colored dots (`.acct-dot`), weekly spend/usage anchor card (`.haven-spend-anchor`), and footer controls.
   - Right *Today Pulse* rail displays upcoming agenda strips (`.haven-agenda-block`), pending draft approval card (`.haven-pulse-card.is-approval`), and active spend milestone alerts.
 - **Mobile Single-Column + Floating Pill Nav (`< 1024px`):**
-  - `.haven-mobile-nav`: Floating rounded-pill bottom bar (`Today` · `Ask AI` · `Schedule` · `Accounts`), `>= 44px` hit height, whisper dock shadow, safe-area inset aware (`env(safe-area-inset-bottom)`), paired with bottom padding so scrollable content and toasts never hide beneath the dock.
+  - `.haven-mobile-nav`: Floating rounded-pill bottom bar with labeled tabs (`Today` · `Ask AI` · `Drafts` with live coral pending badge · `Schedule` · `Accounts`), `>= 44px` hit height, whisper dock shadow, safe-area inset aware (`env(safe-area-inset-bottom)`), paired with bottom padding so scrollable content and toasts never hide beneath the dock.
   - Full slide-out `#chat-drawer` remains accessible from the slim top bar for Tasks, Routing, Activity, Settings, Sign out, and Switch server.
 - **Sign-In Screen:** Calm soft teal orbital illustration box (`.haven-signin-art`) with concentric SVG rings, Haven orbital mark, and pastel satellite dots — zero gradients, pure DOM/SVG.
 

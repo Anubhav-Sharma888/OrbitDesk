@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { ChatMessage, Command, UiState } from '../../src/shared/contracts';
 import { demoState, now } from './fixtures';
@@ -95,19 +96,19 @@ test('opensDirectlyToChatFirstScreen', async ({ page, context }) => {
   const rpc = new ChatFirstMockRpc();
   await rpc.attach(context);
 
-  // Desktop light & dark
+  // Desktop light & dark (deduped topbar: menu/logo/theme/settings live in persistent left rail)
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
 
-  await expect(page.getByRole('button', { name: 'Open menu', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'OrbitDesk', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open menu', exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'OrbitDesk', exact: true })).toBeHidden();
   await expect(page.getByRole('button', { name: 'New chat', exact: true })).toBeVisible();
-  await expect(page.getByTestId('theme-toggle')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+  await expect(page.locator('.haven-rail').getByTestId('theme-toggle')).toBeVisible();
+  await expect(page.locator('.haven-rail').getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
   await expect(page.getByTestId('account-access-bar')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Summarize my Classroom & Gmail', exact: true })).toBeVisible();
 
-  // No 8-tab bar visible until drawer opens
+  // No drawer open on launch
   await expect(page.getByTestId('chat-drawer')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Routing', exact: true })).toHaveCount(0);
@@ -117,16 +118,18 @@ test('opensDirectlyToChatFirstScreen', async ({ page, context }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
 
-  await page.getByTestId('theme-toggle').click();
+  await page.locator('.haven-rail').getByTestId('theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   expect(darkBg).not.toBe(lightBg);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  // Mobile dark & light
+  // Mobile dark & light (5 labeled bottom tabs incl. Drafts)
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: 'Open menu', exact: true })).toBeVisible();
+  await expect(page.locator('.haven-mobile-nav-item')).toHaveCount(5);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await page.getByTestId('theme-toggle').click();
+  await page.locator('.app-topbar').getByTestId('theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
@@ -230,9 +233,9 @@ test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context 
     allowedConnectionIds: ['personal'],
   });
 
-  // + Add chip navigates to Accounts
+  // + Add chip navigates to Accounts & Apps
   await page.getByTestId('account-access-bar').getByRole('button', { name: '+ Add', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Connected Orbit', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Accounts & Apps', exact: true })).toBeVisible();
 });
 
 test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
@@ -461,9 +464,20 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
   await dialog.getByLabel('I authorize this exact message').check();
   await expect(sendBtn).toBeEnabled();
   await sendBtn.click();
+  const expectedSubject = `Lab update ${xssScript}`;
+  const expectedBodyHash = createHash('sha256')
+    .update(`prof@bmu.edu.in\0${expectedSubject}\0Full draft body line 1\nFull draft body line 2`)
+    .digest('hex');
   await expect
     .poll(() => rpc.commands.find(c => c.type === 'draft.send')?.payload)
-    .toEqual({ id: 'draft-1', version: 2, instruction: 'send' });
+    .toEqual({
+      id: 'draft-1',
+      version: 2,
+      instruction: 'send',
+      to: ['prof@bmu.edu.in'],
+      subject: expectedSubject,
+      bodyHash: expectedBodyHash,
+    });
 });
 
 test('drawerListsPrimaryLinksAndCollapsedLegacyViews', async ({ page, context }) => {
@@ -471,6 +485,7 @@ test('drawerListsPrimaryLinksAndCollapsedLegacyViews', async ({ page, context })
   const rpc = new ChatFirstMockRpc();
   await rpc.attach(context);
 
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   const menuBtn = page.getByRole('button', { name: 'Open menu', exact: true });
   await menuBtn.click();
@@ -480,26 +495,34 @@ test('drawerListsPrimaryLinksAndCollapsedLegacyViews', async ({ page, context })
   await expect(drawer.getByRole('button', { name: '+ New chat', exact: true })).toBeVisible();
   await expect(drawer.getByRole('button', { name: 'Weekly planning', exact: true })).toBeVisible();
 
-  // Top-level primary entries
-  await expect(drawer.getByRole('button', { name: 'Accounts', exact: true })).toBeVisible();
-  const pendingDraftsBtn = drawer.getByRole('button', { name: 'Pending Drafts', exact: true });
-  await expect(pendingDraftsBtn).toBeVisible();
-  await expect(pendingDraftsBtn).toContainText('1');
-  await expect(drawer.getByRole('button', { name: 'AI & Settings', exact: true })).toBeVisible();
+  // Top-level unified entries
+  await expect(drawer.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Accounts & Apps', exact: true })).toBeVisible();
+  const draftsBtn = drawer.getByRole('button', { name: 'Inbox & Drafts', exact: true });
+  await expect(draftsBtn).toBeVisible();
+  await expect(draftsBtn).toContainText('1');
+  await expect(drawer.getByRole('button', { name: 'Usage & Caps', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
 
   // Legacy views sit inside a collapsed <details> element
   const legacyGroup = drawer.locator('details', { hasText: 'Workspace Views' });
   await expect(legacyGroup).toBeVisible();
   expect(await legacyGroup.getAttribute('open')).toBeNull();
-  for (const label of ['Dashboard', 'Tasks', 'Routing', 'Activity']) {
+  for (const label of ['Tasks', 'Routing', 'Activity']) {
     await expect(legacyGroup.getByRole('button', { name: label, exact: true })).toBeHidden();
   }
 
   // Expanding reveals them
   await legacyGroup.locator('summary').click();
-  for (const label of ['Dashboard', 'Tasks', 'Routing', 'Activity']) {
+  for (const label of ['Tasks', 'Routing', 'Activity']) {
     await expect(legacyGroup.getByRole('button', { name: label, exact: true })).toBeVisible();
   }
+
+  // Shift+Tab from first focusable wraps inside drawer
+  await drawer.getByRole('button', { name: 'Close menu', exact: true }).focus();
+  await page.keyboard.press('Shift+Tab');
+  expect(await page.evaluate(() => Boolean(document.getElementById('chat-drawer')?.contains(document.activeElement)))).toBe(true);
 
   // Escape closes drawer and restores focus to Open menu
   await page.keyboard.press('Escape');

@@ -31,9 +31,12 @@ export interface EdgeEnv {
  ORBITDESK_MODE?: EdgeMode;
  ORBITDESK_BASE_URL: string;
  ORBITDESK_MASTER_KEY: string;
+ ORBITDESK_KEY_ID?: string;
  OWNER_EMAIL?: string;
  GOOGLE_CLIENT_ID: string;
  GOOGLE_CLIENT_SECRET: string;
+ ZOHO_CLIENT_ID?: string;
+ ZOHO_CLIENT_SECRET?: string;
  AI_PROVIDER?: string;
  AI_API_KEY?: string;
  AI_API_KEYS?: string;
@@ -90,6 +93,8 @@ export interface EdgeEnv {
  FIREWORKS_PAYG_CONFIRMED?: string;
  STORAGE_SPREADSHEET_ID?: string;
  MAX_BETA_TENANTS?: string;
+ ANDROID_APP_CERT_SHA256?: string;
+ ANDROID_PACKAGE_NAME?: string;
 }
 
 export interface TenantContext {

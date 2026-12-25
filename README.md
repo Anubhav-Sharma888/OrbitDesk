@@ -4,8 +4,8 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v2.3.1--hotfix-171614?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v2.3.1-hotfix)
-[![Design](https://img.shields.io/badge/design-Quiet%20Studio-C2412D?style=flat-square)](#uiux--screenshots)
+[![Release](https://img.shields.io/badge/release-v3.0.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.0)
+[![Design](https://img.shields.io/badge/design-Haven%20v3.0-1A6F67?style=flat-square)](#uiux--screenshots)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
 [![MCP](https://img.shields.io/badge/MCP-32%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
@@ -87,10 +87,10 @@ Also added in `d6c80fd+` under **Routines** in the navigation drawer (`routine.s
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v2.3.1-hotfix`** uses the **Quiet Studio** editorial design system—zero gradients, zero neon glows, crisp `1px` hairlines, warm paper light mode (`#FAF9F7`), warm graphite dark mode (`#111110`), and restrained vermilion reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
+OrbitDesk **`v3.0.0`** uses the **Haven v3.0** design system—zero gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), and restrained coral/teal accents reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
 
-- **Typography:** `Instrument Serif` (display headings & modal titles) · `Geist` (UI & body) · `JetBrains Mono` (eyebrows, timestamps & metadata with `tabular-nums`).
-- **WCAG AA Contrast Tokens:** Tuned muted/subtle inks (`--subtle`: `#635F57` light / `#959087` dark) and dark-mode vermilion (`--tertiary`: `#C44530` with `#FFFFFF` text) alongside unchanged secondary ink (`--muted`: `#5A5750` light / `#A8A49B` dark).
+- **Typography:** `Plus Jakarta Sans` (display headings & UI) · `DM Sans` (body) · `JetBrains Mono` (eyebrows, timestamps & metadata with `tabular-nums`).
+- **WCAG AA Contrast Tokens:** Accessible light and dark inks tuned for `>= 4.5:1` contrast (see [`DESIGN.md`](DESIGN.md) for the exact token table).
 - **Modal & Session Safety:** Dialogs display inline `role="alert"` errors instead of hiding alerts behind the backdrop, and `401` / `UNAUTHENTICATED` responses clear stale native session tokens and present a clear *"Your session expired — please sign in again."* notice on the Sign-in screen.
 
 ```text
@@ -139,7 +139,7 @@ OrbitDesk **`v2.3.1-hotfix`** uses the **Quiet Studio** editorial design system�
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/dashboard-light.png" alt="OrbitDesk Dashboard Light Mode" /><br /><sub><b>Dashboard (Light)</b> — Living Orbit Hub, 7-day strip, momentum ring, 9-app quick-access strip (in drawer → Workspace Views)</sub></td>
-    <td width="50%"><img src="docs/screenshots/dashboard-dark.png" alt="OrbitDesk Dashboard Dark Mode" /><br /><sub><b>Dashboard (Dark)</b> — one-click theme toggle in Quiet Studio dark tokens</sub></td>
+    <td width="50%"><img src="docs/screenshots/dashboard-dark.png" alt="OrbitDesk Dashboard Dark Mode" /><br /><sub><b>Dashboard (Dark)</b> — one-click theme toggle in Haven v3.0 dark tokens</sub></td>
   </tr>
 </table>
 
@@ -169,7 +169,7 @@ Every capability is **strictly opt-in** per connected account using presets (`Pe
 | **Google Contacts** | `Off` · `Read only` | `contacts.readonly` | Strictly read-only People lookup |
 | **Google Slides** | `Off` · `Read only` | `presentations.readonly` | Strictly read-only slide text, tables, and speaker notes |
 
-> **Roadmap / Exclusions:** **Zoho Mail** (OAuth 2.0 REST read/draft) is planned as **Phase 2**. Google Chat’s REST API rejects personal `@gmail.com` accounts. **Microsoft/Outlook** and **WhatsApp** remain out of scope.
+> **Multi-provider & security highlights (`v3.0.0`):** Includes optional **Zoho Mail OAuth** (`mode: 'draft'`, strictly read + draft-only), **incremental OAuth** defaults on `/oauth/login` and `/oauth/authorize` (leaving `mail.send`, `calendar.write`, `drive.read`, `docs.*`, `sheets.*`, `tasks.*`, `contacts.read`, and `slides.read` unchecked until toggled on), public compliance pages at **`/privacy`** and **`/terms`**, self-service tenant wipe (`DELETE /api/account`), **Web Push VAPID** subscription endpoints (`GET /api/push/status`, `POST`/`DELETE /api/push/subscribe`), **Android App Links** (`/.well-known/assetlinks.json`), offline-safe service worker shell (`orbitdesk-shell-v4`), and a **dual-LLM quarantine helper** (`buildQuarantineDigestRequest` in `src/edge/agent/quarantine.ts`, tool-less `tools: []` extraction pass with secret redaction & boundary-marker neutralization). Google Chat’s REST API rejects personal `@gmail.com` accounts. **Microsoft/Outlook** and **WhatsApp** remain out of scope.
 
 ---
 
@@ -179,7 +179,7 @@ Moving the runtime from **Google Apps Script + Google Sheets** to **Cloudflare W
 
 | Metric | Legacy Apps Script + Sheets | Cloudflare Workers + D1 (`dist/edge/worker.mjs`) |
 | :--- | :--- | :--- |
-| Bundle size | `Code.gs` 1.07 MB + `Index.html` 188 KB | **1098.1 KiB raw / 261.0 KiB gzipped** |
+| Bundle size | `Code.gs` 1.07 MB + `Index.html` 188 KB | **1094.8 KiB raw / 271.2 KiB gzipped** |
 | Worker startup time | N/A | **58 ms** (live Cloudflare deploy) |
 | `POST /api/rpc` `task.create` | ~1.5–3.5 s (lock + full sheet) | **1.63 ms** local (`d1-load 0.12 ms`, `app 0.44 ms`, `d1-flush 0.17 ms`)* |
 | `POST /api/rpc` `state.get` | ~1.0–2.5 s | **1.19 ms** local* |
@@ -204,9 +204,36 @@ npm run edge:dev     # Edge Worker + OAuth 2.1 + /mcp on http://127.0.0.1:8787
 npm run mcp          # Local stdio MCP server (demo mode)
 ```
 
-### 2. Deploy Free (₹0) to Cloudflare Workers + D1
+### 2. 1-Click Cloudflare Deploy (₹0 Workers + D1)
 
-Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) to deploy either:
+OrbitDesk ships a clean public template at [`wrangler.template.toml`](wrangler.template.toml) (no committed database IDs or secrets) plus an atomic release bumper at [`scripts/bump-version.mjs`](scripts/bump-version.mjs):
+
+```sh
+cp wrangler.template.toml wrangler.toml
+# Replace REPLACE_WITH_YOUR_D1_DATABASE_ID, ORBITDESK_BASE_URL, and OWNER_EMAIL
+npx wrangler d1 create orbitdesk-db
+npx wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql
+npx wrangler secret put ORBITDESK_MASTER_KEY
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+# Optional: Zoho Mail OAuth (read + draft-only)
+#   npx wrangler secret put ZOHO_CLIENT_ID
+#   npx wrangler secret put ZOHO_CLIENT_SECRET
+# Optional: Android App Links verification (/.well-known/assetlinks.json)
+#   Add ANDROID_APP_CERT_SHA256 (comma-separated SHA-256 fingerprints) and optional ANDROID_PACKAGE_NAME in [vars]
+npm run build:edge && npx wrangler deploy
+```
+
+Built-in `v3.0.0` edge capabilities ready on deploy:
+- **Compliance & Legal Pages:** Public Haven v3.0 HTML at `/privacy` and `/terms` (zero inline scripts, documents AES-256-GCM BYOK vault, Google API Limited Use, Classroom read-only, Zoho `mode: 'draft'`, and deletion).
+- **Self-Service Tenant Wipe:** `DELETE /api/account` (strictly first-party human auth + `X-OrbitDesk-Confirm: DELETE` or `{ "confirm": "DELETE" }`) purges all 7 D1 tenant tables and clears the session cookie.
+- **Incremental OAuth & Workspace Diagnostics:** `/oauth/login` and `/oauth/authorize` default to minimal read-only scopes (`mail.read`, `calendar.list`, `calendar.read`, `classroom.read`); Google `admin_policy_enforced` callbacks render step-by-step Workspace Admin Console guidance.
+- **Android App Links:** `/.well-known/assetlinks.json` serves Digital Asset Links statements from `ANDROID_APP_CERT_SHA256` / `ANDROID_PACKAGE_NAME` (returns `[]` safely when unconfigured).
+- **Web Push VAPID Subscriptions:** SSRF-guarded `GET /api/push/status`, `POST /api/push/subscribe`, and `DELETE /api/push/subscribe` (first-party human auth only, capped at 10 devices per tenant).
+- **Dual-LLM Quarantine Helper:** `buildQuarantineDigestRequest` (`tools: []`, secret redaction, control/boundary-marker stripping) exported cleanly for isolating untrusted external content.
+- **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `android/app/build.gradle`, and `README.md` atomically with `node scripts/bump-version.mjs 3.0.0 8`.
+
+Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both:
 - **`self_hosted` (Approach B):** Unlimited public users running their own free Worker + GCP project (**₹0 CASA cost**, fails closed if `OWNER_EMAIL` is unset).
 - **`beta_multi_tenant` (Approach C Phase 1):** One hosted instance for up to `100` GCP test users.
 
@@ -232,9 +259,14 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v2.3.1-hotfix`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v2.3.1-hotfix) download):**
-   - Download `OrbitDesk-android-debug.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v2.3.1-hotfix) (built automatically on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
-   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, fixed `401` `clearSession()` reload loop (`versionName "2.3.1"`, `versionCode 4`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
+1. **Android APK ([`v3.0.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.0) download):**
+   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.0) (built with R8 minification & resource shrinking on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 session recovery (`versionName "3.0.0"`, `versionCode 8`), Android App Links support (`/.well-known/assetlinks.json`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
+   - **Signed Release Secrets (required for `v*` tag releases):** Configure these 4 repository secrets in GitHub Settings → Secrets and variables → Actions (tagged releases fail loudly if any are missing; `workflow_dispatch` builds an unsigned verification APK when unset):
+     - `ANDROID_RELEASE_KEYSTORE_B64` — Base64-encoded release `.jks` keystore (decoded to `$RUNNER_TEMP` and deleted in an `if: always()` step).
+     - `ORBITDESK_KEYSTORE_PASSWORD` — Keystore password.
+     - `ORBITDESK_KEY_ALIAS` — Signing key alias.
+     - `ORBITDESK_KEY_PASSWORD` — Signing key password.
 2. **Installable PWA (Android Chrome & iOS Safari):**
    - Open your deployed Cloudflare Worker URL on your phone and tap **Add to Home Screen / Install OrbitDesk** — powered by `/manifest.webmanifest`, `/sw.js`, and `/icon.svg`.
 
@@ -246,7 +278,7 @@ OrbitDesk offers **two ways** to run cleanly on your phone:
 npm run typecheck    # 0 errors
 npm test             # 36/36 files, 340/340 passed
 npm run build        # Apps Script + web bundle (0 secret/edge/demo leaks)
-npm run build:edge   # Cloudflare Workers + Node edge server (1098.1 KiB / 261.0 KiB gz)
+npm run build:edge   # Cloudflare Workers + Node edge server (1094.8 KiB / 271.2 KiB gz)
 npm run test:browser # 42/42 Playwright tests passed in 38.9s
 ```
 
@@ -263,7 +295,7 @@ npm run test:browser # 42/42 Playwright tests passed in 38.9s
 | [docs/ai-agent-design.md](docs/ai-agent-design.md) | BYOK AI architecture, prompt-injection boundaries, safety rules |
 | [docs/multi-account-and-mcp.md](docs/multi-account-and-mcp.md) | Multi-account OAuth guide, edu accounts, local stdio MCP & Antigravity plugin |
 | [docs/setup.md](docs/setup.md) | Google Cloud OAuth & Apps Script Properties setup |
-| [DESIGN.md](DESIGN.md) | **Quiet Studio** editorial design system tokens |
+| [DESIGN.md](DESIGN.md) | **Haven v3.0** design system tokens |
 | [docs/gate5-record.md](docs/gate5-record.md) | Live Gate 5 verification evidence on Apps Script Version 7 |
 
 ---

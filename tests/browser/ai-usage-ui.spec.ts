@@ -371,4 +371,6 @@ test('demoModeWithoutAiUsageRendersCleanly', async ({ page, context }) => {
   await expect(usageCard).toBeVisible();
   await expect(usageCard).toContainText(HONEST_NOTE);
   await expect(usageCard).toContainText('DEMO');
+  await expect(usageCard).toContainText('24%');
+  await expect(page.locator('.haven-spend-ring-val')).toContainText('24%');
 });

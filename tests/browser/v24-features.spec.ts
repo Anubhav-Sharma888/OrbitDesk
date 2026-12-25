@@ -340,7 +340,7 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
   expect(await page.evaluate(() => (window as any).__refreshCalls)).toBe(1);
   expect(authHeaders).toEqual(['Bearer expired-token', 'Bearer fresh-30d-token']);
 
-  // Drawer footer has Switch server & Sign out
+  // Drawer footer (mobile 390x844) has Switch server & Sign out
   await page.getByRole('button', { name: 'Open menu', exact: true }).click();
   const drawer = page.getByTestId('chat-drawer');
   await expect(drawer.getByRole('button', { name: 'Switch server', exact: true })).toBeVisible();
@@ -439,9 +439,9 @@ test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix'
   await composer.fill('Keep this unsent draft safely');
   await page.getByTestId('account-access-bar').locator('button.access-chip').first().click();
   await expect(composer).toHaveValue('Keep this unsent draft safely');
-  await page.getByTestId('theme-toggle').click();
+  await page.locator('.app-topbar').getByTestId('theme-toggle').click();
   await expect(composer).toHaveValue('Keep this unsent draft safely');
-  await page.getByTestId('theme-toggle').click();
+  await page.locator('.app-topbar').getByTestId('theme-toggle').click();
 
   // Zero horizontal overflow on 369x732 Chat
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

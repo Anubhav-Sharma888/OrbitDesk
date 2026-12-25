@@ -137,6 +137,11 @@ class VaultRoutinesMockRpc {
 }
 
 async function openDrawerNav(page: import('@playwright/test').Page, label: string) {
+  const rail = page.locator('.haven-rail');
+  if (await rail.isVisible()) {
+    await rail.getByRole('button', { name: label, exact: true }).click();
+    return;
+  }
   await page.getByRole('button', { name: 'Open menu', exact: true }).click();
   await page.getByTestId('chat-drawer').getByRole('button', { name: label, exact: true }).click();
 }
@@ -148,7 +153,7 @@ test('desktopSettingsEncryptedApiKeyVaultSaveAndRemoveNeverShowsPlaintext', asyn
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
-  await openDrawerNav(page, 'AI & Settings');
+  await openDrawerNav(page, 'Settings');
 
   const vaultCard = page.locator('#api-key-vault-card');
   await expect(vaultCard).toBeVisible();

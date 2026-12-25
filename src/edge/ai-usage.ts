@@ -41,14 +41,24 @@ export const MAX_WEEKLY_CAP_AMOUNT = 10_000_000;
 
 export const BASE_SPEND_MILESTONES_USD: readonly number[] = [1, 2, 5, 10, 20, 50, 100];
 export const SPEND_MILESTONE_STEP_AFTER_100_USD = 100;
+export const DEFAULT_RESERVATION_TTL_MS = 10 * 60 * 1000;
+const MIN_RESERVATION_TTL_MS = 1_000;
+const MAX_RESERVATION_TTL_MS = 60 * 60 * 1000;
+const MAX_ACTIVE_RESERVATIONS = 50;
 
 export const AI_USAGE_NOTE =
  'Tracked from provider token responses; exact billing balance lives in your provider console.';
+
+export type ExtendedAiUsage = AiUsage & {
+ cachedInputTokens?: number;
+ cachedContentTokenCount?: number;
+};
 
 export interface ModelPricingUsdPerMillion {
  input: number;
  output: number;
  thoughts?: number;
+ cachedInput?: number;
 }
 
 export interface LocalWeekInfo {
@@ -65,10 +75,59 @@ export interface RecordAiUsageResult {
  weeklyCapReached: boolean;
 }
 
+export interface ReserveWeeklySpendCapOptions {
+ tier: AiBillingTier;
+ provider: string;
+ model?: string;
+ timeZone?: string;
+ estimatedUsd?: number;
+ estimatedInputTokens?: number;
+ estimatedOutputTokens?: number;
+ reservationId?: string;
+ ttlMs?: number;
+}
+
+export interface ReserveWeeklySpendCapResult {
+ reservationId: string;
+ reservedUsd: number;
+ weekKey: string;
+ activeReservedUsd: number;
+ weeklySpendUsd: number;
+ weeklyCapUsd: number | null;
+}
+
+export interface ReconcileWeeklySpendCapOptions {
+ reservationId?: string;
+ weekKey?: string;
+ provider: string;
+ model: string;
+ tier: AiBillingTier;
+ usage?: ExtendedAiUsage;
+ actualCostUsd?: number;
+ status?: 'ok' | '429' | '503' | 'error';
+ timeZone?: string;
+ releaseOnly?: boolean;
+}
+
+export interface ReconcileWeeklySpendCapResult extends RecordAiUsageResult {
+ weekKey: string;
+ releasedReservationId: string | null;
+ releasedUsd: number;
+ activeReservedUsd: number;
+}
+
 export interface ResetWeeklySpendResult {
  weekKey: string;
  clearedAt: string;
  weeklySpendUsd: number;
+}
+
+interface SpendReservation {
+ amountUsd: number;
+ expiresAt: number;
+ createdAt: number;
+ provider: string;
+ model: string;
 }
 
 interface UsageBucketEntry {
@@ -104,6 +163,7 @@ interface WeeklySpendBucketRecord {
  paidRequests: number;
  notifiedMilestonesUsd: number[];
  clearedAt?: string;
+ activeReservations?: Record<string, SpendReservation>;
  entries: Record<string, WeeklySpendEntry>;
 }
 
@@ -295,21 +355,30 @@ export function getLocalWeekKey(nowMs: number, timeZone?: string): string {
  return getLocalWeekInfo(nowMs, timeZone).weekKey;
 }
 
-function normalizeUsage(usage?: AiUsage): {
+function normalizeUsage(usage?: ExtendedAiUsage): {
  promptTokens: number;
  completionTokens: number;
  thoughtsTokens: number;
+ cachedInputTokens: number;
  totalTokens: number;
 } {
  if (!usage || typeof usage !== 'object') {
-  return { promptTokens: 0, completionTokens: 0, thoughtsTokens: 0, totalTokens: 0 };
+  return {
+   promptTokens: 0,
+   completionTokens: 0,
+   thoughtsTokens: 0,
+   cachedInputTokens: 0,
+   totalTokens: 0
+  };
  }
  const promptTokens = safeNonNegInt(usage.promptTokens);
  const completionTokens = safeNonNegInt(usage.completionTokens);
  const thoughtsTokens = safeNonNegInt(usage.thoughtsTokens);
+ const rawCached = safeNonNegInt(usage.cachedInputTokens ?? usage.cachedContentTokenCount);
+ const cachedInputTokens = Math.min(rawCached, promptTokens);
  const rawTotal = safeNonNegInt(usage.totalTokens);
  const totalTokens = rawTotal > 0 ? rawTotal : promptTokens + completionTokens + thoughtsTokens;
- return { promptTokens, completionTokens, thoughtsTokens, totalTokens };
+ return { promptTokens, completionTokens, thoughtsTokens, cachedInputTokens, totalTokens };
 }
 
 function utcPeriodKeys(clock: Clock): { dateKey: string; monthKey: string } {
@@ -375,86 +444,89 @@ export function getModelPricingUsdPerMillion(provider: string, model: string): M
  // Open-weight GPT-OSS / Qwen / Llama hosted on Groq (check before generic OpenAI prefix).
  if (p === 'groq') {
   if (m.includes('gpt-oss-20b') || m.includes('8b')) {
-   return { input: 0.10, output: 0.30 };
+   return { input: 0.10, output: 0.30, cachedInput: 0.05 };
   }
   if (m.includes('gpt-oss-120b') || m.includes('qwen') || m.includes('70b')) {
-   return { input: 0.60, output: 0.80 };
+   return { input: 0.60, output: 0.80, cachedInput: 0.30 };
   }
-  return { input: 0.59, output: 0.79 };
+  return { input: 0.59, output: 0.79, cachedInput: 0.30 };
  }
 
- // Google Gemini (direct or via OpenRouter)
+ // Google Gemini (direct or via OpenRouter) — covers gemini-2.5-*, gemini-3.*, and future families.
  if (p === 'gemini' || m.startsWith('gemini-') || m.includes('/gemini-')) {
   if (m.includes('flash-lite')) {
-   return { input: 0.10, output: 0.40, thoughts: 0.40 };
+   return { input: 0.10, output: 0.40, thoughts: 0.40, cachedInput: 0.025 };
   }
   if (m.includes('flash')) {
-   return { input: 0.30, output: 2.50, thoughts: 2.50 };
+   return { input: 0.30, output: 2.50, thoughts: 2.50, cachedInput: 0.075 };
   }
   if (m.includes('pro') || m.includes('hydrogen')) {
-   return { input: 1.25, output: 10.00, thoughts: 10.00 };
+   return { input: 1.25, output: 10.00, thoughts: 10.00, cachedInput: 0.3125 };
   }
-  return { input: 0.50, output: 3.00, thoughts: 3.00 };
+  return { input: 0.50, output: 3.00, thoughts: 3.00, cachedInput: 0.125 };
  }
 
- // Anthropic Claude (direct or via OpenRouter)
+ // Anthropic Claude (direct or via OpenRouter) — includes claude-fable-5-2.
  if (p === 'anthropic' || m.includes('claude')) {
+  if (m.includes('fable-5-2') || m.includes('fable')) {
+   return { input: 5.00, output: 25.00, cachedInput: 0.50 };
+  }
   if (m.includes('haiku')) {
-   return { input: 1.00, output: 5.00 };
+   return { input: 1.00, output: 5.00, cachedInput: 0.10 };
   }
   if (m.includes('opus')) {
-   return { input: 15.00, output: 75.00 };
+   return { input: 15.00, output: 75.00, cachedInput: 1.50 };
   }
-  return { input: 3.00, output: 15.00 };
+  return { input: 3.00, output: 15.00, cachedInput: 0.30 };
  }
 
  // DeepSeek (direct or via OpenRouter)
  if (p === 'deepseek' || m.includes('deepseek')) {
   if (m.includes('reasoner') || m.includes('-r1')) {
-   return { input: 0.55, output: 2.19, thoughts: 2.19 };
+   return { input: 0.55, output: 2.19, thoughts: 2.19, cachedInput: 0.14 };
   }
-  return { input: 0.27, output: 1.10 };
+  return { input: 0.27, output: 1.10, cachedInput: 0.07 };
  }
 
  // Mistral (direct or via OpenRouter)
  if (p === 'mistral' || m.includes('mistral') || m.includes('mixtral')) {
   if (m.includes('small') || m.includes('nemo') || m.includes('ministral')) {
-   return { input: 0.20, output: 0.60 };
+   return { input: 0.20, output: 0.60, cachedInput: 0.05 };
   }
   if (m.includes('large')) {
-   return { input: 2.00, output: 6.00 };
+   return { input: 2.00, output: 6.00, cachedInput: 0.50 };
   }
-  return { input: 1.00, output: 3.00 };
+  return { input: 1.00, output: 3.00, cachedInput: 0.25 };
  }
 
  // xAI Grok (direct or via OpenRouter)
  if (p === 'xai' || m.includes('grok')) {
   if (m.includes('mini')) {
-   return { input: 0.30, output: 0.50, thoughts: 0.50 };
+   return { input: 0.30, output: 0.50, thoughts: 0.50, cachedInput: 0.075 };
   }
-  return { input: 3.00, output: 15.00 };
+  return { input: 3.00, output: 15.00, cachedInput: 0.75 };
  }
 
  // Together AI
  if (p === 'together') {
   if (m.includes('8b') || m.includes('small')) {
-   return { input: 0.20, output: 0.20 };
+   return { input: 0.20, output: 0.20, cachedInput: 0.05 };
   }
   if (m.includes('405b') || m.includes('671b')) {
-   return { input: 3.50, output: 3.50 };
+   return { input: 3.50, output: 3.50, cachedInput: 0.875 };
   }
-  return { input: 0.90, output: 0.90 };
+  return { input: 0.90, output: 0.90, cachedInput: 0.225 };
  }
 
  // Fireworks AI
  if (p === 'fireworks') {
   if (m.includes('8b') || m.includes('small')) {
-   return { input: 0.20, output: 0.20 };
+   return { input: 0.20, output: 0.20, cachedInput: 0.05 };
   }
   if (m.includes('405b') || m.includes('671b')) {
-   return { input: 3.00, output: 3.00 };
+   return { input: 3.00, output: 3.00, cachedInput: 0.75 };
   }
-  return { input: 0.90, output: 0.90 };
+  return { input: 0.90, output: 0.90, cachedInput: 0.225 };
  }
 
  // OpenAI (direct or via OpenRouter, excluding open-weight gpt-oss handled below)
@@ -466,35 +538,44 @@ export function getModelPricingUsdPerMillion(provider: string, model: string): M
    /^(o1|o3|o4)/.test(m) ||
    /\/(o1|o3|o4)/.test(m))
  ) {
+  if (m.includes('gpt-6')) {
+   if (m.includes('mini') || m.includes('nano')) {
+    return { input: 0.40, output: 1.60, cachedInput: 0.10 };
+   }
+   if (m.includes('pro')) {
+    return { input: 10.00, output: 40.00, thoughts: 40.00, cachedInput: 2.50 };
+   }
+   return { input: 2.50, output: 10.00, cachedInput: 0.625 };
+  }
   if (m.includes('nano') || m.includes('4o-mini') || m.includes('4.1-mini') || m.includes('5-mini')) {
-   return { input: 0.25, output: 1.00 };
+   return { input: 0.25, output: 1.00, cachedInput: 0.0625 };
   }
   if (m.includes('o3-mini') || m.includes('o4-mini') || m.includes('o1-mini')) {
-   return { input: 1.10, output: 4.40, thoughts: 4.40 };
+   return { input: 1.10, output: 4.40, thoughts: 4.40, cachedInput: 0.275 };
   }
   if (/^(o1|o3|o4)/.test(m) || /\/(o1|o3|o4)/.test(m)) {
-   return { input: 10.00, output: 40.00, thoughts: 40.00 };
+   return { input: 10.00, output: 40.00, thoughts: 40.00, cachedInput: 2.50 };
   }
-  return { input: 2.50, output: 10.00 };
+  return { input: 2.50, output: 10.00, cachedInput: 0.625 };
  }
 
  // OpenRouter fallback for open-weight or uncategorized routed models
  if (p === 'openrouter') {
   if (m.includes('gpt-oss-') || m.includes('llama') || m.includes('qwen')) {
-   return { input: 0.60, output: 0.80 };
+   return { input: 0.60, output: 0.80, cachedInput: 0.15 };
   }
-  return { input: 1.00, output: 3.00 };
+  return { input: 1.00, output: 3.00, cachedInput: 0.25 };
  }
 
  // Conservative fallback for unknown / custom paid models
- return { input: 2.00, output: 8.00, thoughts: 8.00 };
+ return { input: 2.00, output: 8.00, thoughts: 8.00, cachedInput: 0.50 };
 }
 
 export function estimateAiUsageCostUsd(
  provider: string,
  model: string,
  tier: AiBillingTier,
- usage?: AiUsage
+ usage?: ExtendedAiUsage
 ): number {
  if (normalizeTier(tier) === 'free') return 0;
  const normalized = normalizeUsage(usage);
@@ -515,7 +596,11 @@ export function estimateAiUsageCostUsd(
  ) {
   return roundUsd((normalized.totalTokens / 1_000_000) * pricing.output);
  }
- const inputCost = (normalized.promptTokens / 1_000_000) * pricing.input;
+ const uncachedPromptTokens = Math.max(0, normalized.promptTokens - normalized.cachedInputTokens);
+ const cachedRate = pricing.cachedInput ?? pricing.input * 0.25;
+ const inputCost =
+  (uncachedPromptTokens / 1_000_000) * pricing.input +
+  (normalized.cachedInputTokens / 1_000_000) * cachedRate;
  const outputCost = (normalized.completionTokens / 1_000_000) * pricing.output;
  const thoughtsRate = pricing.thoughts ?? pricing.output;
  const thoughtsCost = (normalized.thoughtsTokens / 1_000_000) * thoughtsRate;
@@ -972,12 +1057,64 @@ function normalizeMilestonesList(list: unknown): number[] {
  return Array.from(unique).sort((a, b) => a - b);
 }
 
-function formatMoneyAmount(amountUsd: number, currency: AiCurrency, inrPerUsd: number): string {
- if (currency === 'INR') {
-  const inr = roundMoney(amountUsd * inrPerUsd);
-  return `₹${inr.toFixed(2)}`;
+export function formatCurrencyAmount(
+ usd: number,
+ currency: AiCurrency,
+ inrPerUsd = DEFAULT_INR_PER_USD
+): string {
+ const safeUsd = safeNonNegFloat(usd);
+ const safeCurrency = normalizeCurrency(currency);
+ const safeRate =
+  typeof inrPerUsd === 'number' &&
+  Number.isFinite(inrPerUsd) &&
+  inrPerUsd >= MIN_INR_PER_USD &&
+  inrPerUsd <= MAX_INR_PER_USD
+   ? inrPerUsd
+   : DEFAULT_INR_PER_USD;
+ if (safeCurrency === 'INR') {
+  return `₹${roundMoney(safeUsd * safeRate).toFixed(2)}`;
  }
- return `$${roundMoney(amountUsd).toFixed(2)}`;
+ return `$${roundMoney(safeUsd).toFixed(2)}`;
+}
+
+function formatMoneyAmount(amountUsd: number, currency: AiCurrency, inrPerUsd: number): string {
+ return formatCurrencyAmount(amountUsd, currency, inrPerUsd);
+}
+
+function collectActiveReservations(
+ raw: unknown,
+ nowMs: number
+): { active: Record<string, SpendReservation>; totalReservedUsd: number } {
+ const active: Record<string, SpendReservation> = {};
+ let totalReservedUsd = 0;
+ if (!raw || typeof raw !== 'object') {
+  return { active, totalReservedUsd: 0 };
+ }
+ for (const [id, entry] of Object.entries(raw as Record<string, unknown>)) {
+  if (!entry || typeof entry !== 'object') continue;
+  const r = entry as Partial<SpendReservation>;
+  if (typeof r.expiresAt !== 'number' || !Number.isFinite(r.expiresAt) || r.expiresAt <= nowMs) {
+   continue;
+  }
+  const amountUsd = roundUsd(safeNonNegFloat(r.amountUsd));
+  if (amountUsd <= 0) continue;
+  active[id] = {
+   amountUsd,
+   expiresAt: r.expiresAt,
+   createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : nowMs,
+   provider: sanitizeLabel(r.provider, 'unknown'),
+   model: sanitizeLabel(r.model, 'unknown')
+  };
+  totalReservedUsd += amountUsd;
+ }
+ return { active, totalReservedUsd: roundUsd(totalReservedUsd) };
+}
+
+function generateReservationId(nowMs: number): string {
+ if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+  return `res_${crypto.randomUUID()}`;
+ }
+ return `res_${nowMs}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export function assertWithinWeeklySpendCap(
@@ -996,12 +1133,15 @@ export function assertWithinWeeklySpendCap(
  const spendCfg = resolveSpendConfig(budget);
  if (!spendCfg.weeklyCapEnabled || spendCfg.weeklyCapUsd === null) return;
 
- const weekInfo = getLocalWeekInfo(clock.now(), opts.timeZone);
+ const nowMs = clock.now();
+ const weekInfo = getLocalWeekInfo(nowMs, opts.timeZone);
  const weeklyBucket = readWeeklyBucket(store, weekInfo.weekKey);
  const weeklySpendUsd = roundUsd(safeNonNegFloat(weeklyBucket?.spendUsd));
+ const { totalReservedUsd } = collectActiveReservations(weeklyBucket?.activeReservations, nowMs);
+ const committedUsd = roundUsd(weeklySpendUsd + totalReservedUsd);
 
- if (weeklySpendUsd + EPSILON >= spendCfg.weeklyCapUsd) {
-  const spentLabel = formatMoneyAmount(weeklySpendUsd, spendCfg.currency, spendCfg.inrPerUsd);
+ if (committedUsd + EPSILON >= spendCfg.weeklyCapUsd) {
+  const spentLabel = formatMoneyAmount(committedUsd, spendCfg.currency, spendCfg.inrPerUsd);
   const capLabel =
    spendCfg.currency === 'INR'
     ? `₹${(spendCfg.weeklyCapAmount ?? 0).toFixed(2)}`
@@ -1011,6 +1151,389 @@ export function assertWithinWeeklySpendCap(
    `Weekly paid API spending cap reached (${spentLabel} / ${capLabel}). ${weekInfo.weekResetLabel}, or raise/reset your cap in Settings → Usage & Caps.`
   );
  }
+}
+
+/**
+ * Atomically checks the weekly paid API spending cap (including live in-flight
+ * reservations) and reserves the worst-case estimated turn USD before calling
+ * an upstream paid provider.
+ */
+export function reserveWeeklySpendCap(
+ store: RecordStore,
+ clock: Clock,
+ opts: ReserveWeeklySpendCapOptions
+): ReserveWeeklySpendCapResult {
+ const tier = normalizeTier(opts.tier);
+ const provider = sanitizeLabel(opts.provider, 'unknown');
+ const model = sanitizeLabel(opts.model ?? 'unknown', 'unknown');
+ const nowMs = clock.now();
+ const weekInfo = getLocalWeekInfo(nowMs, opts.timeZone);
+ const reservationId =
+  typeof opts.reservationId === 'string' && SAFE_ID_RE.test(opts.reservationId.trim())
+   ? opts.reservationId.trim()
+   : generateReservationId(nowMs);
+
+ if (tier !== 'byok_payg') {
+  return {
+   reservationId,
+   reservedUsd: 0,
+   weekKey: weekInfo.weekKey,
+   activeReservedUsd: 0,
+   weeklySpendUsd: 0,
+   weeklyCapUsd: null
+  };
+ }
+
+ const budget = readStoredBudget(store, tier, provider);
+ const spendCfg = resolveSpendConfig(budget);
+ if (!spendCfg.weeklyCapEnabled || spendCfg.weeklyCapUsd === null) {
+  const weeklyBucket = readWeeklyBucket(store, weekInfo.weekKey);
+  const weeklySpendUsd = roundUsd(safeNonNegFloat(weeklyBucket?.spendUsd));
+  const { totalReservedUsd } = collectActiveReservations(weeklyBucket?.activeReservations, nowMs);
+  return {
+   reservationId,
+   reservedUsd: 0,
+   weekKey: weekInfo.weekKey,
+   activeReservedUsd: totalReservedUsd,
+   weeklySpendUsd,
+   weeklyCapUsd: null
+  };
+ }
+
+ const estimatedUsd =
+  opts.estimatedUsd !== undefined
+   ? roundUsd(safeNonNegFloat(opts.estimatedUsd))
+   : estimateAiUsageCostUsd(provider, model, tier, {
+      promptTokens: safeNonNegInt(opts.estimatedInputTokens ?? 8_000),
+      completionTokens: safeNonNegInt(opts.estimatedOutputTokens ?? 2_000),
+      totalTokens:
+       safeNonNegInt(opts.estimatedInputTokens ?? 8_000) +
+       safeNonNegInt(opts.estimatedOutputTokens ?? 2_000)
+     });
+
+ const ttlMs =
+  typeof opts.ttlMs === 'number' && Number.isFinite(opts.ttlMs)
+   ? Math.max(MIN_RESERVATION_TTL_MS, Math.min(MAX_RESERVATION_TTL_MS, Math.floor(opts.ttlMs)))
+   : DEFAULT_RESERVATION_TTL_MS;
+
+ let result: ReserveWeeklySpendCapResult = {
+  reservationId,
+  reservedUsd: estimatedUsd,
+  weekKey: weekInfo.weekKey,
+  activeReservedUsd: 0,
+  weeklySpendUsd: 0,
+  weeklyCapUsd: spendCfg.weeklyCapUsd
+ };
+
+ store.atomic(() => {
+  const existingRow = store.get<WeeklySpendBucketRecord>(AI_USAGE_WEEKLY_KIND, weekInfo.weekKey);
+  const prevWeekly = existingRow?.data;
+  const weeklySpendUsd = roundUsd(safeNonNegFloat(prevWeekly?.spendUsd));
+  const { active, totalReservedUsd } = collectActiveReservations(prevWeekly?.activeReservations, nowMs);
+
+  const alreadyReserved = active[reservationId]?.amountUsd ?? 0;
+  const committedWithoutSelf = roundUsd(weeklySpendUsd + totalReservedUsd - alreadyReserved);
+  const wouldExceed =
+   committedWithoutSelf + EPSILON >= spendCfg.weeklyCapUsd! ||
+   (estimatedUsd > 0 && committedWithoutSelf + estimatedUsd > spendCfg.weeklyCapUsd! + EPSILON);
+
+  if (wouldExceed) {
+   const spentLabel = formatCurrencyAmount(committedWithoutSelf, spendCfg.currency, spendCfg.inrPerUsd);
+   const capLabel =
+    spendCfg.currency === 'INR'
+     ? `₹${(spendCfg.weeklyCapAmount ?? 0).toFixed(2)}`
+     : `$${(spendCfg.weeklyCapAmount ?? 0).toFixed(2)}`;
+   throw new AppError(
+    'AI_SPEND_CAP_REACHED',
+    `Weekly paid API spending cap reached (${spentLabel} / ${capLabel}). ${weekInfo.weekResetLabel}, or raise/reset your cap in Settings → Usage & Caps.`
+   );
+  }
+
+  if (estimatedUsd > 0) {
+   const activeKeys = Object.keys(active);
+   if (!Object.prototype.hasOwnProperty.call(active, reservationId) && activeKeys.length >= MAX_ACTIVE_RESERVATIONS) {
+    activeKeys.sort((a, b) => (active[a]?.createdAt ?? 0) - (active[b]?.createdAt ?? 0));
+    // Refuse new reservations only when live slots are saturated.
+    throw new AppError('RATE_LIMITED', 'Too many concurrent paid AI turns in flight; retry shortly.');
+   }
+   active[reservationId] = {
+    amountUsd: estimatedUsd,
+    expiresAt: nowMs + ttlMs,
+    createdAt: nowMs,
+    provider,
+    model
+   };
+
+   const nextWeekly: WeeklySpendBucketRecord = {
+    weekKey: weekInfo.weekKey,
+    weekStartIso: prevWeekly?.weekStartIso ?? weekInfo.weekStartIso,
+    timeZone: prevWeekly?.timeZone ?? weekInfo.timeZone,
+    spendUsd: weeklySpendUsd,
+    paidRequests: safeNonNegInt(prevWeekly?.paidRequests),
+    notifiedMilestonesUsd: normalizeMilestonesList(prevWeekly?.notifiedMilestonesUsd),
+    ...(prevWeekly?.clearedAt ? { clearedAt: prevWeekly.clearedAt } : {}),
+    activeReservations: active,
+    entries: prevWeekly?.entries && typeof prevWeekly.entries === 'object' ? { ...prevWeekly.entries } : {}
+   };
+
+   store.put<WeeklySpendBucketRecord>(
+    AI_USAGE_WEEKLY_KIND,
+    weekInfo.weekKey,
+    nextWeekly,
+    existingRow?.version ?? null
+   );
+  }
+
+  const nextActiveReservedUsd = roundUsd(
+   Object.values(active).reduce((sum, entry) => sum + entry.amountUsd, 0)
+  );
+
+  result = {
+   reservationId,
+   reservedUsd: estimatedUsd,
+   weekKey: weekInfo.weekKey,
+   activeReservedUsd: nextActiveReservedUsd,
+   weeklySpendUsd,
+   weeklyCapUsd: spendCfg.weeklyCapUsd
+  };
+ });
+
+ return result;
+}
+
+/**
+ * Atomically releases an active spend reservation and records the actual billed
+ * USD cost. Safe to retry after a VERSION_CONFLICT + store.reload(): releasing a
+ * missing/already-released reservation is a no-op while actual billed spend is
+ * never dropped.
+ */
+export function reconcileWeeklySpendCap(
+ store: RecordStore,
+ clock: Clock,
+ opts: ReconcileWeeklySpendCapOptions
+): ReconcileWeeklySpendCapResult {
+ const nowMs = clock.now();
+ const currentWeekInfo = getLocalWeekInfo(nowMs, opts.timeZone);
+ const reservationWeekKey =
+  typeof opts.weekKey === 'string' && SAFE_ID_RE.test(opts.weekKey.trim())
+   ? opts.weekKey.trim()
+   : currentWeekInfo.weekKey;
+ const reservationId =
+  typeof opts.reservationId === 'string' && opts.reservationId.trim()
+   ? opts.reservationId.trim()
+   : null;
+ const provider = sanitizeLabel(opts.provider, 'unknown');
+ const model = sanitizeLabel(opts.model, 'unknown');
+ const tier = normalizeTier(opts.tier);
+ const status =
+  opts.status === '429' || opts.status === '503' || opts.status === 'error'
+   ? opts.status
+   : 'ok';
+
+ const computedCostUsd =
+  opts.actualCostUsd !== undefined
+   ? tier === 'byok_payg'
+     ? roundUsd(safeNonNegFloat(opts.actualCostUsd))
+     : 0
+   : estimateAiUsageCostUsd(provider, model, tier, opts.usage);
+
+ let releasedReservationId: string | null = null;
+ let releasedUsd = 0;
+ let activeReservedUsd = 0;
+ let weeklySpendUsd = 0;
+ let crossedMilestonesUsd: number[] = [];
+ let weeklyCapReached = false;
+
+ store.atomic(() => {
+  const budget = readStoredBudget(store, tier, provider);
+  const spendCfg = resolveSpendConfig(budget);
+
+  // Release from reservation week first if the reservation crossed a Monday rollover boundary.
+  if (reservationId && reservationWeekKey !== currentWeekInfo.weekKey) {
+   const resWeekRow = store.get<WeeklySpendBucketRecord>(AI_USAGE_WEEKLY_KIND, reservationWeekKey);
+   if (resWeekRow?.data?.activeReservations && Object.prototype.hasOwnProperty.call(resWeekRow.data.activeReservations, reservationId)) {
+    const { active } = collectActiveReservations(resWeekRow.data.activeReservations, 0);
+    const removed = active[reservationId];
+    if (removed) {
+     releasedReservationId = reservationId;
+     releasedUsd = roundUsd(safeNonNegFloat(removed.amountUsd));
+     delete active[reservationId];
+    }
+    const { active: stillActive } = collectActiveReservations(active, nowMs);
+    store.put<WeeklySpendBucketRecord>(
+     AI_USAGE_WEEKLY_KIND,
+     reservationWeekKey,
+     {
+      ...resWeekRow.data,
+      activeReservations: Object.keys(stillActive).length > 0 ? stillActive : undefined
+     },
+     resWeekRow.version
+    );
+   }
+  }
+
+  const shouldRecordBuckets = !opts.releaseOnly;
+  if (shouldRecordBuckets) {
+   const { dateKey, monthKey } = utcPeriodKeys(clock);
+   const normalizedUsage = normalizeUsage(opts.usage);
+   updateBucket(store, AI_USAGE_DAILY_KIND, dateKey, provider, model, tier, normalizedUsage, status);
+   updateBucket(store, AI_USAGE_MONTHLY_KIND, monthKey, provider, model, tier, normalizedUsage, status);
+   pruneBuckets(store, AI_USAGE_DAILY_KIND, MAX_DAILY_BUCKETS, dateKey);
+   pruneBuckets(store, AI_USAGE_MONTHLY_KIND, MAX_MONTHLY_BUCKETS, monthKey);
+
+   if (opts.usage) {
+    const existingMeta = store.get<LastTurnUsageRecord>(AI_USAGE_META_KIND, AI_USAGE_LAST_TURN_ID);
+    store.put<LastTurnUsageRecord>(
+     AI_USAGE_META_KIND,
+     AI_USAGE_LAST_TURN_ID,
+     {
+      provider,
+      model,
+      tier,
+      promptTokens: normalizedUsage.promptTokens,
+      completionTokens: normalizedUsage.completionTokens,
+      thoughtsTokens: normalizedUsage.thoughtsTokens,
+      totalTokens: normalizedUsage.totalTokens,
+      at: clock.iso()
+     },
+     existingMeta?.version ?? null
+    );
+   }
+  }
+
+  const existingRow = store.get<WeeklySpendBucketRecord>(AI_USAGE_WEEKLY_KIND, currentWeekInfo.weekKey);
+  const prevWeekly = existingRow?.data;
+  const prevSpendUsd = roundUsd(safeNonNegFloat(prevWeekly?.spendUsd));
+  const { active } = collectActiveReservations(prevWeekly?.activeReservations, nowMs);
+  let reservationMutated = false;
+
+  if (reservationId && reservationWeekKey === currentWeekInfo.weekKey) {
+   if (prevWeekly?.activeReservations && Object.prototype.hasOwnProperty.call(prevWeekly.activeReservations, reservationId)) {
+    const rawEntry = prevWeekly.activeReservations[reservationId];
+    if (rawEntry && typeof rawEntry.amountUsd === 'number' && Number.isFinite(rawEntry.amountUsd)) {
+     releasedReservationId = reservationId;
+     releasedUsd = roundUsd(safeNonNegFloat(rawEntry.amountUsd));
+    }
+    delete active[reservationId];
+    reservationMutated = true;
+   }
+  }
+
+  activeReservedUsd = roundUsd(
+   Object.values(active).reduce((sum, entry) => sum + entry.amountUsd, 0)
+  );
+
+  const shouldRecordSpend =
+   tier === 'byok_payg' && (!opts.releaseOnly || computedCostUsd > 0);
+
+  if (shouldRecordSpend) {
+   const prevNotified = normalizeMilestonesList(prevWeekly?.notifiedMilestonesUsd);
+   const nextSpendUsd = roundUsd(prevSpendUsd + computedCostUsd);
+   crossedMilestonesUsd = detectCrossedSpendMilestones(prevSpendUsd, nextSpendUsd, prevNotified);
+   const nextNotified = normalizeMilestonesList([...prevNotified, ...crossedMilestonesUsd]);
+
+   const rawEntries =
+    prevWeekly?.entries && typeof prevWeekly.entries === 'object' ? prevWeekly.entries : {};
+   const entries: Record<string, WeeklySpendEntry> = { ...rawEntries };
+   let targetProvider = provider;
+   let targetModel = model;
+   let key = entryKey(targetProvider, targetModel, tier);
+   if (
+    !Object.prototype.hasOwnProperty.call(entries, key) &&
+    Object.keys(entries).length >= MAX_ENTRIES_PER_BUCKET
+   ) {
+    targetProvider = 'other';
+    targetModel = 'other';
+    key = entryKey(targetProvider, targetModel, tier);
+   }
+   const prevEntry = entries[key];
+   entries[key] = {
+    provider: prevEntry ? sanitizeLabel(prevEntry.provider, targetProvider) : targetProvider,
+    model: prevEntry ? sanitizeLabel(prevEntry.model, targetModel) : targetModel,
+    requests: safeNonNegInt(prevEntry?.requests) + (opts.releaseOnly ? 0 : 1),
+    spendUsd: roundUsd(safeNonNegFloat(prevEntry?.spendUsd) + computedCostUsd)
+   };
+
+   const nextWeekly: WeeklySpendBucketRecord = {
+    weekKey: currentWeekInfo.weekKey,
+    weekStartIso: prevWeekly?.weekStartIso ?? currentWeekInfo.weekStartIso,
+    timeZone: prevWeekly?.timeZone ?? currentWeekInfo.timeZone,
+    spendUsd: nextSpendUsd,
+    paidRequests: safeNonNegInt(prevWeekly?.paidRequests) + (opts.releaseOnly ? 0 : 1),
+    notifiedMilestonesUsd: nextNotified,
+    ...(prevWeekly?.clearedAt ? { clearedAt: prevWeekly.clearedAt } : {}),
+    ...(Object.keys(active).length > 0 ? { activeReservations: active } : {}),
+    entries
+   };
+
+   store.put<WeeklySpendBucketRecord>(
+    AI_USAGE_WEEKLY_KIND,
+    currentWeekInfo.weekKey,
+    nextWeekly,
+    existingRow?.version ?? null
+   );
+   pruneBuckets(store, AI_USAGE_WEEKLY_KIND, MAX_WEEKLY_BUCKETS, currentWeekInfo.weekKey);
+
+   if (crossedMilestonesUsd.length > 0) {
+    const alertsRow = store.get<SpendAlertsMetaRecord>(AI_USAGE_META_KIND, AI_USAGE_SPEND_ALERTS_ID);
+    const existingAlerts =
+     alertsRow?.data && Array.isArray(alertsRow.data.alerts) ? alertsRow.data.alerts : [];
+    const nowIso = clock.iso();
+    const newAlerts: AiSpendAlert[] = crossedMilestonesUsd.map((milestoneUsd, idx) => ({
+     id: `spend_${currentWeekInfo.weekKey}_${milestoneUsd}_${nowMs}_${idx}`,
+     milestoneUsd,
+     spendUsd: nextSpendUsd,
+     currency: spendCfg.currency,
+     inrPerUsd: spendCfg.inrPerUsd,
+     weekKey: currentWeekInfo.weekKey,
+     createdAt: nowIso,
+     dismissed: false
+    }));
+    const boundedAlerts = [...existingAlerts, ...newAlerts].slice(-MAX_SPEND_ALERTS);
+    store.put<SpendAlertsMetaRecord>(
+     AI_USAGE_META_KIND,
+     AI_USAGE_SPEND_ALERTS_ID,
+     { alerts: boundedAlerts },
+     alertsRow?.version ?? null
+    );
+   }
+
+   weeklySpendUsd = nextSpendUsd;
+   weeklyCapReached =
+    spendCfg.weeklyCapEnabled &&
+    spendCfg.weeklyCapUsd !== null &&
+    nextSpendUsd + EPSILON >= spendCfg.weeklyCapUsd;
+  } else {
+   weeklySpendUsd = prevSpendUsd;
+   if (reservationMutated && existingRow && prevWeekly) {
+    const nextWeekly: WeeklySpendBucketRecord = {
+     ...prevWeekly,
+     activeReservations: Object.keys(active).length > 0 ? active : undefined
+    };
+    store.put<WeeklySpendBucketRecord>(
+     AI_USAGE_WEEKLY_KIND,
+     currentWeekInfo.weekKey,
+     nextWeekly,
+     existingRow.version
+    );
+   }
+   weeklyCapReached =
+    spendCfg.weeklyCapEnabled &&
+    spendCfg.weeklyCapUsd !== null &&
+    prevSpendUsd + EPSILON >= spendCfg.weeklyCapUsd;
+  }
+ });
+
+ return {
+  weekKey: currentWeekInfo.weekKey,
+  estimatedCostUsd: computedCostUsd,
+  weeklySpendUsd,
+  crossedMilestonesUsd,
+  weeklyCapReached,
+  releasedReservationId,
+  releasedUsd,
+  activeReservedUsd
+ };
 }
 
 export function resetWeeklySpend(
@@ -1096,161 +1619,26 @@ export function recordAiUsageEvent(
   provider: string;
   model: string;
   tier: AiBillingTier;
-  usage?: AiUsage;
+  usage?: ExtendedAiUsage;
   status?: 'ok' | '429' | '503' | 'error';
   timeZone?: string;
  },
  timeZone?: string
 ): RecordAiUsageResult {
- const { dateKey, monthKey } = utcPeriodKeys(clock);
- const provider = sanitizeLabel(event.provider, 'unknown');
- const model = sanitizeLabel(event.model, 'unknown');
- const tier = normalizeTier(event.tier);
- const status =
-  event.status === '429' || event.status === '503' || event.status === 'error'
-   ? event.status
-   : 'ok';
- const normalizedUsage = normalizeUsage(event.usage);
- const weekInfo = getLocalWeekInfo(clock.now(), event.timeZone ?? timeZone);
- const estimatedCostUsd = estimateAiUsageCostUsd(provider, model, tier, normalizedUsage);
-
- let result: RecordAiUsageResult = {
-  estimatedCostUsd,
-  weeklySpendUsd: 0,
-  crossedMilestonesUsd: [],
-  weeklyCapReached: false
- };
-
- // Stores only aggregate numeric counters and provider/model identifiers — never prompts, emails, or secrets.
- store.atomic(() => {
-  updateBucket(store, AI_USAGE_DAILY_KIND, dateKey, provider, model, tier, normalizedUsage, status);
-  updateBucket(store, AI_USAGE_MONTHLY_KIND, monthKey, provider, model, tier, normalizedUsage, status);
-  pruneBuckets(store, AI_USAGE_DAILY_KIND, MAX_DAILY_BUCKETS, dateKey);
-  pruneBuckets(store, AI_USAGE_MONTHLY_KIND, MAX_MONTHLY_BUCKETS, monthKey);
-
-  if (event.usage) {
-   const existingMeta = store.get<LastTurnUsageRecord>(AI_USAGE_META_KIND, AI_USAGE_LAST_TURN_ID);
-   store.put<LastTurnUsageRecord>(
-    AI_USAGE_META_KIND,
-    AI_USAGE_LAST_TURN_ID,
-    {
-     provider,
-     model,
-     tier,
-     promptTokens: normalizedUsage.promptTokens,
-     completionTokens: normalizedUsage.completionTokens,
-     thoughtsTokens: normalizedUsage.thoughtsTokens,
-     totalTokens: normalizedUsage.totalTokens,
-     at: clock.iso()
-    },
-    existingMeta?.version ?? null
-   );
-  }
-
-  const budget = readStoredBudget(store, tier, provider);
-  const spendCfg = resolveSpendConfig(budget);
-  const existingWeeklyRow = store.get<WeeklySpendBucketRecord>(AI_USAGE_WEEKLY_KIND, weekInfo.weekKey);
-  const prevWeekly = existingWeeklyRow?.data;
-  const prevSpendUsd = roundUsd(safeNonNegFloat(prevWeekly?.spendUsd));
-  const prevNotified = normalizeMilestonesList(prevWeekly?.notifiedMilestonesUsd);
-
-  if (tier === 'byok_payg') {
-   const nextSpendUsd = roundUsd(prevSpendUsd + estimatedCostUsd);
-   const crossedMilestonesUsd = detectCrossedSpendMilestones(prevSpendUsd, nextSpendUsd, prevNotified);
-   const nextNotified = normalizeMilestonesList([...prevNotified, ...crossedMilestonesUsd]);
-
-   const rawEntries =
-    prevWeekly?.entries && typeof prevWeekly.entries === 'object' ? prevWeekly.entries : {};
-   const entries: Record<string, WeeklySpendEntry> = { ...rawEntries };
-   let targetProvider = provider;
-   let targetModel = model;
-   let key = entryKey(targetProvider, targetModel, tier);
-   if (
-    !Object.prototype.hasOwnProperty.call(entries, key) &&
-    Object.keys(entries).length >= MAX_ENTRIES_PER_BUCKET
-   ) {
-    targetProvider = 'other';
-    targetModel = 'other';
-    key = entryKey(targetProvider, targetModel, tier);
-   }
-   const prevEntry = entries[key];
-   entries[key] = {
-    provider: prevEntry ? sanitizeLabel(prevEntry.provider, targetProvider) : targetProvider,
-    model: prevEntry ? sanitizeLabel(prevEntry.model, targetModel) : targetModel,
-    requests: safeNonNegInt(prevEntry?.requests) + 1,
-    spendUsd: roundUsd(safeNonNegFloat(prevEntry?.spendUsd) + estimatedCostUsd)
-   };
-
-   const nextWeekly: WeeklySpendBucketRecord = {
-    weekKey: weekInfo.weekKey,
-    weekStartIso: weekInfo.weekStartIso,
-    timeZone: weekInfo.timeZone,
-    spendUsd: nextSpendUsd,
-    paidRequests: safeNonNegInt(prevWeekly?.paidRequests) + 1,
-    notifiedMilestonesUsd: nextNotified,
-    ...(prevWeekly?.clearedAt ? { clearedAt: prevWeekly.clearedAt } : {}),
-    entries
-   };
-
-   store.put<WeeklySpendBucketRecord>(
-    AI_USAGE_WEEKLY_KIND,
-    weekInfo.weekKey,
-    nextWeekly,
-    existingWeeklyRow?.version ?? null
-   );
-   pruneBuckets(store, AI_USAGE_WEEKLY_KIND, MAX_WEEKLY_BUCKETS, weekInfo.weekKey);
-
-   if (crossedMilestonesUsd.length > 0) {
-    const alertsRow = store.get<SpendAlertsMetaRecord>(AI_USAGE_META_KIND, AI_USAGE_SPEND_ALERTS_ID);
-    const existingAlerts =
-     alertsRow?.data && Array.isArray(alertsRow.data.alerts) ? alertsRow.data.alerts : [];
-    const nowIso = clock.iso();
-    const nowMs = clock.now();
-    const newAlerts: AiSpendAlert[] = crossedMilestonesUsd.map((milestoneUsd, idx) => ({
-     id: `spend_${weekInfo.weekKey}_${milestoneUsd}_${nowMs}_${idx}`,
-     milestoneUsd,
-     spendUsd: nextSpendUsd,
-     currency: spendCfg.currency,
-     inrPerUsd: spendCfg.inrPerUsd,
-     weekKey: weekInfo.weekKey,
-     createdAt: nowIso,
-     dismissed: false
-    }));
-    const boundedAlerts = [...existingAlerts, ...newAlerts].slice(-MAX_SPEND_ALERTS);
-    store.put<SpendAlertsMetaRecord>(
-     AI_USAGE_META_KIND,
-     AI_USAGE_SPEND_ALERTS_ID,
-     { alerts: boundedAlerts },
-     alertsRow?.version ?? null
-    );
-   }
-
-   const weeklyCapReached =
-    spendCfg.weeklyCapEnabled &&
-    spendCfg.weeklyCapUsd !== null &&
-    nextSpendUsd + EPSILON >= spendCfg.weeklyCapUsd;
-
-   result = {
-    estimatedCostUsd,
-    weeklySpendUsd: nextSpendUsd,
-    crossedMilestonesUsd,
-    weeklyCapReached
-   };
-  } else {
-   const weeklyCapReached =
-    spendCfg.weeklyCapEnabled &&
-    spendCfg.weeklyCapUsd !== null &&
-    prevSpendUsd + EPSILON >= spendCfg.weeklyCapUsd;
-   result = {
-    estimatedCostUsd: 0,
-    weeklySpendUsd: prevSpendUsd,
-    crossedMilestonesUsd: [],
-    weeklyCapReached
-   };
-  }
+ const reconciled = reconcileWeeklySpendCap(store, clock, {
+  provider: event.provider,
+  model: event.model,
+  tier: event.tier,
+  usage: event.usage,
+  status: event.status,
+  timeZone: event.timeZone ?? timeZone
  });
-
- return result;
+ return {
+  estimatedCostUsd: reconciled.estimatedCostUsd,
+  weeklySpendUsd: reconciled.weeklySpendUsd,
+  crossedMilestonesUsd: reconciled.crossedMilestonesUsd,
+  weeklyCapReached: reconciled.weeklyCapReached
+ };
 }
 
 export function buildAiUsageSummary(

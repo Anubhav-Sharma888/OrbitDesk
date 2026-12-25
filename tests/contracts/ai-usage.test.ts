@@ -31,13 +31,16 @@ import {
  detectCrossedSpendMilestones,
  dismissSpendAlerts,
  estimateAiUsageCostUsd,
+ formatCurrencyAmount,
  getDefaultAiUsageBudget,
  getLocalWeekInfo,
  getLocalWeekKey,
  getModelContextWindow,
  getModelPricingUsdPerMillion,
  getNextSpendMilestoneUsd,
+ reconcileWeeklySpendCap,
  recordAiUsageEvent,
+ reserveWeeklySpendCap,
  resetWeeklySpend,
  saveAiUsageBudget
 } from '../../src/edge/ai-usage.js';
@@ -1113,5 +1116,246 @@ describe('weekly paid API spending cap, currency (INR/USD), milestones, and aler
    });
   }
   expect(store.list(AI_USAGE_WEEKLY_KIND)).toHaveLength(MAX_WEEKLY_BUCKETS);
+ });
+
+ it('prices modern models (gpt-6.*, claude-fable-5-2, gemini-2.5/3.*), applies cached input discounts, and formats INR/USD', () => {
+  expect(getModelPricingUsdPerMillion('openai', 'gpt-6.2-sol')).toMatchObject({
+   input: 2.5,
+   output: 10,
+   cachedInput: 0.625
+  });
+  expect(getModelPricingUsdPerMillion('openai', 'gpt-6-mini')).toMatchObject({
+   input: 0.4,
+   output: 1.6,
+   cachedInput: 0.1
+  });
+  expect(getModelPricingUsdPerMillion('openai', 'gpt-6-pro')).toMatchObject({
+   input: 10,
+   output: 40,
+   cachedInput: 2.5
+  });
+  expect(getModelPricingUsdPerMillion('anthropic', 'claude-fable-5-2')).toMatchObject({
+   input: 5,
+   output: 25,
+   cachedInput: 0.5
+  });
+  expect(getModelPricingUsdPerMillion('gemini', 'gemini-2.5-flash')).toMatchObject({
+   input: 0.3,
+   output: 2.5,
+   cachedInput: 0.075
+  });
+  expect(getModelPricingUsdPerMillion('gemini', 'gemini-2.5-pro')).toMatchObject({
+   input: 1.25,
+   output: 10,
+   cachedInput: 0.3125
+  });
+
+  // Cached input discount via cachedInputTokens (OpenAI/Anthropic style)
+  // 1M prompt with 800k cached on claude-fable-5-2: 0.2M*$5 + 0.8M*$0.50 = $1.00 + $0.40 = $1.40
+  expect(
+   estimateAiUsageCostUsd('anthropic', 'claude-fable-5-2', 'byok_payg', {
+    promptTokens: 1_000_000,
+    completionTokens: 0,
+    totalTokens: 1_000_000,
+    cachedInputTokens: 800_000
+   })
+  ).toBe(1.4);
+
+  // Cached input discount via cachedContentTokenCount (Gemini style)
+  // 1M prompt with 1M cached on gemini-2.5-flash: 1M * $0.075 = $0.075
+  expect(
+   estimateAiUsageCostUsd('gemini', 'gemini-2.5-flash', 'byok_payg', {
+    promptTokens: 1_000_000,
+    completionTokens: 0,
+    totalTokens: 1_000_000,
+    cachedContentTokenCount: 1_000_000
+   })
+  ).toBe(0.075);
+
+  // Clamps cached tokens > promptTokens safely to promptTokens (never negative!)
+  expect(
+   estimateAiUsageCostUsd('gemini', 'gemini-3.8-flash', 'byok_payg', {
+    promptTokens: 100_000,
+    completionTokens: 0,
+    totalTokens: 100_000,
+    cachedInputTokens: 500_000
+   })
+  ).toBe(0.0075);
+
+  expect(formatCurrencyAmount(2.5, 'USD')).toBe('$2.50');
+  expect(formatCurrencyAmount(2, 'INR', 85)).toBe('₹170.00');
+  expect(formatCurrencyAmount(1, 'INR')).toBe(`₹${DEFAULT_INR_PER_USD.toFixed(2)}`);
+  expect(formatCurrencyAmount(-5, 'USD')).toBe('$0.00');
+ });
+
+ it('reserves spend atomically pre-debit, expires stale holds, and reconciles cleanly across VERSION_CONFLICT retries and week rollovers', async () => {
+  const db = new InMemoryD1Database();
+  const schema = readFileSync(resolve('migrations/0001_init.sql'), 'utf8');
+  await db.exec(schema);
+
+  const sunClock = makeClock('2026-12-20T18:29:00.000Z'); // Sun 23:59 IST (2026-W51)
+  const monClock = makeClock('2026-12-20T18:30:00.000Z'); // Mon 00:00 IST (2026-W52)
+
+  const seedStore = await EdgeD1Store.load(db, 'tenant-res', sunClock);
+  saveAiUsageBudget(
+   seedStore,
+   { currency: 'USD', weeklySpendCapEnabled: true, weeklySpendCapAmount: 2 },
+   'byok_payg',
+   'openai'
+  );
+  await seedStore.flush();
+
+  // Free tier never blocked and reserves $0.
+  const freeRes = reserveWeeklySpendCap(seedStore, sunClock, {
+   tier: 'free',
+   provider: 'gemini',
+   model: 'gemini-3.8-flash',
+   estimatedUsd: 100,
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(freeRes.reservedUsd).toBe(0);
+
+  // Reserve $1.20 on a $2.00 cap.
+  const r1 = reserveWeeklySpendCap(seedStore, sunClock, {
+   tier: 'byok_payg',
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   estimatedUsd: 1.2,
+   ttlMs: 60_000,
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(r1.reservedUsd).toBe(1.2);
+  expect(r1.activeReservedUsd).toBe(1.2);
+  expect(r1.weekKey).toBe('2026-W51');
+  await seedStore.flush();
+
+  // A second concurrent reservation for $1.00 MUST fail (1.20 + 1.00 > 2.00).
+  expect(() =>
+   reserveWeeklySpendCap(seedStore, sunClock, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    model: 'gpt-6.2-sol',
+    estimatedUsd: 1.0,
+    timeZone: 'Asia/Kolkata'
+   })
+  ).toThrow(AppError);
+
+  // A smaller reservation for $0.80 succeeds (1.20 + 0.80 == 2.00).
+  const r2 = reserveWeeklySpendCap(seedStore, sunClock, {
+   tier: 'byok_payg',
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   estimatedUsd: 0.8,
+   ttlMs: 60_000,
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(r2.activeReservedUsd).toBe(2);
+  await seedStore.flush();
+
+  // Now simulate two concurrent workers loading the same snapshot to reconcile r1 and r2.
+  const workerA = await EdgeD1Store.load(db, 'tenant-res', sunClock);
+  const workerB = await EdgeD1Store.load(db, 'tenant-res', sunClock);
+
+  // Worker A reconciles r1 with actual spend $0.50 (lower than $1.20 reserved) and flushes first.
+  const recA = reconcileWeeklySpendCap(workerA, sunClock, {
+   reservationId: r1.reservationId,
+   weekKey: r1.weekKey,
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   usage: { promptTokens: 200_000, completionTokens: 0, totalTokens: 200_000 }, // $0.50
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(recA.releasedReservationId).toBe(r1.reservationId);
+  expect(recA.releasedUsd).toBe(1.2);
+  expect(recA.estimatedCostUsd).toBe(0.5);
+  expect(recA.weeklySpendUsd).toBe(0.5);
+  expect(recA.activeReservedUsd).toBe(0.8);
+  await workerA.flush();
+
+  // Worker B reconciles r2 as releaseOnly (failed upstream call), hits VERSION_CONFLICT, reloads, and retries!
+  reconcileWeeklySpendCap(workerB, sunClock, {
+   reservationId: r2.reservationId,
+   weekKey: r2.weekKey,
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   releaseOnly: true,
+   timeZone: 'Asia/Kolkata'
+  });
+  await expect(workerB.flush()).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+
+  await workerB.reload();
+  const recBRetry = reconcileWeeklySpendCap(workerB, sunClock, {
+   reservationId: r2.reservationId,
+   weekKey: r2.weekKey,
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   releaseOnly: true,
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(recBRetry.releasedReservationId).toBe(r2.reservationId);
+  expect(recBRetry.activeReservedUsd).toBe(0);
+  expect(recBRetry.weeklySpendUsd).toBe(0.5); // Worker A's spend preserved!
+  await workerB.flush();
+
+  // Cross-week rollover: reserve on Sunday 23:59 IST, reconcile on Monday 00:00 IST.
+  const crossWeekStore = await EdgeD1Store.load(db, 'tenant-res', sunClock);
+  const crossRes = reserveWeeklySpendCap(crossWeekStore, sunClock, {
+   tier: 'byok_payg',
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   estimatedUsd: 1.0,
+   ttlMs: 120_000,
+   timeZone: 'Asia/Kolkata'
+  });
+  await crossWeekStore.flush();
+
+  const monStore = await EdgeD1Store.load(db, 'tenant-res', monClock);
+  const crossRec = reconcileWeeklySpendCap(monStore, monClock, {
+   reservationId: crossRes.reservationId,
+   weekKey: crossRes.weekKey,
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   tier: 'byok_payg',
+   usage: { promptTokens: 100_000, completionTokens: 0, totalTokens: 100_000 }, // $0.25
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(crossRec.weekKey).toBe('2026-W52');
+  expect(crossRec.releasedReservationId).toBe(crossRes.reservationId);
+  expect(crossRec.weeklySpendUsd).toBe(0.25);
+  await monStore.flush();
+
+  // Expired reservation is automatically reclaimed and does not block subsequent calls.
+  const expStart = makeClock('2026-12-21T10:00:00.000Z');
+  const expLater = makeClock('2026-12-21T10:02:00.000Z');
+  const expStore = await EdgeD1Store.load(db, 'tenant-res', expStart);
+  reserveWeeklySpendCap(expStore, expStart, {
+   tier: 'byok_payg',
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   estimatedUsd: 1.75,
+   ttlMs: 60_000,
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(() =>
+   reserveWeeklySpendCap(expStore, expStart, {
+    tier: 'byok_payg',
+    provider: 'openai',
+    model: 'gpt-6.2-sol',
+    estimatedUsd: 0.5,
+    timeZone: 'Asia/Kolkata'
+   })
+  ).toThrow(AppError);
+  // After 2 minutes (> 60s TTL), hold expired so new reservation succeeds!
+  const afterExpiry = reserveWeeklySpendCap(expStore, expLater, {
+   tier: 'byok_payg',
+   provider: 'openai',
+   model: 'gpt-6.2-sol',
+   estimatedUsd: 1.0,
+   timeZone: 'Asia/Kolkata'
+  });
+  expect(afterExpiry.activeReservedUsd).toBe(1.0);
  });
 });

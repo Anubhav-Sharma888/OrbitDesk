@@ -16,6 +16,9 @@
 import {
  AppError,
  type Activity,
+ type AiBillingTier,
+ type AiProviderId,
+ type AiUsage,
  type Capability,
  type Category,
  type Clock,
@@ -37,6 +40,7 @@ import { DraftService } from '../conversations/drafts.js';
 import { RoutingService, normalizeDecision } from '../routing/rules.js';
 import { dueTimes, managedEventId } from '../routing/reconcile.js';
 import { sourceKey } from '../tasks/correlate.js';
+import type { CalendarTime } from '../providers/google-calendar.js';
 import {
  AI_MODEL_PATTERN,
  PROVIDER_CATALOG,
@@ -48,8 +52,15 @@ import {
  type AiMessage,
  type AiToolDefinition
 } from '../ai/provider.js';
-import type { AiProviderId } from '../shared/contracts.js';
-import { EdgeD1Store, randomToken, sha256Hex } from '../edge/d1-store.js';
+import { EdgeD1Store, EdgeSecretVault, randomToken, sha256Hex } from '../edge/d1-store.js';
+import { MAX_RAW_ATTACHMENT_BYTES } from '../edge/attachments.js';
+import {
+ loadTenantAiKeyMap,
+ scrubSecretList,
+ type StoredTenantAiKeyRecord
+} from '../edge/ai-keys.js';
+import { assertWithinWeeklySpendCap, recordAiUsageEvent } from '../edge/ai-usage.js';
+import { computeNextRoutineRunIso, listRoutines, saveRoutine } from '../edge/routines.js';
 import {
  appendSheetRowAsync,
  callUniversalAiAsync,
@@ -59,9 +70,15 @@ import {
  getDocTextAsync,
  getSheetValuesAsync,
  getSlidesTextAsync,
+ listCalendarEventsLiveAsync,
  listCalendarsAsync,
+ listClassroomLiveAsync,
+ listGmailMessagesLiveAsync,
  listTaskListsAsync,
  listTasksAsync,
+ patchCalendarEventLiveAsync,
+ readGmailAttachmentAsync,
+ readGmailMessageLiveAsync,
  searchContactsAsync,
  searchDriveFilesAsync,
  syncClassroomAsync,
@@ -191,7 +208,7 @@ async function resolveAuthorizedGrant(
  ctx: ToolContext,
  connectionIdArg: unknown,
  requiredAnyOf: Capability[]
-): Promise<{ connectionId: string; accessToken: string }> {
+): Promise<{ connectionId: string; accessToken: string; email: string }> {
  let connectionId = typeof connectionIdArg === 'string' && connectionIdArg.trim() ? connectionIdArg.trim() : '';
  if (!connectionId) {
   const active = ctx.store
@@ -217,7 +234,147 @@ async function resolveAuthorizedGrant(
    `This Google connection is missing required permission: ${requiredAnyOf.join(' or ')}.`
   );
  }
- return { connectionId, accessToken };
+ return { connectionId, accessToken, email: grant.email };
+}
+
+function resolveTargetConnections(
+ ctx: ToolContext,
+ connectionIdArg: unknown,
+ connectionIdsArg: unknown,
+ requiredAnyOf: Capability[]
+): ConnectionView[] {
+ const active = ctx.store
+  .list<ConnectionView>('edge_connections')
+  .map(r => r.data)
+  .filter(c => c.status === 'active' && !c.paused);
+ const requestedIds: string[] = [];
+ if (typeof connectionIdArg === 'string' && connectionIdArg.trim()) {
+  requestedIds.push(connectionIdArg.trim());
+ } else if (Array.isArray(connectionIdsArg)) {
+  for (const v of connectionIdsArg) {
+   if (typeof v === 'string' && v.trim()) requestedIds.push(v.trim());
+  }
+ }
+ const uniqueRequested = [...new Set(requestedIds)];
+ if (uniqueRequested.length > 0) {
+  const byId = new Map(active.map(c => [c.id, c]));
+  const matched: ConnectionView[] = [];
+  for (const id of uniqueRequested) {
+   const found = byId.get(id);
+   if (!found) {
+    throw new AppError('NO_CONNECTION', `Connection "${id}" is not active for this tenant.`);
+   }
+   if (!found.capabilities.some(cap => requiredAnyOf.includes(cap))) {
+    throw new AppError(
+     'CAPABILITY_REQUIRED',
+     `Connection "${id}" is missing required permission: ${requiredAnyOf.join(' or ')}.`
+    );
+   }
+   matched.push(found);
+  }
+  return matched;
+ }
+ const matching = active.filter(c => c.capabilities.some(cap => requiredAnyOf.includes(cap)));
+ if (matching.length === 0) {
+  throw new AppError(
+   'CAPABILITY_REQUIRED',
+   `Connect or re-authorize a Google account with ${requiredAnyOf.join(' or ')} permission first.`
+  );
+ }
+ return matching;
+}
+
+function normalizeCalendarTimeInput(raw: unknown, defaultTimeZone: string): CalendarTime | undefined {
+ if (typeof raw === 'string') {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+   ? { date: trimmed }
+   : { dateTime: trimmed, timeZone: defaultTimeZone };
+ }
+ if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+  const obj = raw as Record<string, unknown>;
+  const out: CalendarTime = {};
+  if (typeof obj.date === 'string' && obj.date.trim()) out.date = obj.date.trim();
+  if (typeof obj.dateTime === 'string' && obj.dateTime.trim()) out.dateTime = obj.dateTime.trim();
+  if (typeof obj.timeZone === 'string' && obj.timeZone.trim()) out.timeZone = obj.timeZone.trim();
+  if (out.dateTime && !out.timeZone) out.timeZone = defaultTimeZone;
+  if (out.date || out.dateTime) return out;
+ }
+ return undefined;
+}
+
+function isServerEnvAiAllowed(env: EdgeEnv, tenantEmail?: string): boolean {
+ if (env.ORBITDESK_MODE !== 'beta_multi_tenant') return true;
+ if (!tenantEmail) return true;
+ const owner = typeof env.OWNER_EMAIL === 'string' ? env.OWNER_EMAIL.trim().toLowerCase() : '';
+ if (!owner) return false;
+ return tenantEmail.trim().toLowerCase() === owner;
+}
+
+function classifyAiErrorStatus(err: unknown): '429' | '503' | 'error' {
+ if (err instanceof AppError) {
+  if (err.code === 'AI_RATE_LIMITED' || /\bHTTP 429\b/i.test(err.message)) return '429';
+  if (err.code === 'AI_UNAVAILABLE' && /\bHTTP 503\b/i.test(err.message)) return '503';
+ }
+ return 'error';
+}
+
+function sumAiUsage(a: AiUsage | undefined, b: AiUsage | undefined): AiUsage | undefined {
+ if (!b) return a;
+ const bPrompt = Math.max(0, Math.floor(Number.isFinite(b.promptTokens) ? b.promptTokens : 0));
+ const bCompletion = Math.max(0, Math.floor(Number.isFinite(b.completionTokens) ? b.completionTokens : 0));
+ const bTotal = Math.max(0, Math.floor(Number.isFinite(b.totalTokens) ? b.totalTokens : 0));
+ const bThoughts =
+  b.thoughtsTokens !== undefined && Number.isFinite(b.thoughtsTokens)
+   ? Math.max(0, Math.floor(b.thoughtsTokens))
+   : undefined;
+ if (!a) {
+  return {
+   promptTokens: bPrompt,
+   completionTokens: bCompletion,
+   totalTokens: bTotal,
+   ...(bThoughts !== undefined ? { thoughtsTokens: bThoughts } : {})
+  };
+ }
+ const hasThoughts = a.thoughtsTokens !== undefined || bThoughts !== undefined;
+ return {
+  promptTokens: a.promptTokens + bPrompt,
+  completionTokens: a.completionTokens + bCompletion,
+  totalTokens: a.totalTokens + bTotal,
+  ...(hasThoughts ? { thoughtsTokens: (a.thoughtsTokens ?? 0) + (bThoughts ?? 0) } : {})
+ };
+}
+
+function collectScrubSecrets(
+ env: EdgeEnv,
+ tenantAiKeys?: Partial<Record<AiProviderId, StoredTenantAiKeyRecord>>
+): Set<string> {
+ const secrets = new Set<string>();
+ if (typeof env.GOOGLE_CLIENT_SECRET === 'string' && env.GOOGLE_CLIENT_SECRET.length >= 6) {
+  secrets.add(env.GOOGLE_CLIENT_SECRET);
+ }
+ if (typeof env.ORBITDESK_MASTER_KEY === 'string' && env.ORBITDESK_MASTER_KEY.length >= 6) {
+  secrets.add(env.ORBITDESK_MASTER_KEY);
+ }
+ const envMap = env as unknown as Record<string, unknown>;
+ const getEnv = (k: string): string | undefined =>
+  typeof envMap[k] === 'string' && (envMap[k] as string).trim() ? (envMap[k] as string).trim() : undefined;
+ for (const id of PROVIDER_IDS) {
+  const meta = PROVIDER_CATALOG[id];
+  const prefix = id === 'custom' ? 'AI' : id.toUpperCase();
+  const rawList = parseApiKeyPool(
+   id === 'custom' ? getEnv('AI_API_KEY') : getEnv(meta.keyProperty),
+   id === 'custom' ? getEnv('AI_API_KEYS') : getEnv(`${prefix}_API_KEYS`),
+   [getEnv(`${prefix}_API_KEY_2`), getEnv(`${prefix}_API_KEY_3`)]
+  );
+  for (const k of rawList) secrets.add(k);
+  const vk = tenantAiKeys?.[id]?.apiKeys;
+  if (vk) {
+   for (const k of vk) secrets.add(k);
+  }
+ }
+ return secrets;
 }
 
 function createEdgeIds(): Ids {
@@ -341,7 +498,7 @@ function buildSummary(ctx: ToolContext) {
  };
 }
 
-// Explicit allowlist of 21 live remote tools. There is deliberately NO send_email / draft.send tool!
+// Explicit allowlist of 40 live remote tools. There is deliberately NO send_email / draft.send tool!
 export const REMOTE_TOOLS: RemoteToolDef[] = [
  {
   name: 'orbitdesk_workspace_summary',
@@ -703,7 +860,13 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     .list<CalendarView>('calendars')
     .map(r => r.data)
     .find(c => c.connectionId === connectionId && c.id === calendarId);
-   if (cached && (!cached.writable || !['owner', 'writer'].includes(cached.accessRole))) {
+   if (!cached) {
+    throw new AppError(
+     'CALENDAR_UNWRITABLE',
+     'Calendar permissions not verified yet. Run Sync first to verify writable calendars.'
+    );
+   }
+   if (!cached.writable || !['owner', 'writer'].includes(cached.accessRole)) {
     throw new AppError(
      'CALENDAR_UNWRITABLE',
      `Refused write to read-only calendar "${cached.summary || calendarId}" (accessRole=${cached.accessRole})`
@@ -1024,20 +1187,71 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    if (!settings.aiEnabled || !settings.aiConsent) {
     throw new AppError('AI_DISABLED', 'Enable AI and explicit aiConsent in OrbitDesk settings first');
    }
+   let tenantAiKeys: Partial<Record<AiProviderId, StoredTenantAiKeyRecord>> = {};
+   if (typeof ctx.env.ORBITDESK_MASTER_KEY === 'string' && ctx.env.ORBITDESK_MASTER_KEY.trim()) {
+    try {
+     const vault = new EdgeSecretVault(ctx.env.DB, ctx.tenant.tenantId, ctx.env.ORBITDESK_MASTER_KEY);
+     tenantAiKeys = await loadTenantAiKeyMap(vault);
+    } catch {
+     tenantAiKeys = {};
+    }
+   }
+   const envAllowed = isServerEnvAiAllowed(ctx.env, ctx.tenant.email);
    const envMap = ctx.env as unknown as Record<string, unknown>;
-   const getEnv = (k: string): string | undefined => (typeof envMap[k] === 'string' && (envMap[k] as string).trim() ? (envMap[k] as string).trim() : undefined);
-   const envProvider = getEnv('AI_PROVIDER');
+   const getEnv = (k: string): string | undefined =>
+    typeof envMap[k] === 'string' && (envMap[k] as string).trim() ? (envMap[k] as string).trim() : undefined;
+   const envProvider = envAllowed ? getEnv('AI_PROVIDER') : undefined;
    const primaryProvider: AiProviderId = isAiProviderId(settings.aiProvider)
     ? settings.aiProvider
     : isAiProviderId(envProvider)
       ? envProvider
       : 'gemini';
-   const requestedTier = settings.aiBillingTier === 'byok_payg' || settings.aiBillingTier === 'free'
-    ? settings.aiBillingTier
-    : (getEnv('AI_BILLING_TIER') === 'byok_payg' ? 'byok_payg' : (PROVIDER_CATALOG[primaryProvider].supportsFreeTier ? 'free' : 'byok_payg'));
+   const requestedTier: AiBillingTier =
+    settings.aiBillingTier === 'byok_payg' || settings.aiBillingTier === 'free'
+     ? settings.aiBillingTier
+     : tenantAiKeys[primaryProvider]?.tier
+       ? tenantAiKeys[primaryProvider]!.tier
+       : envAllowed && getEnv('AI_BILLING_TIER') === 'byok_payg'
+         ? 'byok_payg'
+         : PROVIDER_CATALOG[primaryProvider].supportsFreeTier
+           ? 'free'
+           : 'byok_payg';
 
    const resolveCandidate = (id: AiProviderId, isPrimary: boolean) => {
     const meta = PROVIDER_CATALOG[id];
+    const vaultRecord = tenantAiKeys[id];
+    if (vaultRecord && vaultRecord.apiKeys.length > 0) {
+     const tierConfirmed =
+      requestedTier === 'byok_payg' ? vaultRecord.paygConfirmed : vaultRecord.freePlanConfirmed;
+     const model =
+      (isPrimary && settings.aiModel ? settings.aiModel : undefined) ??
+      vaultRecord.model ??
+      meta.defaultModel;
+     return {
+      id,
+      apiKeys: vaultRecord.apiKeys,
+      baseUrl: vaultRecord.baseUrl,
+      model,
+      freeConfirmed: vaultRecord.freePlanConfirmed,
+      paygConfirmed: vaultRecord.paygConfirmed,
+      tierConfirmed,
+      source: 'user_vault' as const,
+      meta
+     };
+    }
+    if (!envAllowed) {
+     return {
+      id,
+      apiKeys: [] as string[],
+      baseUrl: undefined,
+      model: (isPrimary && settings.aiModel ? settings.aiModel : undefined) ?? meta.defaultModel,
+      freeConfirmed: false,
+      paygConfirmed: false,
+      tierConfirmed: false,
+      source: 'none' as const,
+      meta
+     };
+    }
     const prefix = id === 'custom' ? 'AI' : id.toUpperCase();
     const unifiedAllowed = id === 'custom' || envProvider === id;
     const single = id === 'custom' ? undefined : getEnv(meta.keyProperty);
@@ -1052,30 +1266,55 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
      const rawUrl = getEnv('AI_BASE_URL');
      if (rawUrl) { try { baseUrl = validateCustomBaseUrl(rawUrl); } catch { baseUrl = undefined; } }
     }
-    const freeConfirmed = getEnv(`${prefix}_FREE_PLAN_CONFIRMED`) === 'true' || (unifiedAllowed && getEnv('AI_FREE_PLAN_CONFIRMED') === 'true');
-    const paygConfirmed = getEnv(`${prefix}_PAYG_CONFIRMED`) === 'true' || (unifiedAllowed && getEnv('AI_PAYG_CONFIRMED') === 'true');
+    const freeConfirmed =
+     getEnv(`${prefix}_FREE_PLAN_CONFIRMED`) === 'true' ||
+     (unifiedAllowed && getEnv('AI_FREE_PLAN_CONFIRMED') === 'true');
+    const paygConfirmed =
+     getEnv(`${prefix}_PAYG_CONFIRMED`) === 'true' ||
+     (unifiedAllowed && getEnv('AI_PAYG_CONFIRMED') === 'true');
     const tierConfirmed = requestedTier === 'byok_payg' ? paygConfirmed : freeConfirmed;
-    const model = (isPrimary && settings.aiModel ? settings.aiModel : undefined) ?? getEnv(`${prefix}_MODEL`) ?? (unifiedAllowed ? getEnv('AI_MODEL') : undefined) ?? meta.defaultModel;
-    return { id, apiKeys, baseUrl, model, freeConfirmed, paygConfirmed, tierConfirmed, meta };
+    const model =
+     (isPrimary && settings.aiModel ? settings.aiModel : undefined) ??
+     getEnv(`${prefix}_MODEL`) ??
+     (unifiedAllowed ? getEnv('AI_MODEL') : undefined) ??
+     meta.defaultModel;
+    return {
+     id,
+     apiKeys,
+     baseUrl,
+     model,
+     freeConfirmed,
+     paygConfirmed,
+     tierConfirmed,
+     source: apiKeys.length > 0 ? ('server_env' as const) : ('none' as const),
+     meta
+    };
    };
 
    const primary = resolveCandidate(primaryProvider, true);
    if (primary.apiKeys.length === 0 || (primary.id === 'custom' && !primary.baseUrl)) {
     throw new AppError(
      'AI_UNCONFIGURED',
-     `Configure ${primary.meta.keyProperty}${primary.id === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} as an edge secret to run the AI agent`
+     `Save a key in Settings (Encrypted Vault) or configure ${primary.meta.keyProperty}${primary.id === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} as an edge secret to run the AI agent`
     );
    }
    if (!primary.tierConfirmed) {
     throw new AppError(
      'AI_DISABLED',
      requestedTier === 'byok_payg'
-      ? `Set ${primary.id === 'custom' ? 'AI' : primary.id.toUpperCase()}_PAYG_CONFIRMED=true to confirm personal BYOK pay-as-you-go billing`
-      : `Set ${primary.id === 'custom' ? 'AI' : primary.id.toUpperCase()}_FREE_PLAN_CONFIRMED=true to confirm an eligible free plan`
+      ? `Confirm personal BYOK pay-as-you-go billing in Settings or set ${primary.id === 'custom' ? 'AI' : primary.id.toUpperCase()}_PAYG_CONFIRMED=true`
+      : `Confirm an eligible free plan in Settings or set ${primary.id === 'custom' ? 'AI' : primary.id.toUpperCase()}_FREE_PLAN_CONFIRMED=true`
     );
    }
 
-   const fallbackIds = (getEnv('AI_FALLBACK_PROVIDERS') ?? '')
+   // Enforce weekly paid spending cap before invoking any model.
+   assertWithinWeeklySpendCap(ctx.store, ctx.clock, {
+    tier: requestedTier,
+    timeZone: settings.timeZone,
+    provider: primary.id
+   });
+
+   const fallbackIds = (envAllowed ? getEnv('AI_FALLBACK_PROVIDERS') ?? '' : '')
     .split(',')
     .map(s => s.trim().toLowerCase())
     .filter((s): s is AiProviderId => isAiProviderId(s) && s !== primary.id);
@@ -1087,6 +1326,7 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
      .filter(c => c.apiKeys.length > 0 && (c.id !== 'custom' || Boolean(c.baseUrl)) && c.tierConfirmed)
    ];
 
+   // Live read tools + task/draft helpers (strictly NO email-send, NO unapproved calendar/routine mutation).
    const allowedSubTools = new Set([
     'orbitdesk_workspace_summary',
     'orbitdesk_list_tasks',
@@ -1094,8 +1334,15 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     'orbitdesk_list_calendars',
     'orbitdesk_create_task',
     'orbitdesk_complete_task',
-    'orbitdesk_create_reply_draft'
+    'orbitdesk_create_reply_draft',
+    'gmail_list_live',
+    'gmail_read_live',
+    'gmail_read_attachment',
+    'classroom_list_live',
+    'calendar_list_events_live',
+    'schedule_task_list'
    ]);
+   const scrubSecrets = collectScrubSecrets(ctx.env, tenantAiKeys);
    const toolDefs: AiToolDefinition[] = REMOTE_TOOLS.filter(t => allowedSubTools.has(t.name)).map(t => ({
     name: t.name,
     description: t.description,
@@ -1108,8 +1355,14 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    const toolTraces: { tool: string; status: 'ok' | 'error' }[] = [];
    let usedProvider: AiProviderId = primary.id;
    let usedModel = primary.model;
+   let totalUsage: AiUsage | undefined;
 
    for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
+    assertWithinWeeklySpendCap(ctx.store, ctx.clock, {
+     tier: requestedTier,
+     timeZone: settings.timeZone,
+     provider: usedProvider
+    });
     let turn;
     let lastErr: unknown;
     for (let i = 0; i < candidates.length; i++) {
@@ -1130,16 +1383,44 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
       });
       usedProvider = cand.id;
       usedModel = cand.model;
+      totalUsage = sumAiUsage(totalUsage, turn.usage);
+      recordAiUsageEvent(ctx.store, ctx.clock, {
+       provider: turn.provider,
+       model: turn.model,
+       tier: requestedTier,
+       usage: turn.usage,
+       status: 'ok',
+       timeZone: settings.timeZone
+      });
       break;
      } catch (err) {
+      recordAiUsageEvent(ctx.store, ctx.clock, {
+       provider: cand.id,
+       model: cand.model,
+       tier: requestedTier,
+       status: classifyAiErrorStatus(err),
+       timeZone: settings.timeZone
+      });
       lastErr = err;
-      if (!isRetryableQuotaError(err) || i === candidates.length - 1) throw err;
+      if (!isRetryableQuotaError(err) || i === candidates.length - 1) {
+       if (err instanceof AppError) {
+        throw new AppError(err.code, scrubSecretList(err.message, scrubSecrets), err.retryAfterSeconds);
+       }
+       throw err;
+      }
      }
     }
     if (!turn) throw lastErr ?? new AppError('AI_UNAVAILABLE', 'AI is unavailable');
     messages.push({ role: 'assistant', content: turn.text, ...(turn.toolCalls.length ? { toolCalls: turn.toolCalls } : {}) });
     if (!turn.toolCalls.length) {
-     return { text: turn.text, model: turn.model, provider: turn.provider, roundsUsed: round + 1, toolTraces };
+     return {
+      text: scrubSecretList(turn.text, scrubSecrets),
+      model: turn.model,
+      provider: turn.provider,
+      roundsUsed: round + 1,
+      toolTraces,
+      ...(totalUsage ? { usage: totalUsage } : {})
+     };
     }
     for (const call of turn.toolCalls) {
      const sub = REMOTE_TOOLS.find(t => t.name === call.name && allowedSubTools.has(t.name));
@@ -1153,6 +1434,16 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
       });
       continue;
      }
+     if (!hasScope(ctx.tenant, sub.scope)) {
+      toolTraces.push({ tool: call.name, status: 'error' });
+      messages.push({
+       role: 'tool',
+       toolCallId: call.id,
+       name: call.name,
+       content: JSON.stringify({ ok: false, error: `INSUFFICIENT_SCOPE: ${sub.scope} required` })
+      });
+      continue;
+     }
      try {
       const output = await sub.run(ctx, call.args);
       toolTraces.push({ tool: call.name, status: 'ok' });
@@ -1160,15 +1451,16 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
        role: 'tool',
        toolCallId: call.id,
        name: call.name,
-       content: JSON.stringify({ ok: true, result: output }).slice(0, 8000)
+       content: scrubSecretList(JSON.stringify({ ok: true, result: output }), scrubSecrets).slice(0, 8000)
       });
      } catch (e) {
       toolTraces.push({ tool: call.name, status: 'error' });
+      const errMsg = e instanceof AppError ? e.message : 'Tool failed';
       messages.push({
        role: 'tool',
        toolCallId: call.id,
        name: call.name,
-       content: JSON.stringify({ ok: false, error: e instanceof AppError ? e.message : 'Tool failed' })
+       content: JSON.stringify({ ok: false, error: scrubSecretList(errMsg, scrubSecrets) })
       });
      }
     }
@@ -1178,7 +1470,8 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     model: usedModel,
     provider: usedProvider,
     roundsUsed: MAX_AGENT_ROUNDS,
-    toolTraces
+    toolTraces,
+    ...(totalUsage ? { usage: totalUsage } : {})
    };
   }
  },
@@ -1575,6 +1868,513 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
    });
    return { connectionId, readOnly: true, untrustedExternalData: true, slides };
   }
+ },
+ // --- Live Workspace & Scheduled Task Parity Tools ---
+ {
+  name: 'gmail_list_live',
+  scope: 'orbitdesk:read',
+  description:
+   'List recent or matching Gmail messages live across authorized accounts (metadata only: subject, sender, date, snippet — no full body; untrusted external data).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    q: { type: 'string' },
+    limit: { type: 'integer', minimum: 1, maximum: 20 },
+    connectionId: { type: 'string' },
+    connectionIds: { type: 'array', items: { type: 'string' } }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const q = typeof args.q === 'string' && args.q.trim() ? args.q.trim() : undefined;
+   const requestedLimit = Math.max(1, Math.min(Math.floor(Number(args.limit) || 10), 20));
+   const targets = resolveTargetConnections(ctx, args.connectionId, args.connectionIds, ['mail.read']);
+   const perAccountLimit =
+    targets.length <= 1
+     ? requestedLimit
+     : Math.max(2, Math.min(Math.ceil(requestedLimit / targets.length) + 2, requestedLimit, 10));
+   const accountsChecked: string[] = [];
+   const errors: { connectionId: string; email: string; error: string }[] = [];
+
+   const perAccount = await Promise.all(
+    targets.map(async acc => {
+     try {
+      const { accessToken } = await getGoogleAccessToken(ctx.env, ctx.tenant.tenantId, acc.id, {
+       fetchImpl: ctx.fetchImpl,
+       now: () => ctx.nowMs
+      });
+      const msgs = await listGmailMessagesLiveAsync({
+       accessToken,
+       connectionId: acc.id,
+       accountEmail: acc.email,
+       q,
+       limit: perAccountLimit,
+       format: 'metadata',
+       fetchImpl: ctx.fetchImpl
+      });
+      accountsChecked.push(acc.email);
+      return msgs;
+     } catch (err) {
+      errors.push({
+       connectionId: acc.id,
+       email: acc.email,
+       error: err instanceof AppError ? err.message : 'Gmail list failed'
+      });
+      return [];
+     }
+    })
+   );
+   const messages = perAccount
+    .flat()
+    .sort((a, b) => b.internalDateMs - a.internalDateMs)
+    .slice(0, requestedLimit);
+   return {
+    messages,
+    count: messages.length,
+    accountsChecked,
+    ...(errors.length ? { errors } : {}),
+    untrustedExternalData: true
+   };
+  }
+ },
+ {
+  name: 'gmail_read_live',
+  scope: 'orbitdesk:read',
+  description:
+   'Read a full Gmail message and its attachment manifest live from an authorized account (untrusted external data).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    messageId: { type: 'string' }
+   },
+   required: ['messageId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const messageId = String(args.messageId ?? '').trim();
+   if (!messageId) throw new AppError('INVALID_INPUT', 'messageId is required.');
+   const { connectionId, accessToken, email } = await resolveAuthorizedGrant(ctx, args.connectionId, ['mail.read']);
+   const message = await readGmailMessageLiveAsync({
+    accessToken,
+    connectionId,
+    accountEmail: email,
+    messageId,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { ...message, untrustedExternalData: true };
+  }
+ },
+ {
+  name: 'gmail_read_attachment',
+  scope: 'orbitdesk:read',
+  description:
+   'Fetch and decode a Gmail attachment live within strict 2 MB raw / 24 KB text caps. Binary/media attachments return metadata only over MCP; all content is marked untrustedExternalData.',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    messageId: { type: 'string' },
+    attachmentId: { type: 'string' },
+    filename: { type: 'string' },
+    mimeType: { type: 'string' },
+    size: { type: 'integer', minimum: 0 }
+   },
+   required: ['messageId', 'attachmentId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const messageId = String(args.messageId ?? '').trim();
+   const attachmentId = String(args.attachmentId ?? '').trim();
+   if (!messageId || !attachmentId) {
+    throw new AppError('INVALID_INPUT', 'messageId and attachmentId are required.');
+   }
+   const filename = typeof args.filename === 'string' && args.filename.trim() ? args.filename.trim() : 'attachment';
+   const mimeType =
+    typeof args.mimeType === 'string' && args.mimeType.trim() ? args.mimeType.trim() : 'application/octet-stream';
+   if (typeof args.size === 'number' && Number.isFinite(args.size) && args.size > MAX_RAW_ATTACHMENT_BYTES) {
+    throw new AppError('ATTACHMENT_TOO_LARGE', 'Attachment exceeds the 2 MB limit');
+   }
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, ['mail.read']);
+   const decoded = await readGmailAttachmentAsync({
+    accessToken,
+    messageId,
+    attachmentId,
+    mimeType,
+    filename,
+    // MCP responses are JSON text; never inline raw binary base64 payloads over MCP.
+    multimodalSupported: false,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, ...decoded, untrustedExternalData: true };
+  }
+ },
+ {
+  name: 'classroom_list_live',
+  scope: 'orbitdesk:read',
+  description:
+   'List active Google Classroom courses, coursework, due dates, materials, and submission status live (strictly read-only GET; untrusted external data).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    courseQuery: { type: 'string' },
+    maxCourses: { type: 'integer', minimum: 1, maximum: 10 },
+    connectionId: { type: 'string' },
+    connectionIds: { type: 'array', items: { type: 'string' } }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const targets = resolveTargetConnections(ctx, args.connectionId, args.connectionIds, ['classroom.read']);
+   const requestedMaxCourses = Math.max(1, Math.min(Math.floor(Number(args.maxCourses) || 5), 10));
+   const perAccountMaxCourses =
+    targets.length > 1
+     ? Math.min(requestedMaxCourses, Math.max(1, Math.floor(6 / targets.length)))
+     : Math.min(requestedMaxCourses, 6);
+   const courseQuery =
+    typeof args.courseQuery === 'string' && args.courseQuery.trim() ? args.courseQuery.trim() : undefined;
+   const accountsChecked: string[] = [];
+   const errors: { connectionId: string; email: string; error: string }[] = [];
+
+   const perAccount = await Promise.all(
+    targets.map(async acc => {
+     try {
+      const { accessToken } = await getGoogleAccessToken(ctx.env, ctx.tenant.tenantId, acc.id, {
+       fetchImpl: ctx.fetchImpl,
+       now: () => ctx.nowMs
+      });
+      const items = await listClassroomLiveAsync({
+       accessToken,
+       connectionId: acc.id,
+       maxCourses: perAccountMaxCourses,
+       maxCourseworkPerCourse: 15,
+       courseQuery,
+       fetchImpl: ctx.fetchImpl
+      });
+      accountsChecked.push(acc.email);
+      return items;
+     } catch (err) {
+      errors.push({
+       connectionId: acc.id,
+       email: acc.email,
+       error: err instanceof AppError ? err.message : 'Classroom list failed'
+      });
+      return [];
+     }
+    })
+   );
+   const items = perAccount.flat();
+   return {
+    items,
+    count: items.length,
+    accountsChecked,
+    ...(errors.length ? { errors } : {}),
+    readOnly: true,
+    untrustedExternalData: true
+   };
+  }
+ },
+ {
+  name: 'calendar_list_events_live',
+  scope: 'orbitdesk:read',
+  description:
+   'List live events on a Google Calendar within an authorized account (requires calendar.read or calendar.write; untrusted external data).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    calendarId: { type: 'string' },
+    timeMin: { type: 'string' },
+    timeMax: { type: 'string' },
+    query: { type: 'string' },
+    limit: { type: 'integer', minimum: 1, maximum: 100 }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const { connectionId, accessToken } = await resolveAuthorizedGrant(ctx, args.connectionId, [
+    'calendar.read',
+    'calendar.write'
+   ]);
+   const calendarId =
+    typeof args.calendarId === 'string' && args.calendarId.trim() ? args.calendarId.trim() : 'primary';
+   const events = await listCalendarEventsLiveAsync({
+    accessToken,
+    connectionId,
+    calendarId,
+    ...(typeof args.timeMin === 'string' ? { timeMin: args.timeMin } : {}),
+    ...(typeof args.timeMax === 'string' ? { timeMax: args.timeMax } : {}),
+    ...(typeof args.query === 'string' ? { query: args.query } : {}),
+    ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+    fetchImpl: ctx.fetchImpl
+   });
+   return { connectionId, calendarId, events, count: events.length, untrustedExternalData: true };
+  }
+ },
+ {
+  name: 'calendar_upsert_event_live',
+  scope: 'orbitdesk:write',
+  description:
+   'Create a new managed event or update an existing manual event on an explicitly cached WRITABLE Google Calendar. Fails closed on uncached/read-only calendars and rejects guests, conferencing, or recurrence.',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    calendarId: { type: 'string' },
+    eventId: { type: 'string' },
+    etag: { type: 'string' },
+    summary: { type: 'string' },
+    description: { type: 'string' },
+    start: {
+     type: ['object', 'string'],
+     properties: {
+      date: { type: 'string' },
+      dateTime: { type: 'string' },
+      timeZone: { type: 'string' }
+     }
+    },
+    end: {
+     type: ['object', 'string'],
+     properties: {
+      date: { type: 'string' },
+      dateTime: { type: 'string' },
+      timeZone: { type: 'string' }
+     }
+    },
+    timeZone: { type: 'string' }
+   },
+   required: ['connectionId', 'calendarId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const connectionId = String(args.connectionId ?? '').trim();
+   const calendarId = String(args.calendarId ?? '').trim();
+   if (!connectionId || !calendarId) {
+    throw new AppError('INVALID_INPUT', 'connectionId and calendarId are required.');
+   }
+   if (args.attendees || args.conferenceData != null || args.recurrence || args.recurringEventId) {
+    throw new AppError('UNSUPPORTED_EVENT', 'Calendar writes cannot add guests, conferencing or recurrence.');
+   }
+   // Strictly fail closed on uncached or read-only calendars BEFORE calling Google API.
+   const storedCal = ctx.store
+    .list<CalendarView>('calendars')
+    .map(r => r.data)
+    .find(c => c.connectionId === connectionId && c.id === calendarId);
+   if (!storedCal) {
+    throw new AppError(
+     'CALENDAR_UNWRITABLE',
+     'Calendar permissions not verified yet. Run Sync first to verify writable calendars.'
+    );
+   }
+   if (!storedCal.writable || !['owner', 'writer'].includes(storedCal.accessRole)) {
+    throw new AppError(
+     'CALENDAR_UNWRITABLE',
+     `Refused write to read-only calendar "${storedCal.summary || calendarId}" (accessRole=${storedCal.accessRole})`
+    );
+   }
+   const { accessToken } = await resolveAuthorizedGrant(ctx, connectionId, ['calendar.write']);
+   const settings = readSettings(ctx.store);
+   const timeZone =
+    typeof args.timeZone === 'string' && args.timeZone.trim() ? args.timeZone.trim() : settings.timeZone;
+   const eventId = typeof args.eventId === 'string' && args.eventId.trim() ? args.eventId.trim() : '';
+   const start = normalizeCalendarTimeInput(args.start, timeZone);
+   const end = normalizeCalendarTimeInput(args.end, timeZone);
+
+   if (eventId) {
+    const patch: {
+     summary?: string;
+     description?: string;
+     start?: CalendarTime;
+     end?: CalendarTime;
+    } = {};
+    if (typeof args.summary === 'string') patch.summary = args.summary;
+    if (typeof args.description === 'string') patch.description = args.description;
+    if (start) patch.start = start;
+    if (end) patch.end = end;
+    const saved = await patchCalendarEventLiveAsync({
+     accessToken,
+     connectionId,
+     calendarId,
+     eventId,
+     ...(typeof args.etag === 'string' && args.etag.trim() ? { etag: args.etag.trim() } : {}),
+     patch,
+     fetchImpl: ctx.fetchImpl
+    });
+    writeActivity(ctx.store, ctx.clock, ctx.ids, {
+     kind: 'mcp.calendar.upsert',
+     message: `Updated event "${(saved.summary ?? saved.id).slice(0, 60)}" via Remote MCP`,
+     status: 'success'
+    });
+    return {
+     action: 'updated',
+     eventId: saved.id,
+     calendarId,
+     summary: saved.summary,
+     start: saved.start,
+     end: saved.end,
+     ...(saved.htmlLink ? { htmlLink: saved.htmlLink } : {})
+    };
+   }
+
+   const evSummary = typeof args.summary === 'string' ? args.summary.trim() : '';
+   if (!evSummary || !start || !end) {
+    throw new AppError('INVALID_EVENT', 'summary, start, and end are required to create a calendar event.');
+   }
+   const startStr = start.dateTime ?? start.date ?? '';
+   const endStr = end.dateTime ?? end.date ?? '';
+   const taskId = `mcp:${ctx.ids.hash(`${connectionId}:${calendarId}:${evSummary}:${startStr}:${endStr}`).slice(0, 16)}`;
+   const routeKey = await sha256Hex(JSON.stringify([connectionId, calendarId]));
+   const eventKey = managedEventId(taskId, { connectionId, calendarId }, ctx.ids);
+   const saved = await upsertCalendarEventAsync({
+    connectionId,
+    accessToken,
+    calendarId,
+    event: {
+     id: eventKey,
+     summary: evSummary,
+     description: typeof args.description === 'string' ? args.description : '',
+     start,
+     end,
+     extendedProperties: { private: { orbitdesk: 'v1', taskId, routeKey } }
+    },
+    fetchImpl: ctx.fetchImpl
+   });
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.calendar.upsert',
+    message: `Created event "${(saved.summary ?? evSummary).slice(0, 60)}" via Remote MCP`,
+    status: 'success'
+   });
+   return {
+    action: 'created',
+    eventId: saved.id,
+    calendarId,
+    taskId,
+    summary: saved.summary,
+    start: saved.start,
+    end: saved.end,
+    ...(saved.htmlLink ? { htmlLink: saved.htmlLink } : {})
+   };
+  }
+ },
+ {
+  name: 'schedule_task_list',
+  scope: 'orbitdesk:read',
+  description:
+   'List saved Scheduled Tasks (routines) for this tenant with frequency, timeOfDay, enabled, nextRunAt, and allowCalendarWrite.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  run: ctx => {
+   const tasks = listRoutines(ctx.store, ctx.clock.now()).map(r => ({
+    id: r.id,
+    title: r.title,
+    frequency: r.frequency,
+    timeOfDay: r.timeOfDay,
+    ...(r.dayOfWeek !== undefined ? { dayOfWeek: r.dayOfWeek } : {}),
+    ...(r.intervalHours !== undefined ? { intervalHours: r.intervalHours } : {}),
+    ...(r.runDate ? { runDate: r.runDate } : {}),
+    ...(r.dayOfMonth !== undefined ? { dayOfMonth: r.dayOfMonth } : {}),
+    timeZone: r.timeZone,
+    enabled: r.enabled,
+    allowCalendarWrite: r.allowCalendarWrite === true,
+    ...(r.nextRunAt ? { nextRunAt: r.nextRunAt } : {})
+   }));
+   return { tasks, count: tasks.length };
+  }
+ },
+ {
+  name: 'schedule_task_create',
+  scope: 'orbitdesk:write',
+  description:
+   'Create a Scheduled Task (routine) for this tenant. ALWAYS defaults allowCalendarWrite to false; enabling Calendar writes via Remote MCP is forbidden and must be done explicitly in OrbitDesk UI.',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    title: { type: 'string' },
+    prompt: { type: 'string' },
+    frequency: { type: 'string', enum: ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly'] },
+    timeOfDay: { type: 'string', description: 'HH:MM in 24-hour format (e.g. 08:30).' },
+    runDate: { type: 'string', description: 'YYYY-MM-DD (required when frequency is once).' },
+    dayOfWeek: { type: 'integer', minimum: 0, maximum: 6 },
+    dayOfMonth: { type: 'integer', minimum: 1, maximum: 31 },
+    intervalHours: { type: 'integer', minimum: 1, maximum: 24 },
+    timeZone: { type: 'string' },
+    enabled: { type: 'boolean' },
+    allowCalendarWrite: {
+     type: 'boolean',
+     description: 'Always false over Remote MCP; passing true is rejected.'
+    },
+    allowedConnectionIds: { type: 'array', items: { type: 'string' } }
+   },
+   required: ['title', 'prompt', 'frequency'],
+   additionalProperties: false
+  },
+  run: (ctx, args) => {
+   if (args.allowCalendarWrite === true) {
+    throw new AppError(
+     'FORBIDDEN_OPTION',
+     'Scheduled tasks created via Remote MCP cannot set allowCalendarWrite: true. Enable Calendar writes explicitly in OrbitDesk UI.'
+    );
+   }
+   let scopedIds: string[] | undefined;
+   if (Array.isArray(args.allowedConnectionIds) && args.allowedConnectionIds.length > 0) {
+    const activeIds = new Set(
+     ctx.store
+      .list<ConnectionView>('edge_connections')
+      .map(r => r.data)
+      .filter(c => c.status === 'active' && !c.paused)
+      .map(c => c.id)
+    );
+    scopedIds = [];
+    for (const raw of args.allowedConnectionIds) {
+     if (typeof raw !== 'string' || !raw.trim()) continue;
+     const id = raw.trim();
+     if (!activeIds.has(id)) {
+      throw new AppError('NO_CONNECTION', `Connection "${id}" is not active for this tenant.`);
+     }
+     if (!scopedIds.includes(id)) scopedIds.push(id);
+    }
+   }
+   const settings = readSettings(ctx.store);
+   const saved = saveRoutine(
+    ctx.store,
+    ctx.clock,
+    ctx.ids,
+    {
+     title: args.title,
+     prompt: args.prompt,
+     frequency: args.frequency,
+     ...(typeof args.timeOfDay === 'string' && args.timeOfDay.trim() ? { timeOfDay: args.timeOfDay.trim() } : {}),
+     ...(typeof args.runDate === 'string' && args.runDate.trim() ? { runDate: args.runDate.trim() } : {}),
+     ...(typeof args.dayOfWeek === 'number' ? { dayOfWeek: args.dayOfWeek } : {}),
+     ...(typeof args.dayOfMonth === 'number' ? { dayOfMonth: args.dayOfMonth } : {}),
+     ...(typeof args.intervalHours === 'number' ? { intervalHours: args.intervalHours } : {}),
+     ...(typeof args.timeZone === 'string' && args.timeZone.trim() ? { timeZone: args.timeZone.trim() } : {}),
+     ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+     allowCalendarWrite: false,
+     ...(scopedIds && scopedIds.length > 0 ? { allowedConnectionIds: scopedIds } : {})
+    },
+    settings.timeZone
+   );
+   const nextRunAt = saved.nextRunAt ?? computeNextRoutineRunIso(saved, ctx.clock.now());
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.routine.create',
+    message: `Created scheduled task "${saved.title.slice(0, 60)}" via Remote MCP (allowCalendarWrite=false)`,
+    status: 'success'
+   });
+   return {
+    id: saved.id,
+    title: saved.title,
+    frequency: saved.frequency,
+    timeOfDay: saved.timeOfDay,
+    ...(saved.runDate ? { runDate: saved.runDate } : {}),
+    ...(saved.intervalHours !== undefined ? { intervalHours: saved.intervalHours } : {}),
+    ...(saved.dayOfWeek !== undefined ? { dayOfWeek: saved.dayOfWeek } : {}),
+    ...(saved.dayOfMonth !== undefined ? { dayOfMonth: saved.dayOfMonth } : {}),
+    timeZone: saved.timeZone,
+    enabled: saved.enabled,
+    allowCalendarWrite: false,
+    ...(nextRunAt ? { nextRunAt } : {})
+   };
+  }
  }
 ];
 
@@ -1804,6 +2604,31 @@ async function handleSingleRpc(
  return { response: { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${msg.method}` } } };
 }
 
+function mcpSecurityHeaders(extra: Record<string, string> = {}): Record<string, string> {
+ return {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  ...extra
+ };
+}
+
+function withSecurityHeaders(response: Response): Response {
+ const headers = new Headers(mcpSecurityHeaders());
+ response.headers.forEach((value, key) => {
+  headers.set(key, value);
+ });
+ return new Response(response.body, {
+  status: response.status,
+  statusText: response.statusText,
+  headers
+ });
+}
+
 export async function handleRemoteMcp(
  request: Request,
  env: EdgeEnv,
@@ -1815,12 +2640,12 @@ export async function handleRemoteMcp(
  if (method === 'OPTIONS') {
   return new Response(null, {
    status: 204,
-   headers: {
+   headers: mcpSecurityHeaders({
     Allow: 'POST, DELETE, OPTIONS',
     'Access-Control-Allow-Methods': 'POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, MCP-Session-Id, MCP-Protocol-Version',
     'Access-Control-Expose-Headers': 'MCP-Session-Id, Server-Timing'
-   }
+   })
   });
  }
 
@@ -1829,30 +2654,30 @@ export async function handleRemoteMcp(
   tenant = options.tenant;
  } else {
   const auth = await authenticateMcpRequest(request, env, nowMs);
-  if (!auth.ok) return auth.response;
+  if (!auth.ok) return withSecurityHeaders(auth.response);
   tenant = auth.tenant;
  }
 
  if (method === 'GET') {
   return new Response(JSON.stringify({ error: 'SSE streaming is not enabled; use POST /mcp with JSON-RPC 2.0.' }), {
    status: 405,
-   headers: { Allow: 'POST, DELETE, OPTIONS', 'Content-Type': 'application/json; charset=utf-8' }
+   headers: mcpSecurityHeaders({ Allow: 'POST, DELETE, OPTIONS', 'Content-Type': 'application/json; charset=utf-8' })
   });
  }
 
  if (method === 'DELETE') {
   const sessionId = request.headers.get('mcp-session-id') ?? '';
   if (!sessionId) {
-   return new Response(null, { status: 400 });
+   return new Response(null, { status: 400, headers: mcpSecurityHeaders() });
   }
   await env.DB.prepare('DELETE FROM mcp_sessions WHERE session_id = ? AND tenant_id = ?')
    .bind(sessionId, tenant.tenantId)
    .run();
-  return new Response(null, { status: 204 });
+  return new Response(null, { status: 204, headers: mcpSecurityHeaders() });
  }
 
  if (method !== 'POST') {
-  return new Response(null, { status: 405, headers: { Allow: 'POST, DELETE, OPTIONS' } });
+  return new Response(null, { status: 405, headers: mcpSecurityHeaders({ Allow: 'POST, DELETE, OPTIONS' }) });
  }
 
  let parsed: unknown;
@@ -1861,7 +2686,7 @@ export async function handleRemoteMcp(
  } catch {
   return new Response(
    JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
-   { status: 400, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+   { status: 400, headers: mcpSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }) }
   );
  }
 
@@ -1869,7 +2694,7 @@ export async function handleRemoteMcp(
   if (parsed.length === 0 || parsed.length > MAX_BATCH_SIZE) {
    return new Response(
     JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid batch size (1-20)' } }),
-    { status: 400, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+    { status: 400, headers: mcpSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }) }
    );
   }
   const responses: JsonRpcResponse[] = [];
@@ -1881,29 +2706,29 @@ export async function handleRemoteMcp(
    if (out.timing) timing = out.timing;
    if (out.response) responses.push(out.response);
   }
-  if (responses.length === 0) return new Response(null, { status: 202 });
+  if (responses.length === 0) return new Response(null, { status: 202, headers: mcpSecurityHeaders() });
   return new Response(JSON.stringify(responses), {
    status: 200,
-   headers: {
+   headers: mcpSecurityHeaders({
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     ...(sessionId ? { 'MCP-Session-Id': sessionId } : {}),
     ...(timing ? { 'Server-Timing': timing } : {})
-   }
+   })
   });
  }
 
  const out = await handleSingleRpc(parsed, env, tenant, options, nowMs);
  if (!out.response) {
-  return new Response(null, { status: 202 });
+  return new Response(null, { status: 202, headers: mcpSecurityHeaders() });
  }
  return new Response(JSON.stringify(out.response), {
   status: 200,
-  headers: {
+  headers: mcpSecurityHeaders({
    'Content-Type': 'application/json; charset=utf-8',
    'Cache-Control': 'no-store',
    ...(out.sessionId ? { 'MCP-Session-Id': out.sessionId } : {}),
    ...(out.timing ? { 'Server-Timing': out.timing } : {})
-  }
+  })
  });
 }

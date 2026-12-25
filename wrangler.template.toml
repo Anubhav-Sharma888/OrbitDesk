@@ -1,0 +1,68 @@
+# OrbitDesk Edge — Public 1-Click Cloudflare Workers Template
+# Copy this file to `wrangler.toml` (gitignored) and replace every placeholder.
+# NEVER commit real D1 database IDs, OAuth credentials, master keys, or AI API keys.
+
+name = "orbitdesk-edge"
+main = "dist/edge/worker.mjs"
+compatibility_date = "2026-04-01"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "orbitdesk-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+# Hosting mode: "self_hosted" (Approach B, locked to OWNER_EMAIL) or "beta_multi_tenant" (<= MAX_BETA_TENANTS)
+ORBITDESK_MODE = "self_hosted"
+# Exact public HTTPS origin of your deployed Worker (no trailing slash)
+ORBITDESK_BASE_URL = "https://orbitdesk-edge.REPLACE_WITH_SUBDOMAIN.workers.dev"
+# Required in self_hosted mode; locks login to your Google email address
+OWNER_EMAIL = "REPLACE_WITH_YOUR_EMAIL@example.com"
+
+# Optional non-secret runtime defaults (uncomment to customize):
+# MAX_BETA_TENANTS = "100"
+# AI_PROVIDER = "gemini"
+# GEMINI_MODEL = "gemini-3.8-flash"
+# GEMINI_BILLING_TIER = "free"
+# GEMINI_FREE_PLAN_CONFIRMED = "true"
+# GROQ_MODEL = "openai/gpt-oss-120b"
+# GROQ_BILLING_TIER = "free"
+# GROQ_FREE_PLAN_CONFIRMED = "true"
+# AI_FALLBACK_PROVIDERS = "openrouter,groq"
+# AI_BASE_URL = "https://api.example.com/v1"
+
+# -----------------------------------------------------------------------------
+# Secrets — NEVER put these values in wrangler.toml. Set via Wrangler CLI:
+#
+# Required:
+#   npx wrangler secret put ORBITDESK_MASTER_KEY    # 32-byte random base64 AES-256-GCM key
+#   npx wrangler secret put GOOGLE_CLIENT_ID        # Google Cloud OAuth 2.0 Web client ID
+#   npx wrangler secret put GOOGLE_CLIENT_SECRET    # Google Cloud OAuth 2.0 Web client secret
+#
+# Optional key rotation identifier:
+#   npx wrangler secret put ORBITDESK_KEY_ID        # e.g. "k1" (defaults to unkeyed format)
+#
+# Optional Zoho Mail OAuth (read + draft-only):
+#   npx wrangler secret put ZOHO_CLIENT_ID
+#   npx wrangler secret put ZOHO_CLIENT_SECRET
+#
+# Optional server-level BYOK AI keys (per-user keys can also be saved in Settings -> Encrypted Vault):
+#   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler secret put GEMINI_API_KEYS         # comma-separated pool for 429/503 failover
+#   npx wrangler secret put OPENAI_API_KEY
+#   npx wrangler secret put ANTHROPIC_API_KEY
+#   npx wrangler secret put GROQ_API_KEY
+#   npx wrangler secret put OPENROUTER_API_KEY
+#   npx wrangler secret put DEEPSEEK_API_KEY
+#   npx wrangler secret put MISTRAL_API_KEY
+#   npx wrangler secret put XAI_API_KEY
+#   npx wrangler secret put TOGETHER_API_KEY
+#   npx wrangler secret put FIREWORKS_API_KEY
+#   npx wrangler secret put AI_API_KEY              # unified / custom endpoint key
+#
+# Optional Apps Script storage sheet write-protection guard:
+#   npx wrangler secret put STORAGE_SPREADSHEET_ID
+# -----------------------------------------------------------------------------

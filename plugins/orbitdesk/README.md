@@ -14,7 +14,7 @@ Connect AI assistants (**Antigravity**, **Gemini CLI**, **Claude Desktop**, and 
 ## Build the MCP Server
 
 ```powershell
-cd "c:\Anubhav Sharma\AVI Work Projects\Automating Mailbox and Calender"
+cd "<path-to-orbitdesk>"
 npm run build
 # outputs dist/mcp/server.mjs
 ```
@@ -32,7 +32,7 @@ To use your real exported OrbitDesk workspace snapshot instead of demo data, add
   "mcpServers": {
     "orbitdesk": {
       "command": "node",
-      "args": ["c:/Anubhav Sharma/AVI Work Projects/Automating Mailbox and Calender/dist/mcp/server.mjs"],
+      "args": ["<path-to-orbitdesk>/dist/mcp/server.mjs"],
       "env": {
         "ORBITDESK_EXPORT_FILE": "C:/path/to/orbitdesk-export.json"
       }
