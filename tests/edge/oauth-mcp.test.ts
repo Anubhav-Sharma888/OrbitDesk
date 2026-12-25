@@ -508,7 +508,7 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   expect(await capped!.text()).toMatch(/capped at 2/i);
  });
 
- it('renders Quiet Studio HTML for /oauth/authorize, /oauth/login, and error pages with friendly Android copy and zero legacy purple gradients', async () => {
+ it('renders Haven v3.0 HTML for /oauth/authorize, /oauth/login, and error pages with friendly Android copy and zero legacy purple gradients', async () => {
   const env = makeEnv();
   const challenge = await computeS256Challenge(randomToken(36));
 
@@ -528,11 +528,11 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   expect(androidHtml).toContain('name="cap_gmail_read"');
   expect(androidHtml).toContain('name="cap_calendar_write"');
   expect(androidHtml).toContain('name="cap_classroom_read"');
-  expect(androidHtml).toContain('#FAF9F7');
-  expect(androidHtml).toContain('#111110');
+  expect(androidHtml).toContain('#F3F6F5');
+  expect(androidHtml).toContain('#0F1616');
   expect(androidHtml).toContain('prefers-color-scheme: dark');
-  expect(androidHtml).toContain('Instrument Serif');
-  expect(androidHtml).toContain('Geist');
+  expect(androidHtml).toContain('Plus Jakarta Sans');
+  expect(androidHtml).toContain('DM Sans');
   expect(androidHtml).toContain('JetBrains Mono');
   expect(androidHtml).toContain('#4285F4');
   expect(androidHtml).not.toContain('#1f1b4b');
@@ -544,9 +544,9 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   const loginRes = await handleOAuthRequest(new Request(`${BASE_URL}/oauth/login`), env);
   expect(loginRes?.status).toBe(200);
   const loginHtml = await loginRes!.text();
-  expect(loginHtml).toContain('#FAF9F7');
-  expect(loginHtml).toContain('#111110');
-  expect(loginHtml).toContain('Instrument Serif');
+  expect(loginHtml).toContain('#F3F6F5');
+  expect(loginHtml).toContain('#0F1616');
+  expect(loginHtml).toContain('Plus Jakarta Sans');
   expect(loginHtml).toContain('#4285F4');
   expect(loginHtml).not.toContain('#1f1b4b');
   expect(loginHtml).not.toContain('#6366f1');
@@ -560,11 +560,104 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   );
   expect(errRes?.status).toBe(400);
   const errHtml = await errRes!.text();
-  expect(errHtml).toContain('#FAF9F7');
-  expect(errHtml).toContain('#111110');
+  expect(errHtml).toContain('#F3F6F5');
+  expect(errHtml).toContain('#0F1616');
   expect(errHtml).not.toContain('#090b16');
   expect(errHtml).not.toContain('#111527');
   expect(errHtml).not.toContain('#1f1b4b');
+ });
+
+ it('does not force OWNER_EMAIL login_hint in self_hosted mode unless user explicitly passes login_hint', async () => {
+  const env = makeEnv({ ORBITDESK_MODE: 'self_hosted', OWNER_EMAIL: 'owner@example.com' });
+
+  // 1. /oauth/login?direct=1 without login_hint -> NO login_hint param, keeps prompt=consent select_account
+  const directNoHint = await handleOAuthRequest(new Request(`${BASE_URL}/oauth/login?direct=1`), env);
+  expect(directNoHint?.status).toBe(302);
+  const directUrlNoHint = new URL(directNoHint!.headers.get('location')!);
+  expect(directUrlNoHint.searchParams.get('login_hint')).toBeNull();
+  expect(directUrlNoHint.searchParams.get('prompt')).toBe('consent select_account');
+
+  // 2. /oauth/login?direct=1&login_hint=user@example.com -> forwards explicit valid login_hint
+  const directWithHint = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/login?direct=1&login_hint=user%40example.com`),
+   env
+  );
+  expect(directWithHint?.status).toBe(302);
+  const directUrlWithHint = new URL(directWithHint!.headers.get('location')!);
+  expect(directUrlWithHint.searchParams.get('login_hint')).toBe('user@example.com');
+  expect(directUrlWithHint.searchParams.get('prompt')).toBe('consent select_account');
+
+  // 3. /oauth/login GET page copy explains owner-first + link additional accounts
+  const loginPage = await handleOAuthRequest(new Request(`${BASE_URL}/oauth/login`), env);
+  expect(await loginPage!.text()).toMatch(/workspace owner account first/i);
+
+  // 4. /oauth/authorize POST without login_hint -> NO forced OWNER_EMAIL login_hint
+  const challenge = await computeS256Challenge(randomToken(36));
+  const consentNoHint = await handleOAuthRequest(
+   new Request(
+    `${BASE_URL}/oauth/authorize?response_type=code&client_id=${ANDROID_CLIENT_ID}&redirect_uri=${encodeURIComponent(ANDROID_REDIRECT_URI)}&code_challenge=${challenge}&code_challenge_method=S256&state=sh1`
+   ),
+   env
+  );
+  const consentNoHintHtml = await consentNoHint!.text();
+  expect(consentNoHintHtml).toMatch(/workspace owner account first/i);
+  const csrf1 = (consentNoHint!.headers.get('set-cookie') ?? '').split(';')[0];
+  const csrfTok1 = consentNoHintHtml.match(/name="csrf_token" value="([^"]+)"/)![1];
+  const postNoHint = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE_URL, Cookie: csrf1 },
+    body: new URLSearchParams({
+     client_id: ANDROID_CLIENT_ID,
+     redirect_uri: ANDROID_REDIRECT_URI,
+     code_challenge: challenge,
+     code_challenge_method: 'S256',
+     state: 'sh1',
+     decision: 'approve',
+     cap_gmail_read: '1',
+     csrf_token: csrfTok1
+    }).toString()
+   }),
+   env
+  );
+  expect(postNoHint?.status).toBe(302);
+  const authUrlNoHint = new URL(postNoHint!.headers.get('location')!);
+  expect(authUrlNoHint.searchParams.get('login_hint')).toBeNull();
+  expect(authUrlNoHint.searchParams.get('prompt')).toBe('consent select_account');
+
+  // 5. /oauth/authorize GET+POST WITH explicit login_hint -> preserved via hidden input into Google URL
+  const consentWithHint = await handleOAuthRequest(
+   new Request(
+    `${BASE_URL}/oauth/authorize?response_type=code&client_id=${ANDROID_CLIENT_ID}&redirect_uri=${encodeURIComponent(ANDROID_REDIRECT_URI)}&code_challenge=${challenge}&code_challenge_method=S256&state=sh2&login_hint=alt%40example.com`
+   ),
+   env
+  );
+  const consentWithHintHtml = await consentWithHint!.text();
+  expect(consentWithHintHtml).toContain('name="login_hint" value="alt@example.com"');
+  const csrf2 = (consentWithHint!.headers.get('set-cookie') ?? '').split(';')[0];
+  const csrfTok2 = consentWithHintHtml.match(/name="csrf_token" value="([^"]+)"/)![1];
+  const postWithHint = await handleOAuthRequest(
+   new Request(`${BASE_URL}/oauth/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE_URL, Cookie: csrf2 },
+    body: new URLSearchParams({
+     client_id: ANDROID_CLIENT_ID,
+     redirect_uri: ANDROID_REDIRECT_URI,
+     code_challenge: challenge,
+     code_challenge_method: 'S256',
+     state: 'sh2',
+     decision: 'approve',
+     cap_gmail_read: '1',
+     login_hint: 'alt@example.com',
+     csrf_token: csrfTok2
+    }).toString()
+   }),
+   env
+  );
+  expect(postWithHint?.status).toBe(302);
+  const authUrlWithHint = new URL(postWithHint!.headers.get('location')!);
+  expect(authUrlWithHint.searchParams.get('login_hint')).toBe('alt@example.com');
+  expect(authUrlWithHint.searchParams.get('prompt')).toBe('consent select_account');
  });
 
  it('extends session TTL to 30 days and rotates refresh_token cleanly for public PKCE orbitdesk-android client', async () => {

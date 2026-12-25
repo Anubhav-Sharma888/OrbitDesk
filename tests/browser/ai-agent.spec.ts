@@ -85,7 +85,19 @@ class AgentMockRpc {
       const p = command.payload as Record<string, any>;
       let value: unknown;
 
-      if (command.type === 'agent.run') {
+      if (command.type === 'conversation.create') {
+        const ts = new Date(Date.now() + 1000 * (this.state.conversations.length + 1)).toISOString();
+        const conv = {
+          id: `chat-${this.state.conversations.length + 1}`,
+          title: String(p.title || 'New chat'),
+          version: 1,
+          createdAt: ts,
+          updatedAt: ts,
+          ...(Array.isArray(p.allowedConnectionIds) ? { allowedConnectionIds: [...p.allowedConnectionIds] } : {}),
+        };
+        this.state.conversations.push(conv);
+        value = conv;
+      } else if (command.type === 'agent.run') {
         const userMsg = {
           id: `msg-${this.state.messages.length + 1}`,
           conversationId: String(p.conversationId),
@@ -203,10 +215,13 @@ test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ 
   // Agent header status pill shows active provider, model, and tier
   await expect(page.getByTestId('agent-status-pill')).toContainText('Gemini · gemini-3.8-flash · Free tier');
 
-  // Click starter prompt chip -> calls agent.run
+  // Click starter prompt chip from fresh New Chat -> creates conversation then calls agent.run
   await page.getByRole('button', { name: 'Summarize my Classroom & Gmail', exact: true }).click();
+  await expect.poll(() => rpc.commands.find(c => c.type === 'conversation.create')?.payload).toMatchObject({
+    title: 'Summarize my Classroom & Gmail',
+  });
   await expect.poll(() => rpc.commands.find(c => c.type === 'agent.run')?.payload).toEqual({
-    conversationId: 'chat-1',
+    conversationId: 'chat-2',
     text: 'Summarize my Classroom & Gmail',
     allowedConnectionIds: ['personal'],
   });

@@ -3,6 +3,7 @@
         <item name="android:windowBackground">@color/orbit_bg</item>
         <item name="android:statusBarColor">@color/orbit_bg</item>
         <item name="android:navigationBarColor">@color/orbit_bg</item>
+        <item name="android:colorAccent">@color/orbit_accent</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

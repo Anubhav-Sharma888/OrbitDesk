@@ -110,26 +110,26 @@ public class MainActivity extends Activity {
     private static final long REFRESH_LEAD_MS = 5L * 60L * 1000L;
     private static final int MAX_SAVED_SERVERS = 10;
 
-    // Quiet Studio palette
-    private static final int COLOR_LIGHT_BG = Color.parseColor("#FAF9F7");
-    private static final int COLOR_LIGHT_INK = Color.parseColor("#171614");
-    private static final int COLOR_LIGHT_MUTED = Color.parseColor("#5A5750");
+    // Haven v3.0 palette (Morning Mist / Deep Fjord)
+    private static final int COLOR_LIGHT_BG = Color.parseColor("#F3F6F5");
+    private static final int COLOR_LIGHT_INK = Color.parseColor("#142624");
+    private static final int COLOR_LIGHT_MUTED = Color.parseColor("#4C6360");
     private static final int COLOR_LIGHT_SURFACE = Color.parseColor("#FFFFFF");
-    private static final int COLOR_LIGHT_LINE = Color.parseColor("#D3CFC4");
-    private static final int COLOR_LIGHT_ACTIVE_BG = Color.parseColor("#F3EFE8");
-    private static final int COLOR_DARK_BG = Color.parseColor("#111110");
-    private static final int COLOR_DARK_INK = Color.parseColor("#F2F0EA");
-    private static final int COLOR_DARK_MUTED = Color.parseColor("#A8A49B");
-    private static final int COLOR_DARK_SURFACE = Color.parseColor("#181816");
-    private static final int COLOR_DARK_LINE = Color.parseColor("#2E2D29");
-    private static final int COLOR_DARK_ACTIVE_BG = Color.parseColor("#23221F");
-    private static final int COLOR_ACCENT = Color.parseColor("#C2412D");
-    private static final int COLOR_ACCENT_DARK = Color.parseColor("#C44530");
-    private static final int COLOR_ERROR_DARK = Color.parseColor("#E0644E");
-    private static final int COLOR_DEMO_BG_LIGHT = Color.parseColor("#FBF5E8");
-    private static final int COLOR_DEMO_FG_LIGHT = Color.parseColor("#7C4B05");
-    private static final int COLOR_DEMO_BG_DARK = Color.parseColor("#2A2315");
-    private static final int COLOR_DEMO_FG_DARK = Color.parseColor("#F2D29B");
+    private static final int COLOR_LIGHT_LINE = Color.parseColor("#DCE5E2");
+    private static final int COLOR_LIGHT_ACTIVE_BG = Color.parseColor("#E6F2F0");
+    private static final int COLOR_DARK_BG = Color.parseColor("#0F1616");
+    private static final int COLOR_DARK_INK = Color.parseColor("#E8F1EF");
+    private static final int COLOR_DARK_MUTED = Color.parseColor("#9BB2AE");
+    private static final int COLOR_DARK_SURFACE = Color.parseColor("#172121");
+    private static final int COLOR_DARK_LINE = Color.parseColor("#263534");
+    private static final int COLOR_DARK_ACTIVE_BG = Color.parseColor("#1C2F2E");
+    private static final int COLOR_ACCENT = Color.parseColor("#1A6F67");
+    private static final int COLOR_ACCENT_DARK = Color.parseColor("#56BBAE");
+    private static final int COLOR_ERROR_DARK = Color.parseColor("#F0939A");
+    private static final int COLOR_DEMO_BG_LIGHT = Color.parseColor("#E0F2EF");
+    private static final int COLOR_DEMO_FG_LIGHT = Color.parseColor("#142624");
+    private static final int COLOR_DEMO_BG_DARK = Color.parseColor("#193533");
+    private static final int COLOR_DEMO_FG_DARK = Color.parseColor("#E8F1EF");
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -1078,7 +1078,15 @@ public class MainActivity extends Activity {
     // OAuth 2.1 PKCE + 30-Day Silent Refresh + Sign Out
     // -------------------------------------------------------------------------
 
-    private void startNativePkceAuth(String serverBaseUrl) {
+    private static String sanitizeLoginHint(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 200) return null;
+        if (!trimmed.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) return null;
+        return trimmed;
+    }
+
+    private void startNativePkceAuth(String serverBaseUrl, String loginHint) {
         try {
             byte[] verifierBytes = new byte[32];
             secureRandom.nextBytes(verifierBytes);
@@ -1097,7 +1105,7 @@ public class MainActivity extends Activity {
                     .putString(KEY_PKCE_STATE, state)
                     .apply();
 
-            Uri authUri = Uri.parse(stripTrailingSlash(serverBaseUrl) + "/oauth/authorize")
+            Uri.Builder authUriBuilder = Uri.parse(stripTrailingSlash(serverBaseUrl) + "/oauth/authorize")
                     .buildUpon()
                     .appendQueryParameter("client_id", OAUTH_CLIENT_ID)
                     .appendQueryParameter("response_type", "code")
@@ -1105,9 +1113,11 @@ public class MainActivity extends Activity {
                     .appendQueryParameter("scope", OAUTH_SCOPES)
                     .appendQueryParameter("state", state)
                     .appendQueryParameter("code_challenge", challenge)
-                    .appendQueryParameter("code_challenge_method", "S256")
-                    .build();
-            openCustomTab(authUri);
+                    .appendQueryParameter("code_challenge_method", "S256");
+            if (loginHint != null && !loginHint.isEmpty()) {
+                authUriBuilder.appendQueryParameter("login_hint", loginHint);
+            }
+            openCustomTab(authUriBuilder.build());
         } catch (Exception e) {
             Toast.makeText(this, "Could not start Google sign-in.", Toast.LENGTH_LONG).show();
         }
@@ -1656,7 +1666,8 @@ public class MainActivity extends Activity {
                 String targetOrigin = normalizeHttpsOrigin(parsed);
                 String path = parsed.getPath() != null ? parsed.getPath() : "";
                 if (savedOrigin.equals(targetOrigin) && path.startsWith("/oauth/login")) {
-                    startNativePkceAuth(saved);
+                    String loginHint = sanitizeLoginHint(parsed.getQueryParameter("login_hint"));
+                    startNativePkceAuth(saved, loginHint);
                 } else if ("https://accounts.google.com".equals(targetOrigin)
                         && path.startsWith("/o/oauth2/")
                         && !path.contains("..")) {

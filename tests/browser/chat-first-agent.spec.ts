@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { ChatMessage, Command, UiState } from '../../src/shared/contracts';
 import { demoState, now } from './fixtures';
 
@@ -72,12 +72,14 @@ class ChatFirstMockRpc {
           draft.version += 1;
         }
       } else if (command.type === 'conversation.create') {
+        const ts = new Date(Date.now() + 1000 * (this.state.conversations.length + 1)).toISOString();
         const c = {
           id: `chat-${this.state.conversations.length + 1}`,
           title: String(p.title || 'New chat'),
           version: 1,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: ts,
+          updatedAt: ts,
+          ...(Array.isArray(p.allowedConnectionIds) ? { allowedConnectionIds: [...p.allowedConnectionIds] } : {}),
         };
         this.state.conversations.push(c);
         value = c;
@@ -128,6 +130,16 @@ test('opensDirectlyToChatFirstScreen', async ({ page, context }) => {
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+async function openChatByTitle(page: Page, title = 'Weekly planning') {
+  const railChats = page.locator('.haven-rail-chats');
+  if (await railChats.isVisible()) {
+    await railChats.getByRole('button', { name: title, exact: true }).click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Open menu', exact: true }).click();
+  await page.getByTestId('chat-drawer').getByRole('button', { name: title, exact: true }).click();
+}
 
 test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context }) => {
   test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic multi-account mock fixture');
@@ -195,13 +207,14 @@ test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context 
       return runs.length ? runs[runs.length - 1].payload : undefined;
     })
     .toEqual({
-      conversationId: 'chat-1',
+      conversationId: 'chat-2',
       text: 'What needs my review?',
       allowedConnectionIds: ['personal'],
     });
 
-  // Reload persists allowedConnectionIds from conversation state
+  // Reload opens fresh New Chat, then reopening the created thread persists allowedConnectionIds
   await page.reload();
+  await openChatByTitle(page, 'What needs my review?');
   const barAfter = page.getByTestId('account-access-bar');
   await expect(barAfter.getByRole('button', { name: /anubhav@gmail\.com/i })).toHaveAttribute('aria-pressed', 'true');
   await expect(barAfter.getByRole('button', { name: /bmu\.edu\.in/i })).toHaveAttribute('aria-pressed', 'false');
@@ -212,7 +225,7 @@ test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context 
     .poll(() => rpc.commands.filter(c => c.type === 'agent.run').length)
     .toBe(2);
   expect(rpc.commands.filter(c => c.type === 'agent.run')[1].payload).toEqual({
-    conversationId: 'chat-1',
+    conversationId: 'chat-2',
     text: 'Summarize my Classroom & Gmail',
     allowedConnectionIds: ['personal'],
   });
@@ -237,9 +250,9 @@ test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
   const banner = page.getByTestId('ai-activate-banner');
   await expect(banner).toBeVisible();
   await expect(page.getByText('Bring Your Own API Key', { exact: true })).toHaveCount(0);
-  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(90, 87, 80)');
+  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(76, 99, 96)');
   await page.getByTestId('theme-toggle').click();
-  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(168, 164, 155)');
+  await expect(banner.locator('p')).toHaveCSS('color', 'rgb(155, 178, 174)');
   await page.getByTestId('theme-toggle').click();
 
   await banner.getByRole('button', { name: 'Enable OrbitDesk Agent', exact: true }).click();
@@ -387,6 +400,7 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
+  await openChatByTitle(page, 'Weekly planning');
 
   // XSS check: zero script execution and literal text rendering
   expect(await page.evaluate(() => (window as any).xssHit)).toBeUndefined();
@@ -597,6 +611,7 @@ test('confirmCardShowsPendingUnknownBadgesDisablesButtonAndGuardsDemoBanner', as
   await rpc.attach(context);
 
   await page.goto('/');
+  await openChatByTitle(page, 'Weekly planning');
 
   // Activate banner must NOT appear in demo mode
   await expect(page.getByTestId('ai-activate-banner')).toHaveCount(0);
@@ -619,4 +634,64 @@ test('confirmCardShowsPendingUnknownBadgesDisablesButtonAndGuardsDemoBanner', as
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('h4')).toHaveText('Fresh Intro');
+});
+
+test('freshLoadOpensNewChatAndListsRecentChatsNewestFirst', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic 10-thread ordering fixture');
+  const rpc = new ChatFirstMockRpc(s => {
+    s.conversations = Array.from({ length: 10 }, (_, idx) => {
+      const n = idx + 1;
+      const ts = new Date(Date.UTC(2026, 11, 20 + idx, 9, 0, 0)).toISOString();
+      return {
+        id: `chat-${n}`,
+        title: `Thread ${n}`,
+        version: 1,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+    });
+    s.messages = [
+      {
+        id: 'msg-old-1',
+        conversationId: 'chat-1',
+        role: 'user',
+        text: 'Older thread message should NOT auto-open on launch',
+        version: 1,
+        createdAt: now,
+      },
+    ];
+  });
+  await rpc.attach(context);
+
+  // Desktop: fresh New Chat opens with zero conversation.create spam and top 8 newest-first in left rail
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+
+  await expect(page.getByText('Older thread message should NOT auto-open on launch')).toHaveCount(0);
+  await expect(page.getByLabel('Message')).toHaveValue('');
+  expect(rpc.commands.filter(c => c.type === 'conversation.create')).toHaveLength(0);
+
+  const railButtons = page.locator('.haven-rail-chats .haven-rail-chat-item');
+  await expect(railButtons).toHaveCount(8);
+  const railTitles = await railButtons.allTextContents();
+  expect(railTitles).toEqual([
+    'Thread 10',
+    'Thread 9',
+    'Thread 8',
+    'Thread 7',
+    'Thread 6',
+    'Thread 5',
+    'Thread 4',
+    'Thread 3',
+  ]);
+
+  // Mobile drawer: shows all 10 newest-first cleanly without horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open menu', exact: true }).click();
+  const drawerButtons = page.getByTestId('chat-drawer').locator('.drawer-conv-list .drawer-conv-item');
+  await expect(drawerButtons).toHaveCount(10);
+  const drawerTitles = await drawerButtons.allTextContents();
+  expect(drawerTitles[0]).toBe('Thread 10');
+  expect(drawerTitles[9]).toBe('Thread 1');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

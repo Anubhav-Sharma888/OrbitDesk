@@ -22,7 +22,7 @@ class DemoRpc {
    } else if(command.type==='task.update'){const task=this.state.tasks.find(t=>t.id===p.id)!;if(task.version!==p.version)return error('VERSION_CONFLICT','This item changed on another device');Object.assign(task,p.patch,{version:task.version+1});}
    else if(command.type==='task.create') this.state.tasks.push({id:`task-${this.state.tasks.length+1}`,version:1,title:p.title,notes:p.notes||'',kind:'manual',status:'open',officialDue:p.due||{kind:'unknown'},sourceRefs:[],confidence:'clear',createdAt:now,updatedAt:now});
    else if(command.type==='message.append')this.state.messages.push({id:`message-${this.state.messages.length+1}`,conversationId:p.conversationId,text:p.text,role:'user',version:1,createdAt:now});
-   else if(command.type==='conversation.create'){const c={id:`chat-${this.state.conversations.length+1}`,title:p.title,version:1,createdAt:now,updatedAt:now};this.state.conversations.push(c);value=c;}
+   else if(command.type==='conversation.create'){const ts=new Date(Date.now()+1000*(this.state.conversations.length+1)).toISOString();const c={id:`chat-${this.state.conversations.length+1}`,title:p.title,version:1,createdAt:ts,updatedAt:ts};this.state.conversations.push(c);value=c;}
    else if(command.type==='draft.save'){
      const draft=this.state.drafts.find(d=>d.id===p.id)!;
      if(draft.version!==p.version)return error('VERSION_CONFLICT','This item changed on another device');
@@ -67,8 +67,8 @@ async function open(page:Page,view:string){
 
 test('phoneConversationContinuesOnLaptop',async({browser})=>{
  const rpc=new DemoRpc(); const phone=await browser.newContext({viewport:{width:390,height:844}});const laptop=await browser.newContext();await rpc.attach(phone);await rpc.attach(laptop);
- const p=await phone.newPage();await p.goto('/');await open(p,'Chat');await p.getByLabel('Message').fill('Keep time for circuits after lunch');await p.getByRole('button',{name:'Save message',exact:true}).click();await expect(p.getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();
- const q=await laptop.newPage();await q.goto('/');await open(q,'Chat');await expect(q.getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();await phone.close();await laptop.close();
+ const p=await phone.newPage();await p.goto('/');await open(p,'Chat');await p.getByLabel('Message').fill('Keep time for circuits after lunch');await p.getByRole('button',{name:'Save message',exact:true}).click();await expect(p.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();
+ const q=await laptop.newPage();await q.goto('/');await q.locator('.haven-rail-chats').getByRole('button',{name:/Keep time for circuits after lunch/i}).click();await expect(q.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();await phone.close();await laptop.close();
 });
 test('staleDraftShowsConflict',async({page,context})=>{
  const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Replies');await page.getByLabel('Your reply content').fill('The prototype is ready.');await page.getByLabel('Draft body').fill('The prototype is ready.');rpc.state.drafts[0].version=2;await rpc.patch({drafts:rpc.state.drafts});

@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AiUsageSummary, Command, UiState } from '../../src/shared/contracts';
@@ -214,6 +214,16 @@ class UsageMockRpc {
   }
 }
 
+async function openSeededChat(page: Page, title = 'Weekly planning') {
+  const railChats = page.locator('.haven-rail-chats');
+  if (await railChats.isVisible()) {
+    await railChats.getByRole('button', { name: title, exact: true }).click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Open menu', exact: true }).click();
+  await page.getByTestId('chat-drawer').getByRole('button', { name: title, exact: true }).click();
+}
+
 test('collapsedTraceGroupExpandsCleanlyAndShowsAgentTokenMeta', async ({ page, context }) => {
   test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic AI usage & trace fixture');
   const rpc = new UsageMockRpc({ allOkTraces: true });
@@ -221,6 +231,7 @@ test('collapsedTraceGroupExpandsCleanlyAndShowsAgentTokenMeta', async ({ page, c
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
+  await openSeededChat(page);
 
   // Exact provider, model, mode, and token count in assistant message badge
   await expect(page.locator('.agent-meta-badge')).toContainText('Gemini · gemini-3.1-flash-lite · Live · 1,240 tok');
@@ -255,6 +266,7 @@ test('usageRingChatSettingsCardBudgetSaveAndScreenshots', async ({ page, context
   // Mobile Light (390x844)
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
+  await openSeededChat(page);
 
   const chatPill = page.getByTestId('chat-usage-pill');
   await expect(chatPill).toBeVisible();
@@ -330,13 +342,13 @@ test('highUsageTriggersVermilionWarningInLightAndDarkWithoutOverflow', async ({ 
   const chatPill = page.getByTestId('chat-usage-pill');
   await expect(chatPill).toHaveAttribute('data-warn', 'true');
   const lightStroke = await chatPill.locator('.usage-ring-arc').evaluate(el => getComputedStyle(el).stroke);
-  expect(lightStroke).toBe('rgb(194, 65, 45)'); // #C2412D
+  expect(lightStroke).toBe('rgb(198, 75, 85)'); // #C64B55 (Haven Coral)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await page.getByTestId('theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   const darkStroke = await chatPill.locator('.usage-ring-arc').evaluate(el => getComputedStyle(el).stroke);
-  expect(darkStroke).toBe('rgb(196, 69, 48)'); // #C44530
+  expect(darkStroke).toBe('rgb(198, 75, 85)'); // #C64B55 (Haven Coral)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await chatPill.click();

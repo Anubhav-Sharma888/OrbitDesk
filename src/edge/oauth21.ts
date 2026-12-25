@@ -521,55 +521,61 @@ export async function authenticateMcpRequest(
  return { ok: true, tenant };
 }
 
-const QUIET_STUDIO_FONTS_HTML = `<link rel="preconnect" href="https://fonts.googleapis.com" />
+const HAVEN_FONTS_HTML = `<link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />`;
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />`;
 
 const GOOGLE_G_MARK_SVG = `<span class="google-g" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg></span>`;
 
-const QUIET_STUDIO_BASE_CSS = `
+const HAVEN_BASE_CSS = `
   :root {
     color-scheme: light dark;
-    --font-display: "Instrument Serif", Georgia, "Times New Roman", serif;
-    --font-body: "Geist", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-display: "Plus Jakarta Sans", "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-body: "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
-    --bg: #FAF9F7;
+    --bg: #F3F6F5;
     --surface: #FFFFFF;
-    --surface-low: #F5F3EE;
-    --text: #171614;
-    --muted: #5A5750;
-    --subtle: #635F57;
-    --border: #E3E0D8;
-    --border-strong: #D3CFC4;
-    --primary: #171614;
-    --primary-hover: #2D2B27;
-    --on-primary: #FAF9F7;
-    --success-bg: #EEF4F2;
-    --success-fg: #245749;
-    --success-line: rgba(46, 111, 94, 0.28);
-    --error-bg: #FCECEB;
-    --error-fg: #8E1B12;
-    --error-line: rgba(180, 35, 24, 0.28);
+    --surface-low: #E9EFED;
+    --text: #142624;
+    --muted: #4C6360;
+    --subtle: #4C6360;
+    --border: #DCE5E2;
+    --border-strong: #C5D3CE;
+    --primary: #1A6F67;
+    --primary-hover: #145952;
+    --on-primary: #FFFFFF;
+    --accent-soft: #E0F2EF;
+    --coral: #C64B55;
+    --active-row: #E6F2F0;
+    --success-bg: #E0F2EF;
+    --success-fg: #145952;
+    --success-line: rgba(26, 111, 103, 0.28);
+    --error-bg: #FCECED;
+    --error-fg: #99303A;
+    --error-line: rgba(198, 75, 85, 0.30);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #111110;
-      --surface: #181816;
-      --surface-low: #151514;
-      --text: #F2F0EA;
-      --muted: #A8A49B;
-      --subtle: #959087;
-      --border: #2B2A26;
-      --border-strong: #3B3934;
-      --primary: #F2F0EA;
-      --primary-hover: #DFDCD4;
-      --on-primary: #111110;
-      --success-bg: #162420;
-      --success-fg: #87CCB8;
-      --success-line: rgba(104, 180, 158, 0.28);
-      --error-bg: #2B1716;
-      --error-fg: #F6AEA7;
-      --error-line: rgba(240, 128, 118, 0.30);
+      --bg: #0F1616;
+      --surface: #172121;
+      --surface-low: #1D2929;
+      --text: #E8F1EF;
+      --muted: #9BB2AE;
+      --subtle: #9BB2AE;
+      --border: #263534;
+      --border-strong: #354A48;
+      --primary: #56BBAE;
+      --primary-hover: #6FC8BC;
+      --on-primary: #0F1616;
+      --accent-soft: #193533;
+      --coral: #C64B55;
+      --active-row: #1C2F2E;
+      --success-bg: #193533;
+      --success-fg: #87D4CA;
+      --success-line: rgba(86, 187, 174, 0.30);
+      --error-bg: #2E191B;
+      --error-fg: #F0939A;
+      --error-line: rgba(240, 147, 154, 0.32);
     }
   }
   * { box-sizing: border-box; }
@@ -622,10 +628,10 @@ const QUIET_STUDIO_BASE_CSS = `
   h1 {
     margin: 0 0 8px;
     font-family: var(--font-display);
-    font-weight: 400;
-    font-size: 32px;
-    line-height: 1.15;
-    letter-spacing: -0.01em;
+    font-weight: 600;
+    font-size: 28px;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
     color: var(--text);
   }
   p {
@@ -858,6 +864,12 @@ const QUIET_STUDIO_BASE_CSS = `
   }
 `;
 
+function sanitizeLoginHint(raw: string | null | undefined): string | undefined {
+ const trimmed = (raw ?? '').trim();
+ if (!trimmed || trimmed.length > 200) return undefined;
+ return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : undefined;
+}
+
 function renderConsentPage(params: {
  clientName: string;
  mode: EdgeMode;
@@ -869,6 +881,7 @@ function renderConsentPage(params: {
  state: string;
  resource: string;
  baseUrl: string;
+ loginHint?: string;
  csrfToken?: string;
  error?: string;
 }): Response {
@@ -958,8 +971,12 @@ function renderConsentPage(params: {
   ? 'Sign in to OrbitDesk Android'
   : `Authorize ${escapeHtml(params.clientName)}`;
  const subtitleHtml = isAndroid
-  ? '<p>Connect your Google account to the OrbitDesk Android app using OAuth 2.1 + PKCE. You can add more accounts or adjust permissions anytime in Accounts.</p>'
-  : '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace.</p>';
+  ? params.mode === 'self_hosted'
+    ? '<p>Sign in with your workspace owner account first; link additional Gmail/Work/Edu accounts anytime inside <strong>Accounts</strong>. Connected using OAuth 2.1 + PKCE.</p>'
+    : '<p>Connect your Google account to the OrbitDesk Android app using OAuth 2.1 + PKCE. You can add more accounts or adjust permissions anytime in <strong>Accounts</strong>.</p>'
+  : params.mode === 'self_hosted'
+    ? '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace. Sign in with your workspace owner account first; link additional Gmail/Work/Edu accounts anytime inside <strong>Accounts</strong>.</p>'
+    : '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace.</p>';
  const redirectLabel = isAndroid ? 'Returns to mobile app' : 'Authorization code will be sent to';
  const permissionsSection = isAndroid
   ? `<div class="summary-box">
@@ -992,8 +1009,8 @@ function renderConsentPage(params: {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>${pageTitle}</title>
-${QUIET_STUDIO_FONTS_HTML}
-<style>${QUIET_STUDIO_BASE_CSS}</style>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
@@ -1017,7 +1034,9 @@ ${QUIET_STUDIO_FONTS_HTML}
       <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}" />
       <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}" />
       <input type="hidden" name="state" value="${escapeHtml(params.state)}" />
-      <input type="hidden" name="resource" value="${escapeHtml(params.resource)}" />
+      <input type="hidden" name="resource" value="${escapeHtml(params.resource)}" />${
+       params.loginHint ? `\n      <input type="hidden" name="login_hint" value="${escapeHtml(params.loginHint)}" />` : ''
+      }
       ${permissionsSection}
       <div class="safety">${safetyHtml}</div>
       <div class="actions">
@@ -1043,8 +1062,8 @@ function renderSimplePage(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>${escapeHtml(title)} — OrbitDesk</title>
-${QUIET_STUDIO_FONTS_HTML}
-<style>${QUIET_STUDIO_BASE_CSS}</style>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card" style="max-width:460px">
@@ -1275,6 +1294,7 @@ async function handleAuthorizeGet(url: URL, env: EdgeEnv): Promise<Response> {
  const codeChallengeMethod = url.searchParams.get('code_challenge_method') ?? '';
  const state = url.searchParams.get('state') ?? '';
  const resource = url.searchParams.get('resource') ?? '';
+ const loginHint = sanitizeLoginHint(url.searchParams.get('login_hint'));
 
  const client = await getClient(env, clientId);
  if (!client) return renderSimplePage('Invalid client', 'The requesting OAuth client is not registered.', 400);
@@ -1308,7 +1328,8 @@ async function handleAuthorizeGet(url: URL, env: EdgeEnv): Promise<Response> {
   codeChallengeMethod,
   state,
   resource,
-  baseUrl: normalizedBaseUrl(env)
+  baseUrl: normalizedBaseUrl(env),
+  ...(loginHint ? { loginHint } : {})
  });
 }
 
@@ -1324,6 +1345,7 @@ async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number
  const codeChallengeMethod = params.code_challenge_method ?? '';
  const state = params.state ?? '';
  const resource = params.resource ?? '';
+ const loginHint = sanitizeLoginHint(params.login_hint);
  const decision = params.decision ?? 'approve';
 
  const client = await getClient(env, clientId);
@@ -1357,6 +1379,7 @@ async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number
    state,
    resource,
    baseUrl: normalizedBaseUrl(env),
+   ...(loginHint ? { loginHint } : {}),
    csrfToken: params.csrf_token || undefined,
    error: 'Select at least one Google Workspace app to continue.'
   });
@@ -1399,7 +1422,7 @@ async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number
   state: googleState,
   codeChallenge: googleChallenge,
   scopes: googleScopes,
-  loginHint: effectiveMode(env) === 'self_hosted' ? env.OWNER_EMAIL : undefined
+  ...(loginHint ? { loginHint } : {})
  });
 
  return Response.redirect(googleUrl, 302);
@@ -1460,16 +1483,26 @@ export async function createLinkAuthUrl(
  return { authUrl, pendingId: stateHash.slice(0, 16) };
 }
 
-function renderWebLoginPage(baseUrl: string, error?: string, existingCsrf?: string): Response {
+function renderWebLoginPage(
+ baseUrl: string,
+ mode: EdgeMode,
+ error?: string,
+ existingCsrf?: string,
+ loginHint?: string
+): Response {
  const csrfToken = existingCsrf ?? randomToken(24);
+ const introHtml =
+  mode === 'self_hosted'
+   ? '<p>Sign in with your workspace owner account first; link additional Gmail/Work/Edu accounts anytime inside <strong>Accounts</strong>.</p>'
+   : '<p>Connect your Google Workspace account to open your unified inbox, calendar, and Classroom workspace. You can link additional accounts anytime in <strong>Accounts</strong>.</p>';
  const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Sign in — OrbitDesk</title>
-${QUIET_STUDIO_FONTS_HTML}
-<style>${QUIET_STUDIO_BASE_CSS}</style>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
@@ -1478,10 +1511,12 @@ ${QUIET_STUDIO_FONTS_HTML}
       <span class="badge">OAuth 2.1 + PKCE</span>
     </div>
     <h1>Sign in to OrbitDesk</h1>
-    <p>Connect your Google Workspace account to open your unified inbox, calendar, and Classroom workspace. You can link additional accounts anytime in <strong>Accounts</strong>.</p>
+    ${introHtml}
     ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
     <form method="post" action="/oauth/login">
-      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />
+      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}" />${
+       loginHint ? `\n      <input type="hidden" name="login_hint" value="${escapeHtml(loginHint)}" />` : ''
+      }
       <details class="perm-details" open>
         <summary>Customize Google Workspace apps (all 9 available)</summary>
         <div class="grid">
@@ -1507,10 +1542,11 @@ ${QUIET_STUDIO_FONTS_HTML}
 }
 
 async function handleWebLoginGet(url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
+ const loginHint = sanitizeLoginHint(url.searchParams.get('login_hint'));
  if (url.searchParams.get('direct') === '1') {
-  return startWebLoginRedirect(env, [...ALL_LOGIN_CAPABILITIES], nowMs);
+  return startWebLoginRedirect(env, [...ALL_LOGIN_CAPABILITIES], nowMs, loginHint);
  }
- return renderWebLoginPage(normalizedBaseUrl(env));
+ return renderWebLoginPage(normalizedBaseUrl(env), effectiveMode(env), undefined, undefined, loginHint);
 }
 
 async function handleWebLoginPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
@@ -1518,14 +1554,26 @@ async function handleWebLoginPost(request: Request, env: EdgeEnv, nowMs: number)
  if (!verifyFormCsrf(request, env, params.csrf_token)) {
   return renderSimplePage('Cross-site request blocked', 'Please start sign-in from OrbitDesk directly.', 403);
  }
+ const loginHint = sanitizeLoginHint(params.login_hint);
  const caps = capabilitiesFromForm(params);
  if (caps.length === 0) {
-  return renderWebLoginPage(normalizedBaseUrl(env), 'Select at least one Google Workspace app to continue.', params.csrf_token || undefined);
+  return renderWebLoginPage(
+   normalizedBaseUrl(env),
+   effectiveMode(env),
+   'Select at least one Google Workspace app to continue.',
+   params.csrf_token || undefined,
+   loginHint
+  );
  }
- return startWebLoginRedirect(env, caps, nowMs);
+ return startWebLoginRedirect(env, caps, nowMs, loginHint);
 }
 
-async function startWebLoginRedirect(env: EdgeEnv, capabilities: Capability[], nowMs: number): Promise<Response> {
+async function startWebLoginRedirect(
+ env: EdgeEnv,
+ capabilities: Capability[],
+ nowMs: number,
+ loginHint?: string
+): Promise<Response> {
  const googleState = randomToken(32);
  const stateHash = await sha256Hex(googleState);
  const googleVerifier = randomToken(48);
@@ -1563,7 +1611,7 @@ async function startWebLoginRedirect(env: EdgeEnv, capabilities: Capability[], n
   state: googleState,
   codeChallenge: googleChallenge,
   scopes: googleScopes,
-  loginHint: effectiveMode(env) === 'self_hosted' ? env.OWNER_EMAIL : undefined
+  ...(loginHint ? { loginHint } : {})
  });
  return Response.redirect(googleUrl, 302);
 }

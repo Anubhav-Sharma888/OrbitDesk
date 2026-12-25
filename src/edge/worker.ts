@@ -72,6 +72,7 @@ import {
   upsertCalendarEventAsync,
 } from './google-async.js';
 import {
+  ANDROID_CLIENT_ID,
   authenticateBearerToken,
   authenticateSessionCookie,
   clearSessionCookieHeader,
@@ -904,6 +905,7 @@ const EDGE_AGENT_SYSTEM_PROMPT = [
   'Always use live Workspace tools (gmail_list_live, gmail_read_live, gmail_read_attachment, classroom_list_live, calendar_list_events_live) to inspect current data.',
   'gmail_list_live returns metadata only (subject, sender, date, snippet — no full body). Whenever the user asks to summarize, inspect details, find deadlines, or check content of emails, you MUST follow up with gmail_read_live on the relevant or latest messages (up to 3-5 per account while staying inside the 35-subrequest budget) before answering, and call gmail_read_attachment when attachments are asked about. Never summarize email bodies from snippets or metadata alone.',
   'Never send email directly; use gmail_create_draft so the human reviews and confirms in chat or Replies.',
+  'EMAIL DRAFTING QUALITY: When the user asks to "draft a suitable reply" or supplies an outline, bullet points, or brief intent, you MUST compose a complete, natural, polished, context-aware email reply (appropriate greeting, clear body matching the original email tone, polite closing) and pass draftMode="curate" — never dump the user outline verbatim. When the user supplies exact quoted copy or says "use this exact wording verbatim", pass draftMode="exact" and preserve their text word-for-word. When the user instruction is ambiguous (a short phrase that could be either literal text or just guidance), ASK FIRST before calling gmail_create_draft: "Would you like me to curate a polished email reply from this outline, or keep your exact wording verbatim?"',
   'Google Classroom is strictly read-only. Always surface Turn-In links for un-submitted Classroom work (NEW, CREATED, RECLAIMED_BY_STUDENT).',
   'Calendar writes strictly require writable=true calendars. After creating or updating an event with calendar_upsert_event_live, confirm the saved event title, time, calendar, and link cleanly.',
   'Never invent dates, recipients, or completed work.',
@@ -988,6 +990,12 @@ const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
         to: { type: 'array', items: { type: 'string' } },
         subject: { type: 'string' },
         body: { type: 'string' },
+        draftMode: {
+          type: 'string',
+          enum: ['curate', 'exact'],
+          description:
+            'Use "curate" (default) to compose a complete, polished, context-aware email reply from an outline or brief intent (greeting, clear body matching tone, polite closing). Use "exact" only when the user supplied quoted copy or asked to use their exact wording verbatim.',
+        },
         threadId: { type: 'string' },
         sourceId: { type: 'string' },
         inReplyTo: { type: 'string' },
@@ -1182,7 +1190,13 @@ function normalizeRecipients(list: string[]): string {
 }
 
 function normalizeDraftBody(text: string): string {
-  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map(line => line.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .trim();
 }
 
 function isReplyDraft(draft: Pick<ReplyDraft, 'messageId' | 'sourceId' | 'threadId'>): boolean {
@@ -2355,6 +2369,10 @@ const SESSION_ONLY_RPC_COMMANDS = new Set([
   'routine.runNow',
 ]);
 
+function isFirstPartyHumanAuth(auth: { source: 'cookie' | 'bearer'; tenant: TenantContext }): boolean {
+  return auth.source === 'cookie' || auth.tenant.clientId === ANDROID_CLIENT_ID;
+}
+
 async function handleApiRpc(
   request: Request,
   env: EdgeEnv,
@@ -2418,8 +2436,9 @@ async function handleApiRpc(
     );
   }
 
-  // Explicit human-only boundary: MCP / Bearer tokens may NEVER send email, mutate BYOK keys, or manage/run routines via /api/rpc.
-  if (SESSION_ONLY_RPC_COMMANDS.has(command.type) && auth.source !== 'cookie') {
+  // Explicit human-only boundary: third-party / dynamic MCP Bearer tokens may NEVER send email, mutate BYOK keys, or manage/run routines via /api/rpc.
+  // First-party human sessions (browser cookie or pre-registered orbitdesk-android PKCE client) are allowed.
+  if (SESSION_ONLY_RPC_COMMANDS.has(command.type) && !isFirstPartyHumanAuth(auth)) {
     return jsonResp(
       {
         ok: false,
@@ -2427,8 +2446,8 @@ async function handleApiRpc(
           code: 'FORBIDDEN',
           message:
             command.type === 'draft.send'
-              ? 'Email sending requires an authenticated browser session and explicit confirmation at POST /api/drafts/send.'
-              : `${command.type} requires an authenticated browser session.`,
+              ? 'Email sending requires an authenticated browser session or the first-party OrbitDesk Android app with explicit confirmation.'
+              : `${command.type} requires an authenticated browser session or the first-party OrbitDesk Android app.`,
         },
       },
       403
@@ -2962,7 +2981,10 @@ async function executeConfirmedDraftSend(
 
   const { accessToken, grant } = await getGoogleAccessToken(env, tenant.tenantId, draft.connectionId, options);
   if (!grant.capabilities.includes('mail.send')) {
-    throw new AppError('INSUFFICIENT_SCOPE', 'This Google account does not have mail.send permission.');
+    throw new AppError(
+      'INSUFFICIENT_SCOPE',
+      'This Google account does not have Gmail send permission (mail.send). Reconnect this account in Accounts and enable approved replies.'
+    );
   }
 
   const hasComposeScope = grant.scopes.includes(GMAIL_COMPOSE_SCOPE);
@@ -2975,7 +2997,7 @@ async function executeConfirmedDraftSend(
     if (!remoteDraft || !isGmailDraftMatchingLocal(draft, remoteDraft)) {
       throw new AppError(
         'DRAFT_DIVERGED',
-        'This Gmail draft was edited or deleted outside OrbitDesk. Reload and review before sending.'
+        'This Gmail draft was edited or deleted outside OrbitDesk. Reload the draft, review the latest changes, and confirm again before sending.'
       );
     }
   }
@@ -3013,7 +3035,7 @@ async function executeConfirmedDraftSend(
     addActivity(store, clock, ids, {
       kind: 'draft.send',
       status: 'success',
-      message: `Sent approved reply "${draft.subject}" (v${draft.version}).`,
+      message: `Sent approved reply to ${draft.to.join(', ')} — "${draft.subject}" (v${draft.version}).`,
     });
     if (draft.gmailDraftId && hasComposeScope) {
       try {
@@ -3040,6 +3062,19 @@ async function executeConfirmedDraftSend(
       status: 'unknown',
       message: `Send outcome unknown for "${draft.subject}". Automatic retry disabled.`,
     });
+    if (err instanceof AppError && err.code === 'PROVIDER_RATE_LIMITED') {
+      throw new AppError(
+        'PROVIDER_RATE_LIMITED',
+        'Gmail rate limit reached while sending. Check Sent Mail before retrying — automatic retry is disabled to prevent duplicates.',
+        err.retryAfterSeconds
+      );
+    }
+    if (err instanceof AppError && err.code === 'PROVIDER_UNAVAILABLE') {
+      throw new AppError(
+        'PROVIDER_UNAVAILABLE',
+        'Gmail was temporarily unavailable while sending. Check Sent Mail before retrying — automatic retry is disabled to prevent duplicates.'
+      );
+    }
     throw err;
   }
 }
@@ -3233,8 +3268,8 @@ export async function handleEdgeRequest(
       description: 'Unified command center for 9 Google Workspace apps, BYOK Gemini AI Agent, and Remote MCP.',
       start_url: '/',
       display: 'standalone',
-      background_color: '#FAF9F7',
-      theme_color: '#171614',
+      background_color: '#F3F6F5',
+      theme_color: '#1A6F67',
       orientation: 'portrait-primary',
       icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
     });
@@ -3249,7 +3284,7 @@ export async function handleEdgeRequest(
 
   if (path === '/sw.js' && (method === 'GET' || method === 'HEAD')) {
     const sw =
-      "const CACHE='orbitdesk-shell-v2';" +
+      "const CACHE='orbitdesk-shell-v3';" +
       "const STATIC=new Set(['/icon.svg','/manifest.webmanifest']);" +
       "self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/icon.svg','/manifest.webmanifest'])).then(()=>self.skipWaiting()))});" +
       "self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});" +

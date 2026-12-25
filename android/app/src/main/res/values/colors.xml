@@ -1,13 +1,25 @@
 <resources>
-    <!-- Quiet Studio palette -->
-    <color name="orbit_bg">#FAF9F7</color>
-    <color name="orbit_ink">#171614</color>
-    <color name="orbit_bg_dark">#111110</color>
-    <color name="orbit_ink_dark">#F2F0EA</color>
-    <color name="orbit_accent">#C2412D</color>
-    <color name="orbit_accent_dark">#C44530</color>
-    <color name="orbit_primary">#171614</color>
-    <color name="orbit_secondary">#2E6F5E</color>
+    <!-- Haven v3.0 palette (Morning Mist / Deep Fjord) -->
+    <color name="orbit_bg">#F3F6F5</color>
+    <color name="orbit_ink">#142624</color>
+    <color name="orbit_bg_dark">#0F1616</color>
+    <color name="orbit_ink_dark">#E8F1EF</color>
+    <color name="orbit_accent">#1A6F67</color>
+    <color name="orbit_accent_dark">#56BBAE</color>
+    <color name="orbit_coral">#C64B55</color>
+    <color name="orbit_coral_dark">#F0939A</color>
+    <color name="orbit_primary">#1A6F67</color>
+    <color name="orbit_secondary">#1A6F67</color>
     <color name="orbit_surface">#FFFFFF</color>
-    <color name="orbit_surface_dark">#181816</color>
+    <color name="orbit_surface_dark">#172121</color>
+    <color name="orbit_sunken">#E9EFED</color>
+    <color name="orbit_sunken_dark">#1D2929</color>
+    <color name="orbit_border">#DCE5E2</color>
+    <color name="orbit_border_dark">#263534</color>
+    <color name="orbit_muted">#4C6360</color>
+    <color name="orbit_muted_dark">#9BB2AE</color>
+    <color name="orbit_accent_soft">#E0F2EF</color>
+    <color name="orbit_accent_soft_dark">#193533</color>
+    <color name="orbit_active_bg">#E6F2F0</color>
+    <color name="orbit_active_bg_dark">#1C2F2E</color>
 </resources>

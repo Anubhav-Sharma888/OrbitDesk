@@ -1,4 +1,4 @@
-// Crisp inline SVG icons matching the OrbitDesk v3 Figma design system.
+// Crisp inline SVG icons matching the OrbitDesk · Haven v3.0 design system.
 // Built exclusively via createElementNS (zero innerHTML, zero external requests).
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -244,9 +244,32 @@ export function orbitMark(size = 24): SVGSVGElement {
     focusable: 'false',
     class: 'orbit-svg',
   });
-  svg.appendChild(svgEl('circle', { cx: '12', cy: '12', r: '8.5', stroke: 'currentColor', 'stroke-width': '1.6' }));
-  svg.appendChild(svgEl('circle', { cx: '12', cy: '12', r: '3', fill: 'currentColor' }));
-  svg.appendChild(svgEl('circle', { cx: '18.2', cy: '6.2', r: '1.8', fill: 'currentColor' }));
+  svg.appendChild(
+    svgEl('circle', {
+      cx: '12',
+      cy: '12',
+      r: '8.25',
+      stroke: 'currentColor',
+      'stroke-width': '1.6',
+      'stroke-opacity': '0.32',
+    })
+  );
+  svg.appendChild(
+    svgEl('path', {
+      d: 'M12 3.75A8.25 8.25 0 0 1 19.65 15.1',
+      stroke: 'currentColor',
+      'stroke-width': '2.15',
+      'stroke-linecap': 'round',
+    })
+  );
+  svg.appendChild(
+    svgEl('circle', {
+      cx: '12',
+      cy: '12',
+      r: '2.75',
+      fill: 'currentColor',
+    })
+  );
   return svg;
 }
 

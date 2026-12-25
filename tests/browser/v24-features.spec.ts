@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AiUsageSummary, Command, ScheduledRoutine, UiState } from '../../src/shared/contracts';
@@ -358,6 +358,16 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
   expect(await page.evaluate(() => (window as any).__signOutCalls)).toBe(1);
 });
 
+async function openSeededChat(page: Page, title = 'Weekly planning') {
+  const railChats = page.locator('.haven-rail-chats');
+  if (await railChats.isVisible()) {
+    await railChats.getByRole('button', { name: title, exact: true }).click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Open menu', exact: true }).click();
+  await page.getByTestId('chat-drawer').getByRole('button', { name: title, exact: true }).click();
+}
+
 test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix', async ({ page, context }) => {
   test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic weekly spend fixture');
   mkdirSync(ARTIFACT_DIR, { recursive: true });
@@ -402,6 +412,7 @@ test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix'
   // Test on exact live Android device CSS viewport: 369x732
   await page.setViewportSize({ width: 369, height: 732 });
   await page.goto('/');
+  await openSeededChat(page);
 
   // Weekly spend shown on Chat usage pill for BYOK payg
   const pill = page.getByTestId('chat-usage-pill');
@@ -491,6 +502,7 @@ test('scheduledTasksAll6SchedulesCalendarOptInScheduleFromChatAndUsbFixes', asyn
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
+  await openSeededChat(page);
 
   // 1. Schedule button on Chat message pre-fills modal with prompt and active account chip
   await page.getByRole('button', { name: 'Schedule this prompt', exact: true }).first().click();

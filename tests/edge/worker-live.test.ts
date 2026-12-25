@@ -1259,4 +1259,164 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(syncActivity.status).toBe('warning');
   expect(syncActivity.status).not.toBe('unknown');
  });
+
+ it('allows first-party orbitdesk-android Bearer to run draft.send & ai.usage.budget.save while blocking dynamic MCP Bearer with 403', async () => {
+  const fixedNow = Date.parse('2026-12-25T10:00:00Z');
+  const { env, tenantId } = await setupEnv();
+  await seedConnection(env, tenantId, 'g_send', OWNER, ['mail.read', 'mail.send']);
+
+  const iso = new Date(fixedNow).toISOString();
+  const androidToken = 'odat_android_first_party_test_token';
+  const mcpToken = 'odat_dynamic_mcp_client_test_token';
+  await env.DB.batch([
+   env.DB.prepare(
+    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   ).bind(await sha256Hex(androidToken), 'access', 'fam_and', ANDROID_CLIENT_ID, tenantId, 'orbitdesk:read orbitdesk:write orbitdesk:sync', fixedNow + 3600_000, null, iso),
+   env.DB.prepare(
+    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   ).bind(await sha256Hex(mcpToken), 'access', 'fam_mcp', 'odc_third_party', tenantId, 'orbitdesk:read orbitdesk:write orbitdesk:sync', fixedNow + 3600_000, null, iso)
+  ]);
+
+  // Seed a saved draft ready for explicit confirmed send.
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('drafts', 'd_android', {
+   id: 'd_android',
+   version: 1,
+   connectionId: 'g_send',
+   sourceId: 'chat-draft',
+   threadId: 'new',
+   messageId: '',
+   references: '',
+   subject: 'Quick update',
+   to: ['peer@example.com'],
+   body: 'Hi there,\n\nSharing the quick update.\n\nBest,\nOwner',
+   userContent: 'Sharing the quick update.',
+   status: 'draft',
+   rephrased: false,
+   createdAt: iso,
+   updatedAt: iso
+  }, null);
+  await store.flush();
+
+  // 1. Dynamic MCP Bearer token is STILL blocked with 403 on both draft.send and ai.usage.budget.save.
+  const mcpBudget = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}` },
+    body: JSON.stringify({ type: 'ai.usage.budget.save', requestId: 'mcp-b', payload: { dailyRequestLimit: 200 } })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(mcpBudget.status).toBe(403);
+
+  const mcpSend = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}` },
+    body: JSON.stringify({ type: 'draft.send', requestId: 'mcp-s', payload: { id: 'd_android', version: 1, instruction: 'send' } })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(mcpSend.status).toBe(403);
+
+  // 2. First-party orbitdesk-android Bearer token succeeds for ai.usage.budget.save.
+  const andBudget = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${androidToken}` },
+    body: JSON.stringify({ type: 'ai.usage.budget.save', requestId: 'and-b', payload: { dailyRequestLimit: 200, monthlyTokenLimit: 40000 } })
+   }),
+   env,
+   undefined,
+   { now: () => fixedNow }
+  );
+  expect(andBudget.status).toBe(200);
+  expect(((await andBudget.json()) as any).ok).toBe(true);
+
+  // 3. First-party orbitdesk-android Bearer token succeeds for draft.send with exact version + instruction: 'send' and logs recipient + subject.
+  const gmailSendFetch: typeof fetch = async input => {
+   if (String(input).includes('/gmail/v1/users/me/messages/send')) {
+    return new Response(JSON.stringify({ id: 'sent_1', threadId: 'thr_1' }), { status: 200 });
+   }
+   return new Response('unexpected', { status: 500 });
+  };
+  const andSend = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${androidToken}` },
+    body: JSON.stringify({ type: 'draft.send', requestId: 'and-s', payload: { id: 'd_android', version: 1, instruction: 'send' } })
+   }),
+   env,
+   undefined,
+   { fetchImpl: gmailSendFetch, now: () => fixedNow }
+  );
+  expect(andSend.status).toBe(200);
+  const sendJson = (await andSend.json()) as any;
+  expect(sendJson.ok).toBe(true);
+  expect(sendJson.value.status).toBe('sent');
+  const sendAct = sendJson.state.activity.find((a: any) => a.kind === 'draft.send');
+  expect(sendAct?.status).toBe('success');
+  expect(sendAct?.message).toContain('peer@example.com');
+  expect(sendAct?.message).toContain('Quick update');
+ });
+
+ it('exposes optional draftMode (curate | exact) on gmail_create_draft and curated drafting rules in agent system prompt', async () => {
+  const fixedNow = Date.parse('2026-12-25T10:00:00Z');
+  const { env, cookie, tenantId } = await setupEnv({
+   GEMINI_API_KEY: 'AIza_DRAFT_MODE_SCHEMA_CHECK',
+   GEMINI_FREE_PLAN_CONFIRMED: 'true'
+  });
+  await seedConnection(env, tenantId, 'g_draft', OWNER, ['mail.read', 'mail.send']);
+  const store = await EdgeD1Store.load(env.DB, tenantId);
+  store.put('settings', 'owner', { timeZone: 'Asia/Kolkata', aiEnabled: true, aiConsent: true, aiProvider: 'gemini' }, null);
+  await store.flush();
+
+  let capturedBody: any;
+  const geminiFetch: typeof fetch = async (_input, init) => {
+   capturedBody = JSON.parse(String(init?.body ?? '{}'));
+   return new Response(
+    JSON.stringify({
+     candidates: [{ content: { parts: [{ text: 'Would you like me to curate a polished email reply from this outline, or keep your exact wording verbatim?' }] }, finishReason: 'STOP' }]
+    }),
+    { status: 200 }
+   );
+  };
+
+  const res = await handleEdgeRequest(
+   new Request(`${BASE_URL}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: BASE_URL },
+    body: JSON.stringify({
+     type: 'agent.run',
+     requestId: 'dm-1',
+     payload: {
+      conversationId: 'conv_dm',
+      text: 'draft a suitable reply saying thanks, will send tomorrow',
+      allowedConnectionIds: ['g_draft']
+     }
+    })
+   }),
+   env,
+   undefined,
+   { fetchImpl: geminiFetch, now: () => fixedNow }
+  );
+  expect(res.status).toBe(200);
+  const resJson = (await res.json()) as any;
+  expect(resJson.ok).toBe(true);
+  const declarations = capturedBody?.tools?.[0]?.functionDeclarations ?? [];
+  const createDraftTool = declarations.find((d: any) => d.name === 'gmail_create_draft');
+  expect(createDraftTool).toBeDefined();
+  expect(createDraftTool.parameters.properties.draftMode).toMatchObject({
+   type: 'string',
+   enum: ['curate', 'exact']
+  });
+  const sysText = String(capturedBody?.systemInstruction?.parts?.[0]?.text ?? '');
+  expect(sysText).toMatch(/draftMode="curate"/);
+  expect(sysText).toMatch(/draftMode="exact"/);
+  expect(sysText).toMatch(/curate a polished email reply/i);
+ });
 });

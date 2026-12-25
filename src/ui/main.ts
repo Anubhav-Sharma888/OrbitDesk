@@ -421,6 +421,9 @@ let taskFilter = 'open';
 let selectedTask = '';
 let selectedDay = '';
 let selectedChat = '';
+let preferNewChat = true;
+let signInLoginHint = '';
+const PENDING_NEW_CHAT_KEY = '__new_chat__';
 let selectedDraft = '';
 let selectedRule = '';
 let importPreview = '';
@@ -528,6 +531,22 @@ function themeToggleBtn(cls = 'icon-button theme-toggle'): HTMLButtonElement {
 }
 
 const root = document.getElementById('app')!;
+
+function isViewportMin(widthPx: number): boolean {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.matchMedia === 'function') {
+    return window.matchMedia(`(min-width: ${widthPx}px)`).matches;
+  }
+  return window.innerWidth >= widthPx;
+}
+
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  const onBreakpointChange = () => {
+    if (state) render();
+  };
+  window.matchMedia('(min-width: 1024px)').addEventListener?.('change', onBreakpointChange);
+  window.matchMedia('(min-width: 1280px)').addEventListener?.('change', onBreakpointChange);
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag);
@@ -979,6 +998,9 @@ async function signOutWorkspace() {
   }
   state = undefined;
   sessionExpired = false;
+  preferNewChat = true;
+  selectedChat = '';
+  signInLoginHint = '';
   problem = '';
   problemCode = 'UNAUTHENTICATED';
   settingsAiDraft = null;
@@ -1115,16 +1137,24 @@ function navigate(next: View, resetTask = true) {
   window.scrollTo({ top: 0 });
 }
 
+function sortConversationsNewestFirst(list: Conversation[]): Conversation[] {
+  return [...list].sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+}
+
+function deriveChatTitle(prompt: string): string {
+  const firstLine = prompt.split('\n').map(l => l.trim()).find(Boolean) || '';
+  const collapsed = firstLine.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return 'New chat';
+  return collapsed.length > 48 ? `${collapsed.slice(0, 45).trimEnd()}…` : collapsed;
+}
+
 function createQuickConversation() {
   drawerOpen = false;
   closeOpenDialogs();
-  const count = (state?.conversations.length ?? 0) + 1;
-  const title = `Chat ${count}`;
-  perform('conversation.create', { title }, value => {
-    selectedChat = (value as { id?: string } | undefined)?.id || '';
-    starterPromptsOpen = false;
-    navigate('Chat');
-  });
+  selectedChat = '';
+  preferNewChat = true;
+  starterPromptsOpen = false;
+  navigate('Chat');
 }
 
 function triggerSync() {
@@ -1519,6 +1549,497 @@ function renderAlerts() {
   }
 }
 
+function buildHavenSigninArt(): HTMLDivElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const wrap = el('div', 'haven-signin-art');
+  wrap.setAttribute('aria-hidden', 'true');
+
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 320 148');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('class', 'haven-signin-orbit-svg');
+
+  const addSvg = (tag: string, attrs: Record<string, string>) => {
+    const node = document.createElementNS(ns, tag);
+    Object.keys(attrs).forEach(k => node.setAttribute(k, attrs[k]));
+    svg.appendChild(node);
+    return node;
+  };
+
+  // Concentric soft teal orbital rings (zero gradients)
+  addSvg('circle', {
+    cx: '160',
+    cy: '74',
+    r: '64',
+    stroke: 'var(--primary-line)',
+    'stroke-width': '1.25',
+    'stroke-dasharray': '4 5',
+  });
+  addSvg('circle', {
+    cx: '160',
+    cy: '74',
+    r: '46',
+    stroke: 'var(--primary-line)',
+    'stroke-width': '1.25',
+  });
+
+  // 3 subtle pastel orbiting dots: Sky Gmail, Apricot Calendar, Sage Classroom
+  addSvg('circle', { cx: '104', cy: '44', r: '10', fill: 'var(--info-bg)', stroke: 'var(--info-line)', 'stroke-width': '1.25' });
+  addSvg('circle', { cx: '104', cy: '44', r: '4.5', fill: 'var(--info)' });
+
+  addSvg('circle', { cx: '218', cy: '56', r: '10', fill: 'var(--warn-bg)', stroke: 'var(--warn-line)', 'stroke-width': '1.25' });
+  addSvg('circle', { cx: '218', cy: '56', r: '4.5', fill: 'var(--warning)' });
+
+  addSvg('circle', { cx: '176', cy: '117', r: '10', fill: 'var(--success-bg)', stroke: 'var(--success-line)', 'stroke-width': '1.25' });
+  addSvg('circle', { cx: '176', cy: '117', r: '4.5', fill: 'var(--success)' });
+
+  // Center rounded teal badge using Haven orbital mark
+  const centerBadge = el('div', 'haven-signin-center');
+  centerBadge.append(orbitMark(24));
+
+  add(wrap, svg, centerBadge);
+  return wrap;
+}
+
+function agendaToneForTask(t: Task): { cls: string; tag: string } {
+  if (t.kind === 'classroom' || t.sourceRefs.some(r => r.type === 'classroom')) {
+    return { cls: 'is-classroom', tag: 'Classroom RO' };
+  }
+  if (t.sourceRefs.some(r => r.type === 'gmail')) {
+    return { cls: 'is-gmail', tag: 'Gmail' };
+  }
+  if (t.category === 'meeting' || t.category === 'interview' || t.category === 'exam' || t.linkedEvent) {
+    return { cls: 'is-calendar', tag: categoryLabels[t.category || 'meeting'] };
+  }
+  return { cls: 'is-ai', tag: t.category ? categoryLabels[t.category] : 'Task' };
+}
+
+function shortDueLabel(due?: Due): string {
+  if (!due || due.kind === 'unknown') return 'No date';
+  if (due.kind === 'date') {
+    const dt = new Date(`${due.date}T12:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return due.date;
+    return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(dt);
+  }
+  return dateLabel(due.at);
+}
+
+function buildHavenLeftRail(
+  s: UiState,
+  reviewCount: number,
+  draftCount: number,
+  enabledRoutineCount: number
+): HTMLElement {
+  const nativeBridge = getNativeBridge();
+  const initial = s.app.owner[0]?.toUpperCase() || 'O';
+  const rail = el('aside', 'haven-rail');
+  rail.setAttribute('aria-label', 'Workspace sidebar');
+
+  // Brand lockup (non-button so topbar OrbitDesk button stays unique for strict locators)
+  const brandLockup = el('div', 'haven-rail-brand');
+  const brandBadge = el('span', 'brand-orb');
+  brandBadge.append(orbitMark(22));
+  const brandCopy = el('div', 'haven-rail-brand-copy');
+  add(
+    brandCopy,
+    el('span', 'brand-name', 'OrbitDesk'),
+    el('span', 'haven-rail-brand-sub', 'Personal Workspace')
+  );
+  add(brandLockup, brandBadge, brandCopy);
+
+  // Primary navigation (distinct labels keep exact Dashboard/Routing/Activity/Accounts free for drawer tests)
+  const primarySection = el('div', 'haven-rail-section');
+  const nav = el('nav', 'haven-rail-nav');
+  nav.setAttribute('aria-label', 'Primary navigation');
+
+  const mkItem = (
+    label: string,
+    glyph: IconName,
+    active: boolean,
+    onClick: () => void,
+    count = 0,
+    tone = 'teal',
+    subtle = false,
+    ariaLabel?: string
+  ) => {
+    const cls = `haven-rail-item${subtle ? ' is-subtle' : ''}${active ? ' active' : ''}`;
+    const b = button('', onClick, cls, ariaLabel || label, true);
+    b.append(icon(glyph, subtle ? 15 : 16), el('span', 'haven-rail-item-label', label));
+    if (count > 0) {
+      const c = badge(String(count), tone);
+      c.setAttribute('aria-hidden', 'true');
+      b.append(c);
+    }
+    if (active) b.setAttribute('aria-current', 'page');
+    return b;
+  };
+
+  add(
+    nav,
+    mkItem('Today', 'dashboard', view === 'Dashboard', () => navigate('Dashboard')),
+    mkItem('Assistant', 'spark', view === 'Chat', () => navigate('Chat')),
+    mkItem('Inbox & Drafts', 'replies', view === 'Replies', () => navigate('Replies'), draftCount, 'coral'),
+    mkItem('Scheduled Tasks', 'clock', view === 'Routines', () => navigate('Routines'), enabledRoutineCount, 'teal'),
+    mkItem('Usage & Caps', 'activity', view === 'Settings' && settingsTab === 'usage', jumpToUsageSettings),
+    mkItem('Accounts & Apps', 'accounts', view === 'Accounts', () => navigate('Accounts'))
+  );
+  primarySection.append(nav);
+
+  // Subtle secondary workspace links
+  const secondarySection = el('div', 'haven-rail-section');
+  const secondaryNav = el('nav', 'haven-rail-nav');
+  secondaryNav.setAttribute('aria-label', 'Workspace tools');
+  add(
+    secondaryNav,
+    mkItem('Task triage', 'tasks', view === 'Tasks', () => navigate('Tasks'), reviewCount, 'amber', true),
+    mkItem('Routing rules', 'routing', view === 'Routing', () => navigate('Routing'), 0, 'teal', true),
+    mkItem('Activity log', 'calendar', view === 'Activity', () => navigate('Activity'), 0, 'teal', true)
+  );
+  add(secondarySection, el('p', 'eyebrow', 'More'), secondaryNav);
+
+  // Compact Recent chats section (top 8 newest-first)
+  const recentChats = sortConversationsNewestFirst(s.conversations).slice(0, 8);
+  const chatsSection = el('div', 'haven-rail-section');
+  const chatsList = el('div', 'haven-rail-chats');
+  if (recentChats.length) {
+    recentChats.forEach(c => {
+      chatsList.append(
+        button(
+          c.title,
+          () => {
+            selectedChat = c.id;
+            preferNewChat = false;
+            starterPromptsOpen = false;
+            navigate('Chat');
+          },
+          `haven-rail-chat-item ${view === 'Chat' && c.id === selectedChat ? 'active' : ''}`,
+          undefined,
+          true
+        )
+      );
+    });
+  } else {
+    chatsList.append(el('p', 'xs subtle', 'No chats yet.'));
+  }
+  add(chatsSection, el('p', 'eyebrow', 'Recent chats'), chatsList);
+
+  // Compact Connected Accounts list with colored dots
+  const acctsSection = el('div', 'haven-rail-section');
+  const acctsBox = el('div', 'haven-rail-accounts');
+  if (s.accounts.length) {
+    s.accounts.slice(0, 4).forEach((a, idx) => {
+      const row = el('div', 'haven-rail-account-row');
+      const dot = el('span', 'acct-dot');
+      dot.dataset.acctIdx = String(idx % 6);
+      if (a.paused || a.status !== 'active') dot.style.opacity = '0.45';
+      dot.setAttribute('aria-hidden', 'true');
+      const hasWrite = a.capabilities.some(c => c.endsWith('.write') || c === 'mail.send');
+      const stateTag = a.status === 'reconnect' || a.status === 'blocked'
+        ? 'Fix'
+        : a.paused
+          ? 'Paused'
+          : !hasWrite
+            ? 'RO'
+            : '';
+      add(row, dot, el('span', 'haven-rail-account-email', a.label || a.email));
+      if (stateTag) {
+        row.append(el('span', 'xs subtle', stateTag));
+      }
+      acctsBox.append(row);
+    });
+  } else {
+    const emptyRow = el('div', 'haven-rail-account-row');
+    emptyRow.append(el('span', 'xs subtle', 'No accounts connected yet'));
+    acctsBox.append(emptyRow);
+  }
+  add(acctsSection, el('p', 'eyebrow', 'Connected Accounts'), acctsBox);
+
+  // Weekly Spend / Usage Anchor Card with circular SVG ring
+  const aiUsage = getAiUsage(s);
+  let ringPct = 0;
+  let isWarn = false;
+  let anchorTitle = 'Usage & Caps';
+  let anchorVal = 'Preview';
+  let anchorSub = s.app.mode === 'demo' ? 'Demo mode' : 'Open usage caps';
+  if (aiUsage) {
+    const dailyPct = clampedPct(aiUsage.dailyRequestPct);
+    const weeklyPct = aiUsage.weeklyCapEnabled ? clampedPct(aiUsage.weeklySpendPct ?? 0) : 0;
+    const isPayg = aiUsage.activeTier === 'byok_payg';
+    ringPct = isPayg ? (aiUsage.weeklyCapEnabled ? weeklyPct : Math.min(100, dailyPct)) : dailyPct;
+    isWarn = ringPct >= 85 || Boolean(aiUsage.weeklyCapReached);
+    const cur: AiCurrency = aiUsage.currency === 'USD' ? 'USD' : 'INR';
+    const fx = Number.isFinite(aiUsage.inrPerUsd) && aiUsage.inrPerUsd > 0 ? aiUsage.inrPerUsd : 85;
+    if (isPayg) {
+      const spent = formatSpendAmount(aiUsage.weeklySpendUsd ?? 0, cur, fx);
+      anchorTitle = 'Weekly spend';
+      anchorVal =
+        aiUsage.weeklyCapEnabled && aiUsage.weeklyCapAmount !== null && aiUsage.weeklyCapAmount !== undefined
+          ? `${spent} / ${formatCapAmount(aiUsage.weeklyCapAmount, cur)} wk`
+          : `${spent} wk`;
+      anchorSub = aiUsage.weeklyCapReached ? 'Cap reached · Tap to review' : 'BYOK API budget';
+    } else {
+      anchorTitle = 'Daily usage';
+      anchorVal = `${formatCount(aiUsage.requestsToday)} / ${formatCount(aiUsage.dailyRequestLimit)} req`;
+      anchorSub = 'Free tier request count';
+    }
+  }
+  const spendAnchor = button(
+    '',
+    jumpToUsageSettings,
+    isWarn ? 'haven-spend-anchor is-warn' : 'haven-spend-anchor',
+    `AI usage: ${anchorVal}. Open Usage and Caps.`,
+    true
+  );
+  const ringWrap = el('span', 'haven-spend-ring');
+  add(ringWrap, createUsageRingSvg(ringPct, 40, 3.2, isWarn), el('span', 'haven-spend-ring-val', formatPctLabel(ringPct)));
+  const spendCopy = el('span', 'haven-spend-copy');
+  add(
+    spendCopy,
+    el('span', 'haven-spend-title', anchorTitle),
+    el('span', 'haven-spend-val', anchorVal),
+    el('span', 'haven-spend-sub', anchorSub)
+  );
+  add(spendAnchor, ringWrap, spendCopy);
+
+  // Footer: owner + Settings + Switch server (Android) + Sign out
+  const footer = el('div', 'haven-rail-footer');
+  const ownerRow = el('div', 'sidebar-owner-row');
+  const ownerMeta = el('div', 'owner-meta');
+  const ownerStatus = el('span', 'owner-status');
+  add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
+  add(ownerMeta, el('span', 'owner-copy', s.app.owner), ownerStatus);
+  add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
+
+  const footActions = el('div', 'haven-rail-footer-actions');
+  const railSettingsBtn = button(
+    '',
+    () => navigate('Settings'),
+    'sidebar-theme-btn',
+    'Workspace settings',
+    true
+  );
+  add(railSettingsBtn, icon('settings', 14), el('span', '', 'Settings'));
+  footActions.append(railSettingsBtn);
+
+  if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
+    const railSwitchBtn = button(
+      '',
+      () => nativeBridge.openServerDialog?.(),
+      'sidebar-theme-btn',
+      'Switch server',
+      true
+    );
+    add(railSwitchBtn, icon('server', 14), el('span', '', 'Switch server'));
+    footActions.append(railSwitchBtn);
+  }
+
+  const railSignOutBtn = button(
+    '',
+    () => {
+      void signOutWorkspace();
+    },
+    'sidebar-theme-btn drawer-signout-btn',
+    'Sign out',
+    true
+  );
+  add(railSignOutBtn, icon('logout', 14), el('span', '', 'Sign out'));
+  footActions.append(railSignOutBtn);
+
+  add(footer, ownerRow, footActions);
+  add(
+    rail,
+    brandLockup,
+    primarySection,
+    el('div', 'haven-rail-divider'),
+    secondarySection,
+    el('div', 'haven-rail-divider'),
+    chatsSection,
+    el('div', 'haven-rail-divider'),
+    acctsSection,
+    spendAnchor,
+    footer
+  );
+  return rail;
+}
+
+function buildHavenPulseRail(s: UiState): HTMLElement {
+  const rail = el('aside', 'haven-pulse-rail');
+  rail.setAttribute('aria-label', 'Today pulse');
+
+  // Today date header + Live/Demo pill
+  const head = el('div', 'haven-pulse-head');
+  const todayFormatted = new Intl.DateTimeFormat('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    timeZone: s.settings.timeZone || 'UTC',
+  }).format(new Date());
+  add(
+    head,
+    el('span', 'haven-pulse-title', `Today · ${todayFormatted}`),
+    badge(s.app.mode === 'demo' ? 'Demo' : 'Live', s.app.mode === 'demo' ? 'amber' : 'teal')
+  );
+  rail.append(head);
+
+  // Upcoming Schedule card (up to 3 open tasks as Amie-style pastel strips)
+  const scheduleCard = el('section', 'haven-pulse-card');
+  const schedHead = el('div', 'haven-pulse-card-head');
+  add(
+    schedHead,
+    el('p', 'eyebrow', 'Upcoming Schedule'),
+    button('All', () => navigate('Tasks'), 'text-button', 'View all tasks', true)
+  );
+  scheduleCard.append(schedHead);
+
+  const upcomingTasks = s.tasks
+    .filter(t => t.status === 'open')
+    .slice()
+    .sort((a, b) => (taskDateKey(a) || '9999-99-99').localeCompare(taskDateKey(b) || '9999-99-99'))
+    .slice(0, 3);
+
+  if (upcomingTasks.length) {
+    const list = el('div', 'haven-pulse-list');
+    upcomingTasks.forEach(t => {
+      const { cls, tag } = agendaToneForTask(t);
+      const item = button(
+        '',
+        () => {
+          selectedTask = t.id;
+          navigate('Tasks');
+        },
+        `haven-agenda-block ${cls}`,
+        `Open task ${t.title}`,
+        true
+      );
+      add(
+        item,
+        el('span', 'haven-agenda-meta', `${tag} · ${shortDueLabel(t.plannedDue || t.officialDue)}`),
+        el('span', 'haven-agenda-title', t.title)
+      );
+      list.append(item);
+    });
+    scheduleCard.append(list);
+  } else {
+    scheduleCard.append(el('p', 'xs muted', 'All clear — no upcoming deadlines right now.'));
+  }
+  rail.append(scheduleCard);
+
+  // Pending Approval card if any unsent draft exists
+  const unsentDrafts = s.drafts.filter(d => d.status === 'draft');
+  const featuredDraft =
+    unsentDrafts.find(d => !d.importedUnreviewed && d.userContent.trim() && d.body.trim()) ||
+    unsentDrafts[0];
+  if (featuredDraft) {
+    const canApprove = !featuredDraft.importedUnreviewed && Boolean(featuredDraft.userContent.trim()) && Boolean(featuredDraft.body.trim());
+    const approvalCard = el('section', 'haven-pulse-card is-approval');
+    const aHead = el('div', 'haven-pulse-card-head');
+    add(aHead, badge('Approval needed', 'coral'), el('span', 'xs subtle', `v${featuredDraft.version}`));
+    const snippet = (featuredDraft.body || featuredDraft.userContent || 'Empty draft — review before sending.').trim();
+    const preview = snippet.length > 120 ? `${snippet.slice(0, 117)}…` : snippet;
+    const acts = el('div', 'haven-pulse-actions');
+    const approveBtn = button(
+      'Approve & send',
+      () => {
+        const latest = state?.drafts.find(d => d.id === featuredDraft.id);
+        if (!latest) return;
+        if (latest.importedUnreviewed) {
+          showError('Review this imported draft in Pending Drafts before sending.');
+          return;
+        }
+        if (!latest.userContent.trim() || !latest.body.trim()) {
+          showError('Add reply content in Pending Drafts before sending.');
+          return;
+        }
+        confirmReply(latest);
+      },
+      'button accent-send compact',
+      'Approve & send'
+    );
+    approveBtn.disabled = !canApprove;
+    const editBtn = button(
+      'Edit',
+      () => {
+        selectedDraft = featuredDraft.id;
+        navigate('Replies');
+      },
+      'button secondary compact',
+      'Edit draft in Replies',
+      true
+    );
+    add(acts, approveBtn, editBtn);
+    add(
+      approvalCard,
+      aHead,
+      el('h4', '', featuredDraft.subject || '(No subject)'),
+      el('p', 'xs muted break', `To: ${featuredDraft.to.join(', ') || 'No recipients'}`),
+      el('p', 'xs prewrap', preview),
+      acts
+    );
+    rail.append(approvalCard);
+  }
+
+  // Active Spend Milestone card
+  const aiUsage = getAiUsage(s);
+  const activeAlerts = Array.isArray(aiUsage?.activeSpendAlerts)
+    ? aiUsage.activeSpendAlerts.filter(a => !a.dismissed)
+    : [];
+  if (activeAlerts.length > 0) {
+    const latestAlert: AiSpendAlert = activeAlerts[activeAlerts.length - 1];
+    const alertCur: AiCurrency = latestAlert.currency === 'USD' ? 'USD' : 'INR';
+    const alertFx = Number.isFinite(latestAlert.inrPerUsd) && latestAlert.inrPerUsd > 0 ? latestAlert.inrPerUsd : 85;
+    const milestoneCard = el('section', aiUsage?.weeklyCapReached ? 'haven-pulse-card is-alert is-cap' : 'haven-pulse-card is-alert');
+    const mHead = el('div', 'haven-pulse-card-head');
+    add(mHead, badge('Spend milestone', aiUsage?.weeklyCapReached ? 'coral' : 'purple'), el('span', 'xs subtle', latestAlert.weekKey));
+    const msg = `Paid API spend crossed ${formatMilestoneText(latestAlert.milestoneUsd, alertCur, alertFx)} · Weekly total ${formatSpendAmount(latestAlert.spendUsd, alertCur, alertFx)}.`;
+    const mActs = el('div', 'haven-pulse-actions');
+    add(
+      mActs,
+      button('View caps', jumpToUsageSettings, 'button secondary compact', 'Open usage and caps', true),
+      button(
+        'Dismiss',
+        () =>
+          perform(
+            'ai.usage.alerts.dismiss',
+            activeAlerts.length === 1 ? { alertId: latestAlert.id } : {},
+            undefined,
+            'Spend alert dismissed.'
+          ),
+        'button secondary compact',
+        'Dismiss milestone alert'
+      )
+    );
+    add(milestoneCard, mHead, el('p', 'xs', msg), mActs);
+    rail.append(milestoneCard);
+  }
+
+  return rail;
+}
+
+function buildHavenMobileNav(): HTMLElement {
+  const nav = el('nav', 'haven-mobile-nav');
+  nav.setAttribute('aria-label', 'Quick navigation');
+  const tabs: { target: View; label: string; glyph: IconName }[] = [
+    { target: 'Dashboard', label: 'Today', glyph: 'dashboard' },
+    { target: 'Chat', label: 'Ask AI', glyph: 'spark' },
+    { target: 'Routines', label: 'Schedule', glyph: 'clock' },
+    { target: 'Accounts', label: 'Accounts', glyph: 'accounts' },
+  ];
+  tabs.forEach(tab => {
+    const active = view === tab.target;
+    const b = button(
+      '',
+      () => navigate(tab.target),
+      `haven-mobile-nav-item ${active ? 'active' : ''}`,
+      tab.label,
+      true
+    );
+    b.append(icon(tab.glyph, 18), el('span', 'haven-mobile-nav-label', tab.label));
+    if (active) b.setAttribute('aria-current', 'page');
+    nav.append(b);
+  });
+  return nav;
+}
+
 function render() {
   if (!state) {
     if (problemCode === 'UNAUTHENTICATED') {
@@ -1551,16 +2072,41 @@ function render() {
         serverRow.append(switchBtn);
       }
 
+      const hintWrap = el('label', 'field auth-hint-field');
+      const hintInput = el('input', 'auth-hint-input');
+      hintInput.type = 'email';
+      hintInput.autocomplete = 'email';
+      hintInput.placeholder = 'name@example.com';
+      hintInput.value = signInLoginHint;
+      hintInput.addEventListener('input', () => {
+        signInLoginHint = hintInput.value;
+      });
+      add(hintWrap, el('span', 'field-label', 'Specific Google account (optional)'), hintInput);
+
       const actions = el('div', 'auth-actions');
       const signInBtn = button(
         '',
-        () => openExternalAuthUrl(loginUrl),
+        () => {
+          const trimmedHint = signInLoginHint.trim();
+          const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedHint);
+          const targetUrl = validEmail ? `${loginUrl}?login_hint=${encodeURIComponent(trimmedHint)}` : loginUrl;
+          openExternalAuthUrl(targetUrl);
+        },
         'button google-signin-btn full auth-signin-btn',
         'Continue with Google',
         true
       );
       add(signInBtn, googleMark(18), el('span', '', 'Continue with Google'));
-      actions.append(signInBtn);
+      actions.append(hintWrap, signInBtn);
+      if (nativeBridge?.isNative?.()) {
+        actions.append(
+          el(
+            'p',
+            'xs muted auth-device-tip',
+            "Already on your phone? Pick it from Chrome's account list instead of 'Use another account'."
+          )
+        );
+      }
 
       const trustList = el('ul', 'auth-trust-list');
       [
@@ -1575,6 +2121,7 @@ function render() {
 
       add(
         card,
+        buildHavenSigninArt(),
         brandRow,
         el('p', 'eyebrow', 'Private AI Workspace'),
         el('h1', '', 'Sign in with Google'),
@@ -1623,9 +2170,13 @@ function render() {
   const syncInfo = latestSyncSummary(s);
   const initial = s.app.owner[0]?.toUpperCase() || 'O';
   const isChatView = view === 'Chat';
+  const isDesktop = isViewportMin(1024);
+  const showPulseRail = isViewportMin(1280) && (view === 'Chat' || view === 'Dashboard');
 
   root.replaceChildren();
   const shell = el('div', isChatView ? 'shell is-chat' : 'shell');
+  const layout = el('div', showPulseRail ? 'haven-layout has-pulse-rail' : 'haven-layout');
+  const center = el('div', 'haven-main-col');
 
   // Slim unified top bar: [☰], OrbitDesk, [+ New], theme toggle, settings shortcut
   const topbar = el('header', 'app-topbar');
@@ -1717,9 +2268,16 @@ function render() {
       break;
   }
 
-  add(shell, topbar, main);
+  add(center, topbar, main);
+  add(
+    layout,
+    isDesktop ? buildHavenLeftRail(s, reviewCount, draftCount, enabledRoutineCount) : false,
+    center,
+    showPulseRail ? buildHavenPulseRail(s) : false
+  );
+  add(shell, layout, !isDesktop ? buildHavenMobileNav() : false);
 
-  // Slide-out navigation drawer (closed by default; zero 8-tab bar on landing)
+  // Slide-out navigation drawer (mobile & full menu access; zero duplicate IDs)
   if (drawerOpen) {
     const backdrop = el('div', 'drawer-backdrop');
     backdrop.addEventListener('click', e => {
@@ -1751,12 +2309,13 @@ function render() {
     const convSection = el('div', 'drawer-section');
     convSection.append(el('p', 'eyebrow drawer-eyebrow', 'Conversations'));
     const convList = el('div', 'drawer-conv-list');
-    s.conversations.forEach(c => {
+    sortConversationsNewestFirst(s.conversations).forEach(c => {
       convList.append(
         button(
           c.title,
           () => {
             selectedChat = c.id;
+            preferNewChat = false;
             starterPromptsOpen = false;
             navigate('Chat');
           },
@@ -1772,7 +2331,7 @@ function render() {
     convSection.append(convList);
 
     const primaryNav = el('nav', 'drawer-nav');
-    primaryNav.setAttribute('aria-label', 'Primary navigation');
+    primaryNav.setAttribute('aria-label', 'Drawer navigation');
     const mkDrawerNavBtn = (target: View, label: string, count = 0, tone = 'purple') => {
       const b = button('', () => navigate(target), `nav-item ${view === target ? 'active' : ''}`, label, true);
       b.append(icon(viewIcons[target], 18), el('span', 'nav-label', label));
@@ -2697,8 +3256,9 @@ function getAllowedConnectionIds(conv: Conversation | undefined, s: UiState): st
     .filter(a => a.status === 'active' && !a.paused)
     .map(a => a.id);
   const activeSet = new Set(activeIds);
-  if (conv && Object.prototype.hasOwnProperty.call(chatAccountOverrides, conv.id)) {
-    return chatAccountOverrides[conv.id].filter(id => activeSet.has(id));
+  const overrideKey = conv?.id || PENDING_NEW_CHAT_KEY;
+  if (Object.prototype.hasOwnProperty.call(chatAccountOverrides, overrideKey)) {
+    return chatAccountOverrides[overrideKey].filter(id => activeSet.has(id));
   }
   if (conv && Array.isArray(conv.allowedConnectionIds)) {
     return conv.allowedConnectionIds.filter(id => activeSet.has(id));
@@ -2882,10 +3442,54 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
   return card;
 }
 
-function submitAgentRun(text: string, onDone?: () => void) {
+async function submitAgentRun(text: string, onDone?: () => void) {
   const trimmed = text.trim();
-  if (!trimmed || !selectedChat || agentRunning || !state) return;
-  const convId = selectedChat;
+  if (!trimmed || agentRunning || !state) return;
+  let convId = selectedChat;
+  if (!convId) {
+    agentRunning = true;
+    agentPendingText = trimmed;
+    render();
+    try {
+      const pendingAllowed = getAllowedConnectionIds(undefined, state);
+      const createdRes = await call('conversation.create', { title: deriveChatTitle(trimmed) });
+      if (!createdRes.ok) {
+        if (createdRes.error?.code === 'UNAUTHENTICATED') {
+          handleUnauthenticated(createdRes.error.message);
+        } else {
+          showError(createdRes.error?.message || 'Could not start a new chat.');
+        }
+        agentRunning = false;
+        agentPendingText = '';
+        render();
+        return;
+      }
+      if (createdRes.state) state = createdRes.state;
+      const createdId = (createdRes.value as { id?: string } | undefined)?.id || '';
+      if (!createdId) {
+        showError('Could not start a new chat.');
+        agentRunning = false;
+        agentPendingText = '';
+        render();
+        return;
+      }
+      convId = createdId;
+      selectedChat = createdId;
+      preferNewChat = false;
+      if (Object.prototype.hasOwnProperty.call(chatAccountOverrides, PENDING_NEW_CHAT_KEY)) {
+        chatAccountOverrides[createdId] = pendingAllowed;
+        delete chatAccountOverrides[PENDING_NEW_CHAT_KEY];
+      }
+      composerDrafts.delete(PENDING_NEW_CHAT_KEY);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Could not start a new chat.');
+      agentRunning = false;
+      agentPendingText = '';
+      render();
+      return;
+    }
+  }
+
   const activeConv = state.conversations.find(c => c.id === convId);
   const allowedConnectionIds = getAllowedConnectionIds(activeConv, state);
   agentRunning = true;
@@ -2913,6 +3517,42 @@ function submitAgentRun(text: string, onDone?: () => void) {
   });
 }
 
+async function saveMessageEnsuringChat(text: string, onDone?: () => void) {
+  const trimmed = text.trim();
+  if (!trimmed || !state) return;
+  let convId = selectedChat;
+  if (!convId) {
+    try {
+      const createdRes = await call('conversation.create', { title: deriveChatTitle(trimmed) });
+      if (!createdRes.ok) {
+        if (createdRes.error?.code === 'UNAUTHENTICATED') {
+          handleUnauthenticated(createdRes.error.message);
+        } else {
+          showError(createdRes.error?.message || 'Could not start a new chat.');
+        }
+        render();
+        return;
+      }
+      if (createdRes.state) state = createdRes.state;
+      const createdId = (createdRes.value as { id?: string } | undefined)?.id || '';
+      if (!createdId) {
+        showError('Could not start a new chat.');
+        render();
+        return;
+      }
+      convId = createdId;
+      selectedChat = createdId;
+      preferNewChat = false;
+      composerDrafts.delete(PENDING_NEW_CHAT_KEY);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Could not start a new chat.');
+      render();
+      return;
+    }
+  }
+  perform('message.append', { conversationId: convId, text: trimmed }, onDone, 'Message saved.');
+}
+
 function chat(host: HTMLElement) {
   const s = state!;
   const ai = getAiStatus(s);
@@ -2922,8 +3562,12 @@ function chat(host: HTMLElement) {
   const showActivateBanner = s.app.mode === 'live' && hasConfiguredProvider && (!s.settings.aiEnabled || !s.settings.aiConsent);
   const showSetupBanner = s.app.mode === 'live' && !hasConfiguredProvider && !isAiLiveConfigured(s);
 
-  if (!s.conversations.find(c => c.id === selectedChat)) selectedChat = s.conversations[0]?.id || '';
-  const activeConversation = s.conversations.find(c => c.id === selectedChat);
+  if (selectedChat && !s.conversations.find(c => c.id === selectedChat)) {
+    selectedChat = preferNewChat ? '' : s.conversations[0]?.id || '';
+  } else if (!selectedChat && !preferNewChat) {
+    selectedChat = s.conversations[0]?.id || '';
+  }
+  const activeConversation = selectedChat ? s.conversations.find(c => c.id === selectedChat) : undefined;
 
   const main = el('section', 'chat-shell');
 
@@ -3130,7 +3774,8 @@ function chat(host: HTMLElement) {
   main.append(messages);
 
   const dock = el('div', 'chat-composer-dock');
-  if (selectedChat) {
+  {
+    const draftKey = selectedChat || PENDING_NEW_CHAT_KEY;
     const agentUnavailable = (s.app.mode === 'live' && !isAiLiveConfigured(s)) || (s.app.mode === 'live' && showActivateBanner);
     const hasConversationTurns = items.length >= 2;
     const showStarters = !hasConversationTurns || starterPromptsOpen;
@@ -3148,7 +3793,7 @@ function chat(host: HTMLElement) {
               return;
             }
             starterPromptsOpen = false;
-            submitAgentRun(prompt);
+            void submitAgentRun(prompt);
           },
           'starter-chip',
           prompt
@@ -3175,9 +3820,7 @@ function chat(host: HTMLElement) {
         () => {
           const cur = getAllowedConnectionIds(activeConversation, s);
           const next = cur.includes(a.id) ? cur.filter(id => id !== a.id) : [...cur, a.id];
-          if (activeConversation) {
-            chatAccountOverrides[activeConversation.id] = next;
-          }
+          chatAccountOverrides[activeConversation?.id || PENDING_NEW_CHAT_KEY] = next;
           render();
         },
         `access-chip ${enabled ? 'active' : 'off'}`,
@@ -3213,10 +3856,10 @@ function chat(host: HTMLElement) {
     dock.append(accessBar);
 
     const form = el('form', 'chat-compose');
-    const savedDraftText = composerDrafts.get(selectedChat) ?? '';
+    const savedDraftText = composerDrafts.get(draftKey) ?? '';
     const text = area('Message', savedDraftText, 2, 'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…');
     text.input.required = true;
-    const chatIdForDraft = selectedChat;
+    const chatIdForDraft = draftKey;
     text.input.addEventListener('input', () => {
       if (text.input.value) {
         composerDrafts.set(chatIdForDraft, text.input.value);
@@ -3228,15 +3871,16 @@ function chat(host: HTMLElement) {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.input.value.trim()) {
         e.preventDefault();
         if (agentUnavailable) {
-          perform('message.append', { conversationId: selectedChat, text: text.input.value.trim() }, () => {
+          const toSave = text.input.value;
+          void saveMessageEnsuringChat(toSave, () => {
             composerDrafts.delete(chatIdForDraft);
             text.input.value = '';
-          }, 'Message saved.');
+          });
           return;
         }
         const toSend = text.input.value;
         composerDrafts.delete(chatIdForDraft);
-        submitAgentRun(toSend, () => {
+        void submitAgentRun(toSend, () => {
           text.input.value = '';
         });
       }
@@ -3253,10 +3897,10 @@ function chat(host: HTMLElement) {
             showError('Enter a message first.');
             return;
           }
-          perform('message.append', { conversationId: selectedChat, text: msg }, () => {
+          void saveMessageEnsuringChat(msg, () => {
             composerDrafts.delete(chatIdForDraft);
             text.input.value = '';
-          }, 'Message saved.');
+          });
         },
         agentUnavailable ? 'button primary' : 'button secondary'
       );
@@ -3279,7 +3923,7 @@ function chat(host: HTMLElement) {
         }
         const toSend = text.input.value;
         composerDrafts.delete(chatIdForDraft);
-        submitAgentRun(toSend, () => {
+        void submitAgentRun(toSend, () => {
           text.input.value = '';
         });
       },
@@ -3299,8 +3943,6 @@ function chat(host: HTMLElement) {
         : 'AI is unconfigured. Save message still keeps private notes across devices; set your API key to enable live agent runs.';
     const aiHint = el('p', 'xs subtle chat-hint', aiHintText);
     add(dock, form, aiHint);
-  } else {
-    dock.append(button('+ New chat', createQuickConversation, 'button primary'));
   }
 
   main.append(dock);
@@ -3459,6 +4101,14 @@ function replies(host: HTMLElement) {
     );
   }
 
+  const replyMode = select(
+    'Reply mode',
+    [
+      { value: 'curate', text: 'AI-curated reply from outline' },
+      { value: 'exact', text: 'Exact wording verbatim' },
+    ],
+    'curate'
+  );
   const tone = select(
     'Rephrase tone',
     [
@@ -3468,6 +4118,11 @@ function replies(host: HTMLElement) {
     ],
     'clear'
   );
+  const rephraseHint = el(
+    'p',
+    'xs subtle',
+    ''
+  );
   const rephrase = button(
     'Rephrase saved draft',
     () =>
@@ -3476,7 +4131,19 @@ function replies(host: HTMLElement) {
       }),
     'text-button'
   );
-  rephrase.disabled = locked || gate || !s.settings.aiConsent || !s.settings.aiEnabled || !s.app.aiConfigured;
+  const aiRephraseReady = !locked && !gate && Boolean(s.settings.aiConsent) && Boolean(s.settings.aiEnabled) && Boolean(s.app.aiConfigured);
+  const syncReplyModeUi = () => {
+    const isExact = replyMode.input.value === 'exact';
+    tone.wrap.hidden = isExact;
+    rephrase.disabled = isExact || !aiRephraseReady;
+    rephraseHint.textContent = isExact
+      ? 'Exact wording mode keeps your supplied text verbatim when saving or sending.'
+      : aiRephraseReady
+        ? 'AI-curated mode proposes polished wording from your outline. Review and save before sending.'
+        : 'Rephrasing requires AI consent, enabled AI, and a confirmed free or BYOK pay-as-you-go key configured server-side.';
+  };
+  replyMode.input.addEventListener('change', syncReplyModeUi);
+  syncReplyModeUi();
 
   add(
     form,
@@ -3486,15 +4153,10 @@ function replies(host: HTMLElement) {
     body.wrap,
     buttons,
     el('hr'),
+    replyMode.wrap,
     tone.wrap,
     rephrase,
-    el(
-      'p',
-      'xs subtle',
-      rephrase.disabled
-        ? 'Rephrasing requires AI consent, enabled AI, and a confirmed free or BYOK pay-as-you-go key configured server-side.'
-        : 'Rephrasing changes wording only. Review and save before sending.'
-    )
+    rephraseHint
   );
   p.append(form);
   grid.append(p);
@@ -3533,7 +4195,21 @@ function confirmReply(draft: ReplyDraft) {
     () => {
       if (!authorize.input.checked) return;
       d.close();
-      perform('draft.send', { id: exact.id, version: exact.version, instruction: 'send' }, undefined, 'Send request processed. Check the saved status below.');
+      const recipients = exact.to.join(', ') || 'recipient';
+      perform(
+        'draft.send',
+        { id: exact.id, version: exact.version, instruction: 'send' },
+        () => {
+          showToast(`Email sent to ${recipients}`);
+        },
+        `Email sent to ${recipients}.`,
+        true,
+        errMsg => {
+          const msg = `Email send failed: ${errMsg || 'Request was rejected.'}`;
+          problem = msg;
+          showToast(msg);
+        }
+      );
     },
     'button accent-send'
   );
@@ -4534,6 +5210,7 @@ function routinesView(host: HTMLElement) {
               'Thread',
               () => {
                 selectedChat = cid;
+                preferNewChat = false;
                 navigate('Chat');
               },
               'text-button routine-history-link',
@@ -4559,6 +5236,7 @@ function routinesView(host: HTMLElement) {
         'Open last thread',
         () => {
           selectedChat = threadId;
+          preferNewChat = false;
           navigate('Chat');
         },
         'button secondary compact',
@@ -4579,10 +5257,12 @@ function routinesView(host: HTMLElement) {
             const convId = val?.routine?.conversationId || val?.message?.conversationId;
             if (convId) {
               selectedChat = convId;
+              preferNewChat = false;
               noticeAction = {
                 label: 'Open in Chat',
                 run: () => {
                   selectedChat = convId;
+                  preferNewChat = false;
                   navigate('Chat');
                 },
               };
