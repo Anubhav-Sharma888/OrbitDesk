@@ -154,7 +154,7 @@ export { buildQuarantineDigestRequest };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '3.0.1';
+const EDGE_VERSION = '3.0.2';
 const BOOT_JS =
   "(function(){try{var t=localStorage.getItem('orbitdesk_theme');var mode=(t==='dark'||t==='light')?t:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=mode;var m=document.querySelector('meta[name=\"theme-color\"]');if(m)m.setAttribute('content',mode==='dark'?'#0F1616':'#F3F6F5');if(window.OrbitDeskNative&&typeof window.OrbitDeskNative.setThemeMode==='function'){window.OrbitDeskNative.setThemeMode(mode);}}catch(e){document.documentElement.dataset.theme='light';}})();";
 const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB

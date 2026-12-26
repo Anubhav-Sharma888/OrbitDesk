@@ -129,7 +129,7 @@ Verify health (zero secrets returned):
 
 ```sh
 curl https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/api/health
-# {"ok":true,"mode":"self_hosted","version":"3.0.1","d1":"ok"}
+# {"ok":true,"mode":"self_hosted","version":"3.0.2","d1":"ok"}
 ```
 
 ---

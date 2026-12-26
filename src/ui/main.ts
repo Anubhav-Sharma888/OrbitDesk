@@ -20,6 +20,11 @@ import type {
   UiState,
 } from '../shared/contracts';
 import { appendInlineMarkdown, appendMarkdownContent, safeHttpsUrl } from './components/markdown.js';
+import {
+  VOICE_INACTIVITY_TIMEOUT_MS,
+  appendFormattedTranscript,
+  formatVoiceTranscript,
+} from './components/voice-format.js';
 import { googleMark, icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call, getNativeBridge, safeUuid, streamAgent } from './rpc-client.js';
 import { renderSetupChecklistCard } from './views/setup-checklist.js';
@@ -511,6 +516,33 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
 let activeRecognition: SpeechRecognitionLike | null = null;
 let voiceListening = false;
+let voiceUserWantsListening = false;
+let voiceInactivityTimer: number | null = null;
+let voiceRestartTimer: number | null = null;
+let voiceSessionChatId = '';
+let voiceSessionTextarea: HTMLTextAreaElement | null = null;
+
+function clearVoiceTimers() {
+  if (voiceInactivityTimer !== null) {
+    window.clearTimeout(voiceInactivityTimer);
+    voiceInactivityTimer = null;
+  }
+  if (voiceRestartTimer !== null) {
+    window.clearTimeout(voiceRestartTimer);
+    voiceRestartTimer = null;
+  }
+}
+
+function resetVoiceInactivityTimer() {
+  if (voiceInactivityTimer !== null) {
+    window.clearTimeout(voiceInactivityTimer);
+    voiceInactivityTimer = null;
+  }
+  if (!voiceUserWantsListening) return;
+  voiceInactivityTimer = window.setTimeout(() => {
+    stopVoiceDictation('Voice input turned off after 10s of silence.');
+  }, VOICE_INACTIVITY_TIMEOUT_MS);
+}
 
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (typeof window === 'undefined') return null;
@@ -552,21 +584,121 @@ function syncVoiceMicButtonVisual() {
   if (!btn) return;
   btn.classList.toggle('is-listening', voiceListening);
   btn.setAttribute('aria-pressed', String(voiceListening));
-  btn.setAttribute('aria-label', voiceListening ? 'Stop voice dictation' : 'Dictate message with voice');
-  btn.title = voiceListening ? 'Stop voice dictation' : 'Dictate message with voice';
+  btn.setAttribute(
+    'aria-label',
+    voiceListening ? 'Stop voice dictation' : 'Dictate message with voice'
+  );
+  btn.title = voiceListening
+    ? 'Listening · tap to stop (auto-off after 10s silence)'
+    : 'Dictate message with voice (tap to start/stop)';
 }
 
-function stopVoiceDictation() {
+function stopVoiceDictation(noticeMessage?: string) {
+  voiceUserWantsListening = false;
+  clearVoiceTimers();
   const rec = activeRecognition;
   activeRecognition = null;
   voiceListening = false;
+  voiceSessionTextarea = null;
   syncVoiceMicButtonVisual();
   if (rec) {
+    rec.onend = null;
+    rec.onerror = null;
+    rec.onresult = null;
     try {
       rec.stop();
     } catch {
       // ignore if already stopped
     }
+  }
+  if (noticeMessage) showToast(noticeMessage);
+}
+
+function launchVoiceRecognitionInstance(SpeechRec: SpeechRecognitionCtor) {
+  if (!voiceUserWantsListening) return;
+  try {
+    const rec = new SpeechRec();
+    rec.lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = (event: SpeechRecognitionEventLike) => {
+      const results = event.results;
+      if (!results) return;
+      const chunks: string[] = [];
+      let sawActivity = false;
+      const startIdx =
+        typeof event.resultIndex === 'number' && event.resultIndex >= 0 ? event.resultIndex : 0;
+      for (let i = startIdx; i < results.length; i += 1) {
+        const res = results[i];
+        if (!res) continue;
+        const alt = res[0];
+        const chunk = typeof alt?.transcript === 'string' ? alt.transcript.trim() : '';
+        if (!chunk) continue;
+        sawActivity = true;
+        if (res.isFinal !== false) {
+          chunks.push(chunk);
+        }
+      }
+      if (sawActivity) {
+        resetVoiceInactivityTimer();
+      }
+      if (!chunks.length) return;
+      const liveTa =
+        voiceSessionTextarea && voiceSessionTextarea.isConnected
+          ? voiceSessionTextarea
+          : document.querySelector<HTMLTextAreaElement>('[data-focus-key="chat-composer-textarea"]');
+      if (!liveTa) return;
+      const rawAdded = chunks.join(' ');
+      const formatted = formatVoiceTranscript(rawAdded, liveTa.value);
+      if (!formatted) return;
+      liveTa.value = appendFormattedTranscript(liveTa.value, formatted);
+      composerDrafts.set(voiceSessionChatId, liveTa.value);
+      autoGrowComposer(liveTa);
+    };
+    rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
+      const code = event?.error || '';
+      // Keep listening across Android's brief native "no-speech" pauses; our 10s timer handles true inactivity.
+      if (code === 'no-speech' && voiceUserWantsListening) {
+        return;
+      }
+      if (code === 'aborted' && !voiceUserWantsListening) {
+        return;
+      }
+      stopVoiceDictation(
+        code && code !== 'aborted'
+          ? code === 'not-allowed' || code === 'service-not-allowed'
+            ? 'Microphone permission was denied.'
+            : `Voice dictation stopped (${code}).`
+          : undefined
+      );
+    };
+    rec.onend = () => {
+      if (activeRecognition === rec) {
+        activeRecognition = null;
+      }
+      if (!voiceUserWantsListening) {
+        voiceListening = false;
+        syncVoiceMicButtonVisual();
+        return;
+      }
+      // Native Android WebView SpeechRecognizer may end after ~2-3s of silence even with continuous=true;
+      // restart seamlessly until the user taps Stop or our 10s inactivity timer expires.
+      if (voiceRestartTimer !== null) {
+        window.clearTimeout(voiceRestartTimer);
+      }
+      voiceRestartTimer = window.setTimeout(() => {
+        voiceRestartTimer = null;
+        if (voiceUserWantsListening) {
+          launchVoiceRecognitionInstance(SpeechRec);
+        }
+      }, 150);
+    };
+    activeRecognition = rec;
+    voiceListening = true;
+    syncVoiceMicButtonVisual();
+    rec.start();
+  } catch {
+    stopVoiceDictation('Voice dictation could not start on this device.');
   }
 }
 
@@ -4829,67 +4961,15 @@ function chat(host: HTMLElement) {
       micBtn.disabled = agentRunning;
       micBtn.append(micIconSvg(16));
       micBtn.addEventListener('click', () => {
-        if (voiceListening && activeRecognition) {
+        if (voiceListening || voiceUserWantsListening) {
           stopVoiceDictation();
           return;
         }
-        try {
-          const rec = new SpeechRec();
-          rec.lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
-          rec.continuous = false;
-          rec.interimResults = false;
-          rec.onresult = (event: SpeechRecognitionEventLike) => {
-            const results = event.results;
-            if (!results) return;
-            const chunks: string[] = [];
-            const startIdx = typeof event.resultIndex === 'number' && event.resultIndex >= 0 ? event.resultIndex : 0;
-            for (let i = startIdx; i < results.length; i += 1) {
-              const res = results[i];
-              if (!res || res.isFinal === false) continue;
-              const alt = res[0];
-              const chunk = typeof alt?.transcript === 'string' ? alt.transcript.trim() : '';
-              if (chunk) chunks.push(chunk);
-            }
-            if (!chunks.length) return;
-            const liveTa = text.input.isConnected
-              ? text.input
-              : document.querySelector<HTMLTextAreaElement>('[data-focus-key="chat-composer-textarea"]');
-            if (!liveTa) return;
-            const added = chunks.join(' ');
-            const current = liveTa.value;
-            const sep = current.length > 0 && !/\s$/.test(current) ? ' ' : '';
-            liveTa.value = `${current}${sep}${added}`;
-            composerDrafts.set(chatIdForDraft, liveTa.value);
-            autoGrowComposer(liveTa);
-          };
-          rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
-            const code = event?.error || '';
-            activeRecognition = null;
-            voiceListening = false;
-            syncVoiceMicButtonVisual();
-            if (code && code !== 'no-speech' && code !== 'aborted') {
-              showToast(
-                code === 'not-allowed' || code === 'service-not-allowed'
-                  ? 'Microphone permission was denied.'
-                  : `Voice dictation stopped (${code}).`
-              );
-            }
-          };
-          rec.onend = () => {
-            activeRecognition = null;
-            voiceListening = false;
-            syncVoiceMicButtonVisual();
-          };
-          activeRecognition = rec;
-          voiceListening = true;
-          syncVoiceMicButtonVisual();
-          rec.start();
-        } catch {
-          activeRecognition = null;
-          voiceListening = false;
-          syncVoiceMicButtonVisual();
-          showToast('Voice dictation could not start on this device.');
-        }
+        voiceUserWantsListening = true;
+        voiceSessionChatId = chatIdForDraft;
+        voiceSessionTextarea = text.input;
+        resetVoiceInactivityTimer();
+        launchVoiceRecognitionInstance(SpeechRec);
       });
       composeFoot.append(micBtn);
     }

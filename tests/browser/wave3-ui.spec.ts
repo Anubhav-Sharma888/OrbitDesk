@@ -267,10 +267,23 @@ test('voiceMicDictationTogglesAndAppendsTranscriptWhenSupported', async ({ page,
   await expect(micBtn).toHaveClass(/is-listening/);
   await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
 
-  // Simulate recognized speech transcript
+  // Verify continuous + interimResults enabled for tap-to-toggle & 10s silence resilience
+  const flags = await page.evaluate(() => {
+    const w = window as unknown as {
+      __mockSpeechInstances: Array<{ continuous: boolean; interimResults: boolean }>;
+    };
+    const r = w.__mockSpeechInstances[0];
+    return { continuous: r?.continuous, interimResults: r?.interimResults };
+  });
+  expect(flags).toEqual({ continuous: true, interimResults: true });
+
+  // Simulate recognized speech transcript (auto-punctuated!)
   await page.evaluate(() => {
     const w = window as unknown as {
-      __mockSpeechInstances: Array<{ onresult: ((ev: unknown) => void) | null }>;
+      __mockSpeechInstances: Array<{
+        onresult: ((ev: unknown) => void) | null;
+        onend: (() => void) | null;
+      }>;
     };
     const rec = w.__mockSpeechInstances[w.__mockSpeechInstances.length - 1];
     rec.onresult?.({
@@ -279,9 +292,37 @@ test('voiceMicDictationTogglesAndAppendsTranscriptWhenSupported', async ({ page,
     });
   });
 
-  await expect(composer).toHaveValue('Draft reply: see you tomorrow morning');
+  await expect(composer).toHaveValue('Draft reply: see you tomorrow morning.');
 
-  // Click again to stop dictation
+  // Simulate premature Android WebView onend after ~2s silence: mic MUST stay active & restart!
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __mockSpeechInstances: Array<{ onend: (() => void) | null }>;
+    };
+    w.__mockSpeechInstances[w.__mockSpeechInstances.length - 1].onend?.();
+  });
+  await page.waitForTimeout(250);
+  await expect(micBtn).toHaveClass(/is-listening/);
+  await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
+  const instanceCount = await page.evaluate(
+    () => (window as unknown as { __mockSpeechInstances: unknown[] }).__mockSpeechInstances.length
+  );
+  expect(instanceCount).toBeGreaterThanOrEqual(2);
+
+  // Spoken punctuation & question mark formatting on restarted instance
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __mockSpeechInstances: Array<{ onresult: ((ev: unknown) => void) | null }>;
+    };
+    const rec = w.__mockSpeechInstances[w.__mockSpeechInstances.length - 1];
+    rec.onresult?.({
+      resultIndex: 0,
+      results: [{ isFinal: true, length: 1, 0: { transcript: 'can we meet at 5 question mark' } }],
+    });
+  });
+  await expect(composer).toHaveValue('Draft reply: see you tomorrow morning. Can we meet at 5?');
+
+  // Click again to stop dictation manually
   await micBtn.click();
   await expect(micBtn).not.toHaveClass(/is-listening/);
   await expect(micBtn).toHaveAttribute('aria-pressed', 'false');
