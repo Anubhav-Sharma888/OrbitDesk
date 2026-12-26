@@ -34,9 +34,16 @@ const uiBuild = await build({
   logLevel: 'silent',
 });
 
+const cssBuild = await build({
+  entryPoints: [resolve(root, 'src/ui/styles.css')],
+  bundle: true,
+  write: false,
+  logLevel: 'silent',
+});
+
 const demoJs = demoBuild.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const uiJs = uiBuild.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-const css = await readFile(resolve(root, 'src/ui/styles.css'), 'utf8');
+const css = cssBuild.outputFiles[0].text;
 let html = await readFile(resolve(root, 'src/ui/index.html'), 'utf8');
 
 const shim = `<script>${demoJs}</script>

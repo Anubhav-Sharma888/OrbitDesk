@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -7,6 +7,7 @@ const ROOT = resolve(process.cwd());
 const BUMP_SCRIPT = resolve(ROOT, 'scripts/bump-version.mjs');
 const WRANGLER_TEMPLATE = resolve(ROOT, 'wrangler.template.toml');
 const STYLES_CSS = resolve(ROOT, 'src/ui/styles.css');
+const STYLES_DIR = resolve(ROOT, 'src/ui/styles');
 
 function runBump(args: string[]) {
   return execFileSync(process.execPath, [BUMP_SCRIPT, ...args], {
@@ -94,7 +95,18 @@ describe('wrangler.template.toml', () => {
 
 describe('Wave 3A UI styles compliance', () => {
   it('defines required Haven v3.0 classes with zero gradients and zero sub-11px fonts', () => {
-    const css = readFileSync(STYLES_CSS, 'utf8');
+    const entryCss = readFileSync(STYLES_CSS, 'utf8');
+    const partialFiles = readdirSync(STYLES_DIR)
+      .filter(name => name.endsWith('.css'))
+      .sort();
+    expect(partialFiles.length).toBeGreaterThan(0);
+    for (const file of partialFiles) {
+      expect(entryCss).toContain(`./styles/${file}`);
+    }
+    const css = [
+      entryCss,
+      ...partialFiles.map(file => readFileSync(resolve(STYLES_DIR, file), 'utf8')),
+    ].join('\n');
     for (const selector of [
       '.setup-checklist',
       '.setup-step',

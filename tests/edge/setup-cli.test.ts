@@ -1,0 +1,252 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+interface SetupModule {
+  DEFAULT_DRY_RUN_WORKER_URL: string;
+  REDACTED_D1_DATABASE_ID: string;
+  generateMasterKey: () => string;
+  renderWranglerConfig: (
+    template: string,
+    opts?: {
+      databaseId?: string;
+      databaseName?: string;
+      workerName?: string;
+      baseUrl?: string;
+      mode?: 'self_hosted' | 'beta_multi_tenant';
+      ownerEmail?: string | null;
+      maxBetaTenants?: number | string;
+      geminiFreePlanConfirmed?: boolean;
+      allowPlaceholderUrl?: boolean;
+    }
+  ) => string;
+  parseD1CreateOutput: (
+    output: string
+  ) => { databaseId: string; databaseName: string } | null;
+  buildGcpChecklist: (workerUrl: string) => string;
+  isNodeVersionSupported: (version?: string) => boolean;
+}
+
+const ROOT = resolve(process.cwd());
+const SETUP_SCRIPT = resolve(ROOT, 'scripts/setup.mjs');
+const WRANGLER_TEMPLATE = resolve(ROOT, 'wrangler.template.toml');
+const WRANGLER_TOML = resolve(ROOT, 'wrangler.toml');
+
+const setupModuleUrl = pathToFileURL(SETUP_SCRIPT).href;
+const setupMod = (await import(setupModuleUrl)) as SetupModule;
+
+function runSetupCli(args: string[]) {
+  return execFileSync(process.execPath, [SETUP_SCRIPT, ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+describe('scripts/setup.mjs pure helpers', () => {
+  it('generateMasterKey() returns unique, valid 32-byte base64url keys', () => {
+    const keys = new Set<string>();
+    for (let i = 0; i < 16; i += 1) {
+      const key = setupMod.generateMasterKey();
+      expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(Buffer.from(key, 'base64url').length).toBe(32);
+      keys.add(key);
+    }
+    expect(keys.size).toBe(16);
+  });
+
+  it('renderWranglerConfig() replaces database_id, base URL, owner email, and mode cleanly', () => {
+    const template = readFileSync(WRANGLER_TEMPLATE, 'utf8');
+    const rendered = setupMod.renderWranglerConfig(template, {
+      databaseId: '11111111-2222-3333-4444-555555555555',
+      baseUrl: 'https://orbitdesk-edge.alice.workers.dev///',
+      mode: 'self_hosted',
+      ownerEmail: 'alice@example.com',
+      geminiFreePlanConfirmed: true,
+    });
+
+    expect(rendered).toContain('database_id = "11111111-2222-3333-4444-555555555555"');
+    expect(rendered).toContain('ORBITDESK_MODE = "self_hosted"');
+    expect(rendered).toContain('ORBITDESK_BASE_URL = "https://orbitdesk-edge.alice.workers.dev"');
+    expect(rendered).toContain('OWNER_EMAIL = "alice@example.com"');
+    expect(rendered).toContain('GEMINI_FREE_PLAN_CONFIRMED = "true"');
+    expect(rendered).not.toContain('REPLACE_WITH_YOUR_D1_DATABASE_ID');
+    expect(rendered).not.toContain('REPLACE_WITH_SUBDOMAIN');
+    expect(rendered).not.toContain('REPLACE_WITH_YOUR_EMAIL@example.com');
+  });
+
+  it('renderWranglerConfig() supports beta_multi_tenant mode and comments placeholder OWNER_EMAIL', () => {
+    const template = readFileSync(WRANGLER_TEMPLATE, 'utf8');
+    const rendered = setupMod.renderWranglerConfig(template, {
+      databaseId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      baseUrl: 'https://orbitdesk-beta.example.workers.dev',
+      mode: 'beta_multi_tenant',
+      maxBetaTenants: 50,
+    });
+
+    expect(rendered).toContain('ORBITDESK_MODE = "beta_multi_tenant"');
+    expect(rendered).toContain('MAX_BETA_TENANTS = "50"');
+    expect(rendered).toContain('# OWNER_EMAIL = "REPLACE_WITH_YOUR_EMAIL@example.com"');
+  });
+
+  it('renderWranglerConfig() rejects invalid mode, non-HTTPS URLs, and newline injection', () => {
+    const template = readFileSync(WRANGLER_TEMPLATE, 'utf8');
+
+    expect(() =>
+      setupMod.renderWranglerConfig(template, {
+        mode: 'invalid_mode' as 'self_hosted',
+      })
+    ).toThrow(/Invalid mode/i);
+
+    expect(() =>
+      setupMod.renderWranglerConfig(template, {
+        baseUrl: 'http://insecure.workers.dev',
+      })
+    ).toThrow(/https:\/\//i);
+
+    expect(() =>
+      setupMod.renderWranglerConfig(template, {
+        databaseId: 'abc\nORBITDESK_MASTER_KEY = "oops"',
+      })
+    ).toThrow(/newline/i);
+  });
+
+  it('parseD1CreateOutput() parses Wrangler TOML, JSONC, and raw JSON outputs', () => {
+    const tomlOutput = `
+✅ Successfully created DB 'orbitdesk-db' in region ENAM
+Created your new D1 database.
+
+[[d1_databases]]
+binding = "DB" # available in your Worker on env.DB
+database_name = "orbitdesk-db"
+database_id = "12345678-1234-4321-abcd-1234567890ef"
+`;
+    expect(setupMod.parseD1CreateOutput(tomlOutput)).toEqual({
+      databaseId: '12345678-1234-4321-abcd-1234567890ef',
+      databaseName: 'orbitdesk-db',
+    });
+
+    const jsoncOutput = `
+✅ Successfully created DB 'orbitdesk-db' in region WNAM
+Created your new D1 database.
+
+{
+  // Copy into wrangler.jsonc
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "orbitdesk-db",
+      "database_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    }
+  ]
+}
+`;
+    expect(setupMod.parseD1CreateOutput(jsoncOutput)).toEqual({
+      databaseId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      databaseName: 'orbitdesk-db',
+    });
+
+    const rawJsonOutput = JSON.stringify({
+      uuid: '0f1e2d3c-4b5a-6789-abcd-ef0123456789',
+      name: 'orbitdesk-custom',
+      created_at: '2026-04-01T00:00:00Z',
+    });
+    expect(setupMod.parseD1CreateOutput(rawJsonOutput)).toEqual({
+      databaseId: '0f1e2d3c-4b5a-6789-abcd-ef0123456789',
+      databaseName: 'orbitdesk-custom',
+    });
+
+    expect(setupMod.parseD1CreateOutput('database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"')).toBeNull();
+    expect(setupMod.parseD1CreateOutput('')).toBeNull();
+  });
+
+  it('buildGcpChecklist() produces the exact Google OAuth callback URL and required APIs', () => {
+    const checklist = setupMod.buildGcpChecklist('https://orbitdesk-edge.alice.workers.dev/');
+
+    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/oauth/google/callback');
+    expect(checklist).toContain('Authorized JavaScript origin: https://orbitdesk-edge.alice.workers.dev');
+    expect(checklist).toContain('Gmail API');
+    expect(checklist).toContain('Google Calendar API');
+    expect(checklist).toContain('Google Classroom API');
+    expect(checklist).toContain('Testing');
+    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/api/health');
+    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/mcp');
+  });
+});
+
+describe('scripts/setup.mjs CLI flags', () => {
+  it('runs --check with exit 0, zero file mutations, and zero leaked secrets or DB IDs', () => {
+    const templateBefore = readFileSync(WRANGLER_TEMPLATE, 'utf8');
+    const tomlExistedBefore = existsSync(WRANGLER_TOML);
+    const tomlMtimeBefore = tomlExistedBefore ? statSync(WRANGLER_TOML).mtimeMs : null;
+
+    const stdout = runSetupCli(['--check']);
+
+    expect(stdout).toContain('Preflight Diagnostics (--check)');
+    expect(stdout).toContain('[PASS] Node.js version:');
+    expect(stdout).toContain('[PASS] wrangler.template.toml: present');
+    expect(stdout).toContain('[PASS] migrations/0001_init.sql: present');
+    expect(stdout).toContain('wrangler CLI:');
+    expect(stdout).toContain('wrangler.toml:');
+
+    // Zero UUIDs, API keys, or secret assignments leaked
+    expect(stdout).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(stdout).not.toMatch(/AIza[0-9A-Za-z_-]{10,}/);
+    expect(stdout).not.toMatch(/\bsk-[0-9A-Za-z_-]{10,}/);
+    expect(stdout).not.toMatch(/\.apps\.googleusercontent\.com/);
+
+    // Zero file mutations
+    expect(readFileSync(WRANGLER_TEMPLATE, 'utf8')).toBe(templateBefore);
+    expect(existsSync(WRANGLER_TOML)).toBe(tomlExistedBefore);
+    if (tomlExistedBefore) {
+      expect(statSync(WRANGLER_TOML).mtimeMs).toBe(tomlMtimeBefore);
+    }
+  });
+
+  it('runs --dry-run with exit 0, 6-step plan, redacted preview, exact redirect URI, and zero file mutations', () => {
+    const templateBefore = readFileSync(WRANGLER_TEMPLATE, 'utf8');
+    const tomlExistedBefore = existsSync(WRANGLER_TOML);
+    const tomlMtimeBefore = tomlExistedBefore ? statSync(WRANGLER_TOML).mtimeMs : null;
+
+    const stdout = runSetupCli([
+      '--dry-run',
+      '--worker-url',
+      'https://orbitdesk-edge.demo.workers.dev',
+    ]);
+
+    expect(stdout).toContain('[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan');
+    expect(stdout).toContain('1. Preflight check');
+    expect(stdout).toContain('2. D1 database & config');
+    expect(stdout).toContain('3. Apply SQL schema');
+    expect(stdout).toContain('4. Master encryption key');
+    expect(stdout).toContain('5. Google OAuth & secrets');
+    expect(stdout).toContain('6. Build, deploy & verify');
+    expect(stdout).toContain(`database_id = "${setupMod.REDACTED_D1_DATABASE_ID}"`);
+    expect(stdout).toContain('https://orbitdesk-edge.demo.workers.dev/oauth/google/callback');
+    expect(stdout).toContain('GET https://orbitdesk-edge.demo.workers.dev/api/health');
+    expect(stdout).toContain('No files were modified');
+
+    // Zero real UUIDs or secret tokens leaked
+    expect(stdout).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(stdout).not.toMatch(/AIza[0-9A-Za-z_-]{10,}/);
+    expect(stdout).not.toMatch(/\bsk-[0-9A-Za-z_-]{10,}/);
+    expect(stdout).not.toMatch(/\.apps\.googleusercontent\.com/);
+
+    // Zero file mutations
+    expect(readFileSync(WRANGLER_TEMPLATE, 'utf8')).toBe(templateBefore);
+    expect(existsSync(WRANGLER_TOML)).toBe(tomlExistedBefore);
+    if (tomlExistedBefore) {
+      expect(statSync(WRANGLER_TOML).mtimeMs).toBe(tomlMtimeBefore);
+    }
+  });
+
+  it('prints usage for --help and exits non-zero on unknown flags', () => {
+    const helpOutput = runSetupCli(['--help']);
+    expect(helpOutput).toContain('--check');
+    expect(helpOutput).toContain('--dry-run');
+
+    expect(() => runSetupCli(['--unknown-flag'])).toThrow();
+  });
+});

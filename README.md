@@ -4,7 +4,7 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v3.0.2-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.2)
+[![Release](https://img.shields.io/badge/release-v3.1.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.1.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v3.0-1A6F67?style=flat-square)](#uiux--screenshots)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
@@ -87,7 +87,7 @@ Also added in `d6c80fd+` under **Routines** in the navigation drawer (`routine.s
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v3.0.2`** uses the **Haven v3.0** design system—zero gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), and restrained coral/teal accents reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
+OrbitDesk **`v3.1.0`** uses the **Haven v3.0** design system—zero gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), and restrained coral/teal accents reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
 
 - **Typography:** `Plus Jakarta Sans` (display headings & UI) · `DM Sans` (body) · `JetBrains Mono` (eyebrows, timestamps & metadata with `tabular-nums`).
 - **WCAG AA Contrast Tokens:** Accessible light and dark inks tuned for `>= 4.5:1` contrast (see [`DESIGN.md`](DESIGN.md) for the exact token table).
@@ -206,7 +206,18 @@ npm run mcp          # Local stdio MCP server (demo mode)
 
 ### 2. 1-Click Cloudflare Deploy (₹0 Workers + D1)
 
-OrbitDesk ships a clean public template at [`wrangler.template.toml`](wrangler.template.toml) (no committed database IDs or secrets) plus an atomic release bumper at [`scripts/bump-version.mjs`](scripts/bump-version.mjs):
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Anubhav-Sharma888/OrbitDesk)
+
+**Interactive Guided Setup (`npm run setup`):**
+
+```sh
+npm ci --ignore-scripts
+npm run setup
+```
+
+`npm run setup` walks you interactively through generating `wrangler.toml` from [`wrangler.template.toml`](wrangler.template.toml), creating your Cloudflare D1 database, running `migrations/0001_init.sql`, setting required Worker secrets, and deploying for ₹0.
+
+**Or deploy manually with Wrangler** (using the clean public template [`wrangler.template.toml`](wrangler.template.toml) and atomic version bumper [`scripts/bump-version.mjs`](scripts/bump-version.mjs)):
 
 ```sh
 cp wrangler.template.toml wrangler.toml
@@ -231,7 +242,7 @@ Built-in `v3.0.1` edge capabilities ready on deploy:
 - **Android App Links:** `/.well-known/assetlinks.json` serves Digital Asset Links statements from `ANDROID_APP_CERT_SHA256` / `ANDROID_PACKAGE_NAME` (returns `[]` safely when unconfigured).
 - **Web Push Subscriptions (Optional VAPID Sender):** SSRF-guarded `GET /api/push/status`, `POST /api/push/subscribe`, and `DELETE /api/push/subscribe` (first-party human auth only, capped at 10 devices per tenant). Device registration CRUD is built in; VAPID signing and push delivery require optional separate server sender setup.
 - **Active Quarantine Boundary Sanitization:** `buildQuarantineDigestRequest` and `stripControlAndBoundaryMarkers` sanitize live Gmail bodies, text attachments, Classroom descriptions, and Zoho Mail bodies before entering the tool-enabled LLM context (zero extra LLM cost/latency).
-- **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 3.0.1 9`.
+- **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 3.1.0 11`.
 
 Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both:
 - **`self_hosted` (Approach B):** Unlimited public users running their own free Worker + GCP project (**₹0 CASA cost**, fails closed if `OWNER_EMAIL` is unset).
@@ -260,9 +271,9 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v3.0.2`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.2) download):**
-   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.2) (built with R8 minification & resource shrinking on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
-   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 session recovery (`versionName "3.0.2"`, `versionCode 10`), Android App Links support (`/.well-known/assetlinks.json`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
+1. **Android APK ([`v3.1.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.1.0) download):**
+   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.1.0) (built with R8 minification & resource shrinking on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 session recovery (`versionName "3.1.0"`, `versionCode 11`), Android App Links support (`/.well-known/assetlinks.json`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
    - **Signed Release Secrets (required for `v*` tag releases):** Configure these 4 repository secrets in GitHub Settings → Secrets and variables → Actions (tagged releases fail loudly if any are missing; `workflow_dispatch` builds an unsigned verification APK when unset):
      - `ANDROID_RELEASE_KEYSTORE_B64` — Base64-encoded release `.jks` keystore (decoded to `$RUNNER_TEMP` and deleted in an `if: always()` step).
      - `ORBITDESK_KEYSTORE_PASSWORD` — Keystore password.

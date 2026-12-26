@@ -368,7 +368,7 @@ describe('Wave 2B edge wiring', () => {
             }],
             usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30, totalTokenCount: 150 },
           }),
-          { status: 200 }
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
       return new Response(
@@ -379,7 +379,7 @@ describe('Wave 2B edge wiring', () => {
           }],
           usageMetadata: { promptTokenCount: 140, candidatesTokenCount: 25, totalTokenCount: 165 },
         }),
-        { status: 200 }
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     };
 

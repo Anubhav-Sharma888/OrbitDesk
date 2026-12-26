@@ -1,0 +1,226 @@
+/* OrbitDesk — Haven v3.0 Design System
+   Morning Mist (#F3F6F5) in light mode + Deep Fjord (#0F1616) in dark mode.
+   Zero CSS gradients, zero neon glows. Calm diffuse whisper shadows & semantic pastels.
+   Plus Jakarta Sans (display/headlines) + DM Sans (UI/body) + JetBrains Mono (metadata & timestamps). */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Typography */
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-headline: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+
+  /* Deterministic Account Pigments */
+  --acct-0: #466AE0;
+  --acct-1: #685EB0;
+  --acct-2: #2A7E56;
+  --acct-3: #D6722E;
+  --acct-4: #C64B55;
+  --acct-5: #1A6F67;
+
+  /* Semantic Pastels — Haven v3.0 */
+  /* Classroom Sage */
+  --success: #2A7E56;
+  --success-bg: #E5F4EC;
+  --success-fg: #1E5E3F;
+  --success-line: rgba(42, 126, 86, 0.28);
+
+  /* Calendar Apricot */
+  --warning: #D6722E;
+  --warn-bg: #FDF1E7;
+  --warn-fg: #9A4E1A;
+  --warn-line: rgba(214, 114, 46, 0.28);
+
+  /* Gmail Sky */
+  --info: #466AE0;
+  --info-bg: #ECF0FD;
+  --info-fg: #3050BD;
+  --info-line: rgba(70, 106, 224, 0.26);
+
+  /* AI / Automation Dusty Iris */
+  --ai: #685EB0;
+  --ai-bg: #EFEFF9;
+  --ai-fg: #4B4388;
+  --ai-line: rgba(104, 94, 176, 0.28);
+
+  /* Haven — Light Surfaces & Ink (Morning Mist) */
+  --primary: #1A6F67;
+  --on-primary: #FFFFFF;
+  --primary-container: #155953;
+  --primary-soft: #E0F2EF;
+  --primary-line: rgba(26, 111, 103, 0.28);
+
+  --secondary: #2A7E56;
+  --on-secondary: #FFFFFF;
+  --secondary-container: #D3EBDF;
+  --secondary-fg: #1E5E3F;
+  --secondary-soft: #E5F4EC;
+  --secondary-line: rgba(42, 126, 86, 0.28);
+
+  /* Coral Approvals & Hard Caps */
+  --tertiary: #C64B55;
+  --tertiary-text: #A53841;
+  --on-tertiary: #FFFFFF;
+  --tertiary-container: #A53841;
+  --tertiary-soft: #FCEDEE;
+  --tertiary-line: rgba(198, 75, 85, 0.30);
+
+  --error: #B4323D;
+  --error-bg: #FCEDEE;
+  --error-fg: #8E232D;
+  --error-line: rgba(180, 50, 61, 0.30);
+
+  --bg: #F3F6F5;
+  --surface: #FFFFFF;
+  --surface-low: #EDF2F0;
+  --surface-container: #E9EFED;
+  --surface-high: #E2EAE7;
+  --surface-highest: #D5E0DC;
+  --surface-variant: #C4D2CE;
+
+  --sidebar-bg: #EDF2F0;
+  --topbar-bg: rgba(243, 246, 245, 0.94);
+  --dock-bg: rgba(255, 255, 255, 0.96);
+  --modal-bg: #FFFFFF;
+  --scrim: rgba(15, 36, 33, 0.28);
+  --code-bg: #122120;
+  --code-fg: #E8F1EF;
+  --code-accent: #56BBAE;
+
+  --text: #142624;
+  --muted: #4C6360;
+  --subtle: #516764;
+  --outline: #8EA19E;
+  --border: #DCE5E2;
+  --border-strong: #C4D2CE;
+
+  --hero-bg: #FFFFFF;
+  --ai-card-bg: #FFFFFF;
+  --approval-bg: #FFFFFF;
+  --canvas-glow: none;
+
+  /* Diffuse Craft/Things-style Whisper Shadows */
+  --shadow-sm: 0 2px 6px rgba(15, 36, 33, 0.04), 0 1px 2px rgba(15, 36, 33, 0.03);
+  --shadow-card: 0 4px 16px rgba(15, 36, 33, 0.05), 0 1px 2px rgba(15, 36, 33, 0.03);
+  --shadow-hero: 0 6px 22px rgba(15, 36, 33, 0.06), 0 1px 3px rgba(15, 36, 33, 0.03);
+  --shadow-modal: 0 24px 64px rgba(15, 36, 33, 0.14), 0 4px 12px rgba(15, 36, 33, 0.06);
+  --shadow-dock: 0 8px 24px rgba(15, 36, 33, 0.08), 0 2px 6px rgba(15, 36, 33, 0.04);
+  --shadow-primary: 0 2px 8px rgba(26, 111, 103, 0.16);
+
+  /* Generous Haven Radii & Motion */
+  --r-sm: 8px;
+  --r-default: 11px;
+  --r-md: 14px;
+  --r-lg: 18px;
+  --r-xl: 22px;
+  --r-pill: 9999px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  font-family: var(--font-body);
+  font-synthesis: none;
+  line-height: 1.5;
+  font-size: 14px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --acct-0: #7B98F5;
+  --acct-1: #9E96DF;
+  --acct-2: #61BC90;
+  --acct-3: #EA9659;
+  --acct-4: #F0939A;
+  --acct-5: #56BBAE;
+
+  /* Classroom Sage */
+  --success: #61BC90;
+  --success-bg: #193025;
+  --success-fg: #8CD3AF;
+  --success-line: rgba(97, 188, 144, 0.30);
+
+  /* Calendar Apricot */
+  --warning: #EA9659;
+  --warn-bg: #352319;
+  --warn-fg: #F3B78B;
+  --warn-line: rgba(234, 150, 89, 0.30);
+
+  /* Gmail Sky */
+  --info: #7B98F5;
+  --info-bg: #1D2640;
+  --info-fg: #A8BDF8;
+  --info-line: rgba(123, 152, 245, 0.30);
+
+  /* AI / Automation Dusty Iris */
+  --ai: #9E96DF;
+  --ai-bg: #26233B;
+  --ai-fg: #C4BFF0;
+  --ai-line: rgba(158, 150, 223, 0.30);
+
+  /* Haven — Dark Surfaces & Ink (Deep Fjord) */
+  --primary: #56BBAE;
+  --on-primary: #0F1616;
+  --primary-container: #45A89C;
+  --primary-soft: #193533;
+  --primary-line: rgba(86, 187, 174, 0.32);
+
+  --secondary: #61BC90;
+  --on-secondary: #0F1616;
+  --secondary-container: #193025;
+  --secondary-fg: #8CD3AF;
+  --secondary-soft: #193025;
+  --secondary-line: rgba(97, 188, 144, 0.32);
+
+  /* Coral Approvals & Hard Caps (deepened fill for crisp AA white text) */
+  --tertiary: #C64B55;
+  --tertiary-text: #F0939A;
+  --on-tertiary: #FFFFFF;
+  --tertiary-container: #A53841;
+  --tertiary-soft: #381E22;
+  --tertiary-line: rgba(198, 75, 85, 0.42);
+
+  --error: #F0939A;
+  --error-bg: #381E22;
+  --error-fg: #F6B6BB;
+  --error-line: rgba(240, 147, 154, 0.32);
+
+  --bg: #0F1616;
+  --surface: #172121;
+  --surface-low: #131C1C;
+  --surface-container: #1D2929;
+  --surface-high: #233130;
+  --surface-highest: #2B3B3A;
+  --surface-variant: #384B4A;
+
+  --sidebar-bg: #131C1C;
+  --topbar-bg: rgba(15, 22, 22, 0.94);
+  --dock-bg: rgba(23, 33, 33, 0.96);
+  --modal-bg: #172121;
+  --scrim: rgba(0, 0, 0, 0.56);
+  --code-bg: #0A1010;
+  --code-fg: #E8F1EF;
+  --code-accent: #56BBAE;
+
+  --text: #E8F1EF;
+  --muted: #9BB2AE;
+  --subtle: #829A96;
+  --outline: #556C69;
+  --border: #263534;
+  --border-strong: #384B4A;
+
+  --hero-bg: #172121;
+  --ai-card-bg: #172121;
+  --approval-bg: #172121;
+  --canvas-glow: none;
+
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.24);
+  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.26), 0 1px 2px rgba(0, 0, 0, 0.18);
+  --shadow-hero: 0 6px 24px rgba(0, 0, 0, 0.32);
+  --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.62);
+  --shadow-dock: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --shadow-primary: 0 2px 8px rgba(0, 0, 0, 0.32);
+}

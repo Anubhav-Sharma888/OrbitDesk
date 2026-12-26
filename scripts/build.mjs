@@ -17,13 +17,14 @@ await copyFile('src/app/appsscript.json','dist/apps-script/appsscript.json');
 let html='<!doctype html><html lang="en"><meta charset="utf-8"><title>OrbitDesk</title><body><h1>OrbitDesk setup</h1><p>The application build is in progress. Accounts are not connected.</p></body></html>';
 if(existsSync('src/ui/index.html')&&existsSync('src/ui/main.ts')) {
  await build({entryPoints:['src/ui/main.ts'],bundle:true,format:'iife',target:'es2020',platform:'browser',outfile:'dist/web/client.js'});
+ const cssBuild=await build({entryPoints:['src/ui/styles.css'],bundle:true,write:false});
+ const css=cssBuild.outputFiles[0].text;
  html=await readFile('src/ui/index.html','utf8');
- await copyFile('src/ui/styles.css','dist/web/styles.css');
+ await writeFile('dist/web/styles.css',css);
  await writeFile('dist/web/index.html',html);
  const js=(await readFile('dist/web/client.js','utf8')).replace(/<\/script/gi,'<\\/script');
- const css=await readFile('src/ui/styles.css','utf8');
- html=html.replace(/<link\b[^>]*href=["']\/styles\.css["'][^>]*>/i,'<style>'+css+'</style>')
-  .replace(/<script\b[^>]*src=["']\/client\.js["'][^>]*>\s*<\/script>/i,'<script>'+js+'</script>');
+ html=html.replace(/<link\b[^>]*href=["']\/styles\.css["'][^>]*>/i,()=>'<style>'+css+'</style>')
+  .replace(/<script\b[^>]*src=["']\/client\.js["'][^>]*>\s*<\/script>/i,()=>'<script>'+js+'</script>');
 }
 await writeFile('dist/apps-script/Index.html',html);
 await mkdir('dist/mcp',{recursive:true});

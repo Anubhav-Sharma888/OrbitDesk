@@ -13,7 +13,6 @@ import type {
   ReplyDraft,
   RoutineFrequency,
   RoutineRunHistoryEntry,
-  RoutingRule,
   ScheduledRoutine,
   Settings,
   Task,
@@ -21,12 +20,19 @@ import type {
 } from '../shared/contracts';
 import { appendInlineMarkdown, appendMarkdownContent, safeHttpsUrl } from './components/markdown.js';
 import {
+  buildUiCacheScopeKey,
+  clearUiStateSnapshot,
+  loadUiStateSnapshot,
+  saveUiStateSnapshot,
+} from './components/swr-cache.js';
+import {
   VOICE_INACTIVITY_TIMEOUT_MS,
   appendFormattedTranscript,
   formatVoiceTranscript,
 } from './components/voice-format.js';
 import { googleMark, icon, momentumRing, orbitMark, type IconName } from './icons.js';
 import { call, getNativeBridge, safeUuid, streamAgent } from './rpc-client.js';
+import { renderActivityView, renderRoutingView } from './views/activity-routing.js';
 import { renderSetupChecklistCard } from './views/setup-checklist.js';
 
 type AiProviderId =
@@ -93,6 +99,7 @@ type SettingsWithAi = Omit<Settings, 'aiProvider'> & {
   aiModel?: string;
   aiBillingTier?: AiBillingTier;
   aiAutoExtract?: boolean;
+  strictQuarantineReader?: boolean;
 };
 type MessageWithAgent = ChatMessage & {
   toolTraces?: ToolTraceLike[];
@@ -437,6 +444,9 @@ let notice = '';
 let noticeAction: { label: string; run: () => void } | null = null;
 let problem = '';
 let problemCode = '';
+const LAST_ACTOR_STORAGE_KEY = 'orbitdesk_last_actor';
+let swrSyncing = false;
+let stateEpoch = 0;
 let sessionExpired = false;
 let busy = false;
 let taskFilter = 'open';
@@ -967,6 +977,9 @@ async function handleDeleteAllData(): Promise<void> {
     pushStatusSyncedForMode = '';
     cachedVapidPublicKey = '';
     stopVoiceDictation();
+    stateEpoch += 1;
+    swrSyncing = false;
+    clearSwrBootCache();
     const nativeBridge = getNativeBridge();
     if (nativeBridge?.clearSession) {
       try {
@@ -1359,6 +1372,7 @@ function isReviewTask(t: Task): boolean {
 }
 
 function latestSyncSummary(s: UiState): { text: string; warn: boolean } {
+  if (swrSyncing) return { text: 'Syncing…', warn: false };
   if (s.app.mode === 'demo') return { text: 'Sample orbit', warn: false };
   const timestamps = s.accounts.map(a => a.lastSync).filter((x): x is string => Boolean(x)).sort();
   const hasWarn = s.accounts.some(a => a.status === 'reconnect' || a.status === 'blocked');
@@ -1583,8 +1597,113 @@ function getConnectedServerHost(): string {
   }
 }
 
+function getLastActorHint(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(LAST_ACTOR_STORAGE_KEY);
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim().toLowerCase();
+    return trimmed && trimmed !== 'demo' && trimmed !== 'anonymous' ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastActorHint(owner?: string): void {
+  try {
+    if (typeof localStorage === 'undefined' || typeof owner !== 'string') return;
+    const trimmed = owner.trim().toLowerCase();
+    if (!trimmed || trimmed === 'demo' || trimmed === 'anonymous') return;
+    localStorage.setItem(LAST_ACTOR_STORAGE_KEY, trimmed);
+  } catch {
+    // storage may be unavailable
+  }
+}
+
+function clearSwrBootCache(): void {
+  clearUiStateSnapshot();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LAST_ACTOR_STORAGE_KEY);
+    }
+  } catch {
+    // storage may be unavailable
+  }
+}
+
+function persistLiveStateSnapshot(nextState: UiState | undefined): void {
+  if (!nextState || nextState.app.mode !== 'live') return;
+  saveLastActorHint(nextState.app.owner);
+  const scopeKey = buildUiCacheScopeKey(location.origin, nextState.app.owner);
+  saveUiStateSnapshot(scopeKey, nextState);
+}
+
+function openSwitchServerDialog(): void {
+  stateEpoch += 1;
+  swrSyncing = false;
+  clearSwrBootCache();
+  getNativeBridge()?.openServerDialog?.();
+}
+
+async function refreshStateInBackground(bootEpoch: number): Promise<void> {
+  try {
+    const response = await call('state.get', {});
+    if (stateEpoch !== bootEpoch) {
+      swrSyncing = false;
+      render();
+      return;
+    }
+    swrSyncing = false;
+    if (!response.ok) {
+      const errCode = response.error.code || '';
+      const errMsg = response.error.message;
+      if (errCode === 'UNAUTHENTICATED') {
+        handleUnauthenticated(errMsg);
+        render();
+        return;
+      }
+      if (!state) {
+        problem = errMsg;
+        problemCode = errCode;
+      }
+      render();
+      return;
+    }
+    if (response.state) {
+      state = response.state;
+      sessionExpired = false;
+      persistLiveStateSnapshot(response.state);
+    }
+    render();
+  } catch {
+    if (stateEpoch === bootEpoch) {
+      swrSyncing = false;
+      render();
+    }
+  }
+}
+
+function bootWorkspace(): void {
+  const lastActor = getLastActorHint();
+  const cached =
+    loadUiStateSnapshot(buildUiCacheScopeKey(location.origin, lastActor)) ??
+    (lastActor ? loadUiStateSnapshot(buildUiCacheScopeKey(location.origin, null)) : null);
+  if (cached && cached.state.app.mode === 'live') {
+    state = cached.state;
+    swrSyncing = true;
+    const bootEpoch = stateEpoch;
+    render();
+    void refreshStateInBackground(bootEpoch);
+    return;
+  }
+  void perform('state.get');
+}
+
 async function signOutWorkspace() {
   stopVoiceDictation();
+  stateEpoch += 1;
+  swrSyncing = false;
+  clearSwrBootCache();
   const nativeBridge = getNativeBridge();
   drawerOpen = false;
   closeOpenDialogs();
@@ -1622,6 +1741,9 @@ async function signOutWorkspace() {
 }
 
 function handleUnauthenticated(message: string) {
+  stateEpoch += 1;
+  swrSyncing = false;
+  clearSwrBootCache();
   const nativeBridge = getNativeBridge();
   let hadNativeToken = false;
   try {
@@ -1671,6 +1793,8 @@ async function perform(
 ) {
   if (busy) return;
   busy = true;
+  stateEpoch += 1;
+  swrSyncing = false;
   problem = '';
   problemCode = '';
   notice = '';
@@ -1695,6 +1819,7 @@ async function perform(
       return;
     }
     sessionExpired = false;
+    if (response.state) persistLiveStateSnapshot(response.state);
     notice = message;
     success?.(response.value);
   } catch (error) {
@@ -2544,7 +2669,7 @@ function buildHavenLeftRail(
   if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
     const railSwitchBtn = button(
       '',
-      () => nativeBridge.openServerDialog?.(),
+      () => openSwitchServerDialog(),
       'sidebar-theme-btn',
       'Switch server',
       true
@@ -2796,7 +2921,7 @@ function render() {
       if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
         const switchBtn = button(
           'Switch server',
-          () => nativeBridge.openServerDialog?.(),
+          () => openSwitchServerDialog(),
           'text-button auth-switch-server',
           'Switch server',
           true
@@ -2901,7 +3026,7 @@ function render() {
       tryActs.append(button('Try again', () => perform('state.get'), 'button primary', undefined, true));
       const nativeBridge = getNativeBridge();
       if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
-        tryActs.append(button('Switch server', () => nativeBridge.openServerDialog?.(), 'button secondary', undefined, true));
+        tryActs.append(button('Switch server', () => openSwitchServerDialog(), 'button secondary', undefined, true));
       }
       wrap.append(tryActs);
       root.append(wrap);
@@ -2960,6 +3085,14 @@ function render() {
   add(topLeft, menuBtn, brandBtn, desktopContextLabel);
 
   const topRight = el('div', 'app-topbar-right');
+  if (swrSyncing) {
+    const syncingBadge = el('span', 'badge');
+    syncingBadge.dataset.testid = 'swr-syncing-indicator';
+    syncingBadge.setAttribute('role', 'status');
+    syncingBadge.setAttribute('aria-live', 'polite');
+    add(syncingBadge, el('span', 'sync-dot amber'), el('span', '', 'Syncing…'));
+    topRight.append(syncingBadge);
+  }
   const newChatBtn = button('', createQuickConversation, 'topbar-new-btn', 'New chat');
   add(newChatBtn, icon('plus', 14), el('span', 'topbar-new-label', 'New'));
   if (!isDesktop) {
@@ -3036,10 +3169,23 @@ function render() {
       accounts(content);
       break;
     case 'Routing':
-      routing(content);
+      renderRoutingView(content, {
+        state: s,
+        selectedRule,
+        onSelectRule: ruleId => {
+          selectedRule = ruleId;
+          render();
+        },
+        isBusy: () => busy,
+        perform,
+        showError,
+      });
       break;
     case 'Activity':
-      activity(content);
+      renderActivityView(content, {
+        state: s,
+        formatDate: dateLabel,
+      });
       break;
     case 'Settings':
       settings(content);
@@ -3184,7 +3330,7 @@ function render() {
         '',
         () => {
           closeDrawer(false);
-          nativeBridge.openServerDialog?.();
+          openSwitchServerDialog();
         },
         'sidebar-theme-btn',
         'Switch server',
@@ -4340,7 +4486,11 @@ async function submitAgentRun(text: string, onDone?: () => void) {
         render();
         return;
       }
-      if (createdRes.state) state = createdRes.state;
+      if (createdRes.state) {
+        stateEpoch += 1;
+        state = createdRes.state;
+        persistLiveStateSnapshot(createdRes.state);
+      }
       const createdId = (createdRes.value as { id?: string } | undefined)?.id || '';
       if (!createdId) {
         showError('Could not start a new chat.');
@@ -4389,6 +4539,39 @@ async function submitAgentRun(text: string, onDone?: () => void) {
       if (dist < 140) container.scrollTop = container.scrollHeight;
     };
 
+    let deltaRafId: number | null = null;
+    let firstDeltaPainted = false;
+    const flushDeltaToDom = () => {
+      deltaRafId = null;
+      const textEl = document.getElementById('agent-stream-bubble-text');
+      if (!textEl) return;
+      if (textEl.hidden) textEl.hidden = false;
+      if (textEl.textContent !== agentStreamText) {
+        textEl.textContent = agentStreamText;
+      }
+      const label = document.getElementById('agent-stream-label');
+      if (label && label.textContent !== 'Streaming response…') {
+        label.textContent = 'Streaming response…';
+      }
+      scrollIfNearBottom();
+    };
+    const cancelPendingDeltaRaf = () => {
+      if (deltaRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(deltaRafId);
+        deltaRafId = null;
+      }
+    };
+    const scheduleDeltaFlush = () => {
+      if (!firstDeltaPainted || typeof requestAnimationFrame !== 'function') {
+        firstDeltaPainted = true;
+        cancelPendingDeltaRaf();
+        flushDeltaToDom();
+        return;
+      }
+      if (deltaRafId !== null) return;
+      deltaRafId = requestAnimationFrame(flushDeltaToDom);
+    };
+
     try {
       const streamRes = await streamAgent(payload, {
         onTrace: rawTrace => {
@@ -4408,17 +4591,12 @@ async function submitAgentRun(text: string, onDone?: () => void) {
         onDelta: delta => {
           if (!delta) return;
           agentStreamText += delta;
-          const textEl = document.getElementById('agent-stream-bubble-text');
-          if (textEl) {
-            textEl.hidden = false;
-            textEl.textContent = agentStreamText;
-            const label = document.getElementById('agent-stream-label');
-            if (label) label.textContent = 'Streaming response…';
-            scrollIfNearBottom();
-          }
+          scheduleDeltaFlush();
         },
         onPendingAction: rawAction => {
           if (!rawAction || typeof rawAction !== 'object') return;
+          cancelPendingDeltaRaf();
+          if (agentStreamText) flushDeltaToDom();
           const act = rawAction as AgentPendingAction;
           agentStreamActions.push(act);
           const actWrap = document.getElementById('agent-stream-actions');
@@ -4428,7 +4606,12 @@ async function submitAgentRun(text: string, onDone?: () => void) {
             scrollIfNearBottom();
           }
         },
+        onDone: () => {
+          cancelPendingDeltaRaf();
+          if (agentStreamText) flushDeltaToDom();
+        },
       });
+      cancelPendingDeltaRaf();
 
       if (!streamRes.ok) {
         if (streamRes.state) state = streamRes.state;
@@ -4445,11 +4628,15 @@ async function submitAgentRun(text: string, onDone?: () => void) {
       }
 
       if (streamRes.state) {
+        stateEpoch += 1;
         state = streamRes.state;
+        persistLiveStateSnapshot(streamRes.state);
       } else {
         const refreshed = await call('state.get').catch(() => null);
         if (refreshed && refreshed.ok && refreshed.state) {
+          stateEpoch += 1;
           state = refreshed.state;
+          persistLiveStateSnapshot(refreshed.state);
         }
       }
       const updatedConv = state?.conversations.find(c => c.id === convId);
@@ -4458,10 +4645,12 @@ async function submitAgentRun(text: string, onDone?: () => void) {
       }
       onDone?.();
     } catch (err) {
+      cancelPendingDeltaRaf();
       const errMsg = err instanceof Error ? err.message : 'Agent stream failed. Try again.';
       problem = errMsg;
       showToast(errMsg);
     } finally {
+      cancelPendingDeltaRaf();
       agentRunning = false;
       agentStreamActive = false;
       agentPendingText = '';
@@ -4514,7 +4703,11 @@ async function saveMessageEnsuringChat(text: string, onDone?: () => void) {
         render();
         return;
       }
-      if (createdRes.state) state = createdRes.state;
+      if (createdRes.state) {
+        stateEpoch += 1;
+        state = createdRes.state;
+        persistLiveStateSnapshot(createdRes.state);
+      }
       const createdId = (createdRes.value as { id?: string } | undefined)?.id || '';
       if (!createdId) {
         showError('Could not start a new chat.');
@@ -5975,209 +6168,6 @@ function backgroundDialog(email: string, existingCapabilities?: readonly string[
   );
   f.append(acts);
   d.append(f);
-}
-
-function routing(host: HTMLElement) {
-  const s = state!;
-  const grid = el('div', 'routing-grid');
-  const list = panel('Routing rules', 'Item overrides → highest priority matching rule → account default. No destination is chosen silently.');
-  list.append(
-    button(
-      'New rule',
-      () => {
-        selectedRule = '';
-        render();
-      },
-      'button secondary full'
-    )
-  );
-  const rList = el('div', 'list-stack');
-  s.routes.forEach(r => {
-    const b = button(
-      r.label,
-      () => {
-        selectedRule = r.id;
-        render();
-      },
-      `conversation ${r.id === selectedRule ? 'active' : ''}`
-    );
-    b.append(el('span', 'subtle', `Priority ${r.priority} · ${r.enabled ? 'Enabled' : 'Paused'}`));
-    rList.append(b);
-  });
-  if (!s.routes.length) rList.append(el('p', 'small muted', 'No saved rules. Start with one explicit destination.'));
-  list.append(rList);
-
-  const rule = s.routes.find(r => r.id === selectedRule);
-  const p = panel(rule ? 'Edit routing rule' : 'Create a routing rule');
-  const form = el('form', 'form-stack');
-  form.style.marginTop = '12px';
-  const name = field('Rule name', 'text', rule?.label || '', true);
-  const priority = field('Priority', 'number', String(rule?.priority ?? 100), true);
-  const enabled = toggleCard('Rule enabled', 'Disabled rules stay saved without matching new items.', rule?.enabled ?? true);
-  const sources = el('fieldset', 'source-options');
-  sources.append(el('legend', '', 'Source accounts (none means any authorized account)'));
-  const sourceChecks = s.accounts.map(a => ({ id: a.id, ...check(a.email, rule?.sourceConnectionIds.includes(a.id) || false) }));
-  sourceChecks.forEach(c => sources.append(c.wrap));
-  const sender = field('Sender contains', 'text', rule?.conditions.sender || '');
-  const course = field('Classroom course ID', 'text', rule?.conditions.courseId || '');
-  const keyword = field('Title or content keyword', 'text', rule?.conditions.keyword || '');
-  const mode = select(
-    'Routing action',
-    [
-      { value: 'review', text: 'Review before creating events' },
-      { value: 'automatic', text: 'Automatically route eligible items' },
-      { value: 'ignore', text: 'Ignore matching items' },
-    ],
-    rule?.decision.mode || 'review'
-  );
-  const destination = select(
-    'Destination calendar',
-    [
-      { value: '', text: 'Choose an explicit destination' },
-      ...s.calendars.map(c => ({ value: `${c.connectionId}|${c.id}`, text: `${c.summary} · ${c.writable ? 'writable' : 'read only'}` })),
-    ],
-    rule?.decision.destinations[0] ? `${rule.decision.destinations[0].connectionId}|${rule.decision.destinations[0].calendarId}` : ''
-  );
-  const extra = el('div', 'extra-destinations');
-  const extraChecks = s.calendars.map(c => ({
-    calendar: c,
-    ...check(
-      `${c.summary} · ${accountName(c.connectionId)}`,
-      Boolean(rule?.decision.destinations.slice(1).some(x => x.connectionId === c.connectionId && x.calendarId === c.id))
-    ),
-  }));
-  const advanced = el('details');
-  advanced.append(el('summary', '', 'Additional explicit destinations (optional)'));
-  extraChecks.forEach(c => extra.append(c.wrap));
-  advanced.append(extra);
-
-  const preview = el('div', 'route-preview');
-  preview.dataset.testid = 'route-preview';
-
-  function read(): RoutingRule {
-    const destinations: { connectionId: string; calendarId: string }[] = [];
-    if (destination.input.value) {
-      const [connectionId, calendarId] = destination.input.value.split('|');
-      destinations.push({ connectionId, calendarId });
-    }
-    extraChecks
-      .filter(c => c.input.checked)
-      .forEach(c => {
-        if (!destinations.some(x => x.connectionId === c.calendar.connectionId && x.calendarId === c.calendar.id)) {
-          destinations.push({ connectionId: c.calendar.connectionId, calendarId: c.calendar.id });
-        }
-      });
-    return {
-      id: rule?.id || safeUuid(),
-      version: rule?.version || 0,
-      label: name.input.value.trim(),
-      sourceConnectionIds: sourceChecks.filter(c => c.input.checked).map(c => c.id),
-      priority: Number(priority.input.value),
-      enabled: enabled.input.checked,
-      conditions: {
-        ...(sender.input.value ? { sender: sender.input.value } : {}),
-        ...(course.input.value ? { courseId: course.input.value } : {}),
-        ...(keyword.input.value ? { keyword: keyword.input.value } : {}),
-      },
-      decision: {
-        mode: mode.input.value as RoutingRule['decision']['mode'],
-        destinations: mode.input.value === 'ignore' ? [] : destinations,
-      },
-    };
-  }
-
-  const actions = el('div', 'form-actions');
-  add(
-    actions,
-    formSubmit(form, 'Save rule', () =>
-      perform('route.save', { rule: read(), ...(rule ? { version: rule.version } : {}) }, undefined, 'Routing rule saved.')
-    ),
-    button(
-      'Preview rule',
-      () => {
-        const resultRule = read();
-        perform(
-          'route.preview',
-          { rule: resultRule },
-          value => {
-            const errors = (value as { errors?: string[] } | undefined)?.errors;
-            if (Array.isArray(errors) && errors.length) {
-              showError(errors.join(' '));
-              return;
-            }
-            const output = el('div', 'route-preview');
-            output.dataset.testid = 'route-preview';
-            add(
-              output,
-              el('h3', '', 'Preview result'),
-              el('p', '', resultRule.decision.destinations.map(x => calendarName(x.connectionId, x.calendarId)).join(', ') || 'No calendar destination'),
-              el('pre', 'preview-json', JSON.stringify(value, null, 2))
-            );
-            queueMicrotask(() => document.querySelector('[data-testid="route-preview"]')?.replaceWith(output));
-          },
-          '',
-          false
-        );
-      },
-      'button secondary'
-    )
-  );
-
-  add(
-    form,
-    name.wrap,
-    priority.wrap,
-    enabled.wrap,
-    sources,
-    sender.wrap,
-    course.wrap,
-    keyword.wrap,
-    mode.wrap,
-    destination.wrap,
-    advanced,
-    el('p', 'xs subtle', 'Preview does not create or change calendar events. Multiple destinations must be selected explicitly.'),
-    actions
-  );
-  add(p, form, preview);
-  add(grid, list, p);
-  host.append(grid);
-}
-
-function activity(host: HTMLElement) {
-  const p = panel('Workspace activity', 'A record of imports, changes and actions. Credentials and tokens are never shown.');
-  if (!state!.activity.length) {
-    p.append(empty('A quiet start', 'Workspace activity will appear here as you work.', 'activity'));
-  } else {
-    const list = el('div', 'activity-list');
-    [...state!.activity].reverse().forEach(a => {
-      const row = el('article', 'activity-row');
-      const statusInfo = (() => {
-        switch (a.status) {
-          case 'success':
-            return { label: 'Success', tone: 'teal' };
-          case 'warning':
-            return { label: 'Warning', tone: 'amber' };
-          case 'error':
-            return { label: 'Error', tone: 'red' };
-          case 'pending':
-            return { label: 'Pending', tone: 'amber' };
-          case 'blocked':
-            return { label: 'Blocked', tone: 'amber' };
-          default:
-            return /warn/i.test(a.message) ? { label: 'Warning', tone: 'amber' } : { label: 'Info', tone: '' };
-        }
-      })();
-      add(
-        row,
-        badge(statusInfo.label, statusInfo.tone),
-        el('div', 'activity-copy', a.message),
-        el('time', 'subtle', dateLabel(a.at))
-      );
-      list.append(row);
-    });
-    p.append(list);
-  }
-  host.append(p);
 }
 
 function routinesView(host: HTMLElement) {
@@ -7947,7 +7937,7 @@ function settings(host: HTMLElement) {
     if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
       const switchBtn = button(
         '',
-        () => nativeBridge.openServerDialog?.(),
+        () => openSwitchServerDialog(),
         'button secondary',
         'Switch server',
         true
@@ -8012,6 +8002,12 @@ function settings(host: HTMLElement) {
     'Scheduled background sync, scheduled tasks, and managed reconciliation. Off by default.',
     s.settings.automationEnabled
   );
+  const strictQuarantine = toggleCard(
+    'Strict quarantine reader (Dual-LLM)',
+    'Summarizes untrusted emails and Classroom text with a tool-free reader before the assistant plans actions. Off by default.',
+    Boolean((s.settings as SettingsWithAi).strictQuarantineReader)
+  );
+  strictQuarantine.input.dataset.testid = 'strict-quarantine-toggle';
 
   const saveWorkspaceSettings = () => {
     try {
@@ -8040,6 +8036,7 @@ function settings(host: HTMLElement) {
       timeZone: zone.input.value,
       retentionDays: Number(retention.input.value),
       automationEnabled: automation.input.checked,
+      strictQuarantineReader: strictQuarantine.input.checked,
       ...(aiDraft
         ? {
             aiEnabled: aiDraft.enabled,
@@ -8062,6 +8059,7 @@ function settings(host: HTMLElement) {
     retention.wrap,
     remindersCal.wrap,
     automation.wrap,
+    strictQuarantine.wrap,
     formSubmit(f, 'Save settings', saveWorkspaceSettings, 'button primary full')
   );
   p.append(f);
@@ -8278,7 +8276,7 @@ try {
   // ignore native bridge errors
 }
 
-perform('state.get');
+bootWorkspace();
 
 // Register PWA service worker ONLY on HTTPS / localhost web origins (never inside Apps Script iframe or file:// APK asset).
 try {

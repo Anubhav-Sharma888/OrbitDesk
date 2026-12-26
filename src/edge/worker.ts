@@ -54,6 +54,7 @@ import {
   randomToken,
   sha256Hex,
 } from './d1-store.js';
+import { streamUniversalAiAsync } from './ai-stream.js';
 import {
   callUniversalAiAsync,
   createGmailDraftAsync,
@@ -136,14 +137,15 @@ import {
   redactQuarantineSecrets,
   stripControlAndBoundaryMarkers,
 } from './agent/quarantine.js';
+import { deleteTenantData } from './routes/compliance.js';
 import {
-  buildAssetLinksJson,
-  buildOfflineSafeServiceWorker,
-  deleteTenantData,
-  renderPrivacyPolicyHtml,
-  renderTermsOfServiceHtml,
-} from './routes/compliance.js';
+  handleStaticRoute,
+  jsonResp,
+  securityHeaders,
+  syncHexHash,
+} from './routes/static.js';
 import {
+  PUSH_SUBS_KIND,
   listPushSubscriptions,
   removePushSubscription,
   savePushSubscription,
@@ -154,12 +156,9 @@ export { buildQuarantineDigestRequest };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '3.0.2';
-const BOOT_JS =
-  "(function(){try{var t=localStorage.getItem('orbitdesk_theme');var mode=(t==='dark'||t==='light')?t:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=mode;var m=document.querySelector('meta[name=\"theme-color\"]');if(m)m.setAttribute('content',mode==='dark'?'#0F1616':'#F3F6F5');if(window.OrbitDeskNative&&typeof window.OrbitDeskNative.setThemeMode==='function'){window.OrbitDeskNative.setThemeMode(mode);}}catch(e){document.documentElement.dataset.theme='light';}})();";
+const EDGE_VERSION = '3.1.0';
 const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB
 const ACCOUNT_DELETE_REVOKE_TIMEOUT_MS = 4000;
-const SW_JS = buildOfflineSafeServiceWorker('orbitdesk-shell-v4');
 const MAX_CRON_TENANTS = 25;
 const MAX_CRON_SUBREQUESTS = 45;
 const CRON_TENANT_CURSOR_KEY = 'cron:tenant_cursor';
@@ -171,8 +170,6 @@ const UNSUBMITTED_CLASSROOM_STATES = new Set<'NEW' | 'CREATED' | 'RECLAIMED_BY_S
   'CREATED',
   'RECLAIMED_BY_STUDENT',
 ]);
-const DEFAULT_FALLBACK_HTML =
-  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OrbitDesk Edge</title><body style="background:#0a0d16;color:#f5f7ff;font-family:system-ui,sans-serif;padding:40px"><h1>OrbitDesk Edge</h1><p>Build with <code>npm run build:edge</code> to embed the v3 Living Orbit UI.</p><p><a href="/oauth/login" style="color:#10e8b8">Sign in with Google</a></p></body></html>';
 
 export interface EdgeWorkerOptions extends OAuthHandlerOptions {
   uiHtml?: string;
@@ -193,20 +190,6 @@ function nowClock(nowFn: () => number): Clock {
     now: nowFn,
     iso: () => new Date(nowFn()).toISOString(),
   };
-}
-
-function syncHexHash(input: string): string {
-  const seeds = [0x811c9dc5, 0x01000193, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1, 0x9e3779b1];
-  return seeds
-    .map((seed, idx) => {
-      let h = seed >>> 0;
-      for (let i = 0; i < input.length; i++) {
-        h ^= input.charCodeAt(i);
-        h = Math.imul(h, 0x01000193 + idx * 2) >>> 0;
-      }
-      return h.toString(16).padStart(8, '0');
-    })
-    .join('');
 }
 
 function edgeIds(): Ids {
@@ -232,87 +215,6 @@ const disabledSyncHttp: HttpPort = {
     throw new AppError('EDGE_ASYNC_REQUIRED', 'Synchronous HTTP is unavailable on edge Workers; use async edge handlers.');
   },
 };
-
-function securityHeaders(extra: Record<string, string> = {}, scriptSrcHashes: string[] = []): Record<string, string> {
-  const scriptSrc =
-    scriptSrcHashes.length > 0
-      ? `'self' ${scriptSrcHashes.map(h => `'sha256-${h}'`).join(' ')}`
-      : "'self'";
-  return {
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY',
-    'referrer-policy': 'no-referrer',
-    'strict-transport-security': 'max-age=31536000; includeSubDomains',
-    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
-    'content-security-policy':
-      `default-src 'self'; connect-src 'self'; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src ${scriptSrc}; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com https://accounts.zoho.com https://accounts.zoho.in https://accounts.zoho.eu https://accounts.zoho.com.au https://accounts.zoho.jp https://accounts.zoho.sa https://accounts.zohocloud.ca`,
-    ...extra,
-  };
-}
-
-interface CachedHtmlMeta {
-  etag: string;
-  scriptHashes: string[];
-}
-
-const htmlMetaCache = new Map<string, CachedHtmlMeta>();
-
-function computeWeakEtag(content: string): string {
-  return `W/"${content.length.toString(16)}-${syncHexHash(content).slice(0, 16)}"`;
-}
-
-function ifNoneMatchMatches(header: string | null, etag: string): boolean {
-  if (!header) return false;
-  const normalize = (tag: string) => tag.trim().replace(/^W\//i, '');
-  const target = normalize(etag);
-  return header
-    .split(',')
-    .map(part => part.trim())
-    .some(part => part === '*' || normalize(part) === target);
-}
-
-function extractInlineScriptContents(html: string): string[] {
-  const scripts: string[] = [];
-  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(html)) !== null) {
-    const attrs = match[1] ?? '';
-    if (/\bsrc\s*=/i.test(attrs)) continue;
-    const body = match[2] ?? '';
-    if (body.length > 0) scripts.push(body);
-  }
-  return scripts;
-}
-
-async function getHtmlMeta(html: string): Promise<CachedHtmlMeta> {
-  const key = `${html.length}:${syncHexHash(html)}`;
-  const cached = htmlMetaCache.get(key);
-  if (cached) return cached;
-  const etag = computeWeakEtag(html);
-  const inlineScripts = extractInlineScriptContents(html);
-  const scriptHashes: string[] = [];
-  const enc = new TextEncoder();
-  const seen = new Set<string>();
-  for (const scriptBody of inlineScripts) {
-    const digest = await crypto.subtle.digest('SHA-256', enc.encode(scriptBody));
-    const bytes = new Uint8Array(digest);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    const b64 = btoa(bin);
-    if (!seen.has(b64)) {
-      seen.add(b64);
-      scriptHashes.push(b64);
-    }
-  }
-  const meta: CachedHtmlMeta = { etag, scriptHashes };
-  if (htmlMetaCache.size > 16) htmlMetaCache.clear();
-  htmlMetaCache.set(key, meta);
-  return meta;
-}
-
-const BOOT_JS_ETAG = computeWeakEtag(BOOT_JS);
-const SW_JS_ETAG = computeWeakEtag(SW_JS);
 
 function sanitizeUntrustedText(sourceLabel: string, value: string): string {
   const raw = String(value ?? '');
@@ -367,16 +269,6 @@ function draftBodyNeedsCuration(body: string): boolean {
     return true;
   }
   return false;
-}
-
-function jsonResp(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: securityHeaders({
-      'content-type': 'application/json; charset=utf-8',
-      ...extraHeaders,
-    }),
-  });
 }
 
 function formatServerTiming(d1LoadMs: number, appMs: number, d1FlushMs: number): string {
@@ -665,7 +557,8 @@ async function callWorkerAiWithFailover(
   maxOutputTokens = 2048,
   tenantAiKeys?: TenantAiKeyMap,
   tenantEmail?: string,
-  usageContext?: { store: EdgeD1Store; clock: Clock; ids: Ids; tenantId?: string }
+  usageContext?: { store: EdgeD1Store; clock: Clock; ids: Ids; tenantId?: string },
+  streamOptions?: { onTextDelta?: (chunk: string) => void; streamEnabled?: boolean }
 ): Promise<AiTurnResponse> {
   const tier = aiStatus.tier;
   const primaryInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys, tenantEmail);
@@ -733,6 +626,8 @@ async function callWorkerAiWithFailover(
   };
 
   let lastErr: unknown;
+  let emittedAnyDelta = false;
+  const shouldStream = Boolean(streamOptions?.onTextDelta) && streamOptions?.streamEnabled !== false;
   for (let i = 0; i < candidates.length; i++) {
     const cand = candidates[i];
     const modelsToTry =
@@ -762,7 +657,7 @@ async function callWorkerAiWithFailover(
         }
       }
       try {
-        const turn = await callUniversalAiAsync({
+        const baseAiParams = {
           provider: cand.id,
           apiKey: cand.info.apiKeys[0],
           apiKeys: cand.info.apiKeys.slice(1),
@@ -773,7 +668,19 @@ async function callWorkerAiWithFailover(
           maxOutputTokens,
           fetchImpl: options.fetchImpl,
           now: options.now,
-        });
+        };
+        const turn = shouldStream
+          ? await streamUniversalAiAsync({
+              ...baseAiParams,
+              streamEnabled: true,
+              onTextDelta: (chunk: string) => {
+                if (!chunk) return;
+                emittedAnyDelta = true;
+                const safeChunk = scrubKey(chunk, env, tenantAiKeys);
+                if (safeChunk) streamOptions!.onTextDelta!(safeChunk);
+              },
+            })
+          : await callUniversalAiAsync(baseAiParams);
         if (usageContext) {
           const recorded = await safeReconcile({
             ...(reservation ? { reservationId: reservation.reservationId, weekKey: reservation.weekKey } : {}),
@@ -832,6 +739,9 @@ async function callWorkerAiWithFailover(
           });
         }
         lastErr = err;
+        if (emittedAnyDelta) {
+          throw err;
+        }
         const canTryNextModel = m < modelsToTry.length - 1 && isCapacityOverloadError(err);
         if (canTryNextModel) continue;
         if (!isRetryableQuotaError(err) || i === candidates.length - 1) {
@@ -858,6 +768,9 @@ function readSettingsFromStore(store: EdgeD1Store): Settings {
     ...(typeof raw.aiModel === 'string' && AI_MODEL_PATTERN.test(raw.aiModel) ? { aiModel: raw.aiModel } : {}),
     ...(raw.aiBillingTier === 'free' || raw.aiBillingTier === 'byok_payg' ? { aiBillingTier: raw.aiBillingTier } : {}),
     ...(typeof raw.aiAutoExtract === 'boolean' ? { aiAutoExtract: raw.aiAutoExtract } : {}),
+    ...(typeof raw.strictQuarantineReader === 'boolean'
+      ? { strictQuarantineReader: raw.strictQuarantineReader }
+      : {}),
   };
 }
 
@@ -909,6 +822,12 @@ function mergeEdgeConnectionsIntoState(
   });
   return {
     ...state,
+    settings: {
+      ...state.settings,
+      ...(typeof settings.strictQuarantineReader === 'boolean'
+        ? { strictQuarantineReader: settings.strictQuarantineReader }
+        : {}),
+    },
     accounts: merged,
     routines: listRoutines(store, clock.now()),
     aiKeyMeta: buildAiKeyMeta(env, tenantAiKeys, tenantEmail),
@@ -1572,7 +1491,8 @@ async function runEdgeAgentCommand(
   tenantAiKeys?: TenantAiKeyMap,
   readOnlyExternal = false,
   allowCalendarWrite = false,
-  onEvent?: (event: string, data: unknown) => void
+  onEvent?: (event: string, data: unknown) => void,
+  streamOptions?: { onTextDelta?: (chunk: string) => void; streamEnabled?: boolean }
 ): Promise<{
   message: ChatMessage;
   assistantMessage: ChatMessage;
@@ -1880,6 +1800,62 @@ async function runEdgeAgentCommand(
   let roundsUsed = 0;
   let maxRoundsReached = true;
 
+  const runQuarantineReaderPass = async (
+    sourceLabel: string,
+    untrustedText: string
+  ): Promise<{ quarantined: true; digest: unknown; untrustedExternalData: true } | null> => {
+    if (settings.strictQuarantineReader !== true) return null;
+    if (!untrustedText || !untrustedText.trim()) return null;
+    const remainingSubrequests = MAX_AGENT_SUBREQUESTS - usedSubrequests;
+    if (remainingSubrequests <= 3) return null;
+
+    const qReq = buildQuarantineDigestRequest(sourceLabel, untrustedText);
+    const readerAiStatus =
+      usedProvider === aiStatus.provider && usedModel !== aiStatus.model
+        ? { ...aiStatus, model: usedModel }
+        : aiStatus;
+    try {
+      const readerTurn = await callWorkerAiWithFailover(
+        env,
+        settings,
+        readerAiStatus,
+        qReq.messages as AiMessage[],
+        [],
+        budgetedLlmOptions,
+        400,
+        tenantAiKeys,
+        tenant.email,
+        { store, clock, ids, tenantId: tenant.tenantId }
+      );
+      if (readerTurn.usage) {
+        turnUsage = sumAiUsage(turnUsage, readerTurn.usage);
+        onEvent?.('usage', turnUsage);
+      }
+      const rawReply = scrubKey(
+        redactQuarantineSecrets(stripControlAndBoundaryMarkers(readerTurn.text ?? '')),
+        env,
+        tenantAiKeys
+      ).trim();
+      if (!rawReply) return null;
+      let digest: unknown = rawReply;
+      const cleanedJson = rawReply.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+      if (cleanedJson.startsWith('{') || cleanedJson.startsWith('[')) {
+        try {
+          digest = JSON.parse(cleanedJson);
+        } catch {
+          digest = rawReply;
+        }
+      }
+      return {
+        quarantined: true,
+        digest,
+        untrustedExternalData: true,
+      };
+    } catch {
+      return null;
+    }
+  };
+
   for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
     roundsUsed = round + 1;
     const roundAiStatus =
@@ -1898,7 +1874,8 @@ async function runEdgeAgentCommand(
         2048,
         tenantAiKeys,
         tenant.email,
-        { store, clock, ids, tenantId: tenant.tenantId }
+        { store, clock, ids, tenantId: tenant.tenantId },
+        streamOptions
       );
     } catch (err) {
       if (round > 0 && err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
@@ -2139,12 +2116,30 @@ async function runEdgeAgentCommand(
           for (const att of message.attachments) {
             attachmentSizeCache.set(`${connectionId}:${message.messageId}:${att.attachmentId}`, att.size);
           }
-          const sanitizedMessage = {
-            ...message,
-            snippet: sanitizeUntrustedSnippet(message.snippet),
-            body: sanitizeUntrustedText(`gmail:${message.messageId}:body`, message.body),
-          };
-          result = { ...sanitizedMessage, untrustedExternalData: true };
+          const quarantined = await runQuarantineReaderPass(`gmail:${message.messageId}:body`, message.body);
+          if (quarantined) {
+            result = {
+              connectionId: message.connectionId,
+              accountEmail: message.accountEmail,
+              messageId: message.messageId,
+              threadId: message.threadId,
+              from: sanitizeUntrustedSnippet(message.from),
+              to: sanitizeUntrustedSnippet(message.to),
+              subject: sanitizeUntrustedSnippet(message.subject),
+              date: message.date,
+              rfcMessageId: message.rfcMessageId,
+              references: message.references,
+              attachments: message.attachments,
+              ...quarantined,
+            };
+          } else {
+            const sanitizedMessage = {
+              ...message,
+              snippet: sanitizeUntrustedSnippet(message.snippet),
+              body: sanitizeUntrustedText(`gmail:${message.messageId}:body`, message.body),
+            };
+            result = { ...sanitizedMessage, untrustedExternalData: true };
+          }
           summary = `Read Gmail message "${message.subject}"`;
         } else if (tc.name === 'gmail_read_attachment') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
@@ -2192,15 +2187,30 @@ async function runEdgeAgentCommand(
             };
             summary = `Isolated untrusted attachment "${decoded.filename}" (${decoded.mimeType})`;
           } else if (decoded.kind === 'text') {
-            result = {
-              kind: 'text',
-              filename: decoded.filename,
-              mimeType: decoded.mimeType,
-              size: decoded.size,
-              text: sanitizeUntrustedText(`gmail:${messageId}:attachment:${decoded.filename}`, decoded.text),
-              truncated: decoded.truncated,
-              untrustedExternalData: true,
-            };
+            const quarantined = await runQuarantineReaderPass(
+              `gmail:${messageId}:attachment:${decoded.filename}`,
+              decoded.text
+            );
+            if (quarantined) {
+              result = {
+                kind: 'text',
+                filename: decoded.filename,
+                mimeType: decoded.mimeType,
+                size: decoded.size,
+                truncated: decoded.truncated,
+                ...quarantined,
+              };
+            } else {
+              result = {
+                kind: 'text',
+                filename: decoded.filename,
+                mimeType: decoded.mimeType,
+                size: decoded.size,
+                text: sanitizeUntrustedText(`gmail:${messageId}:attachment:${decoded.filename}`, decoded.text),
+                truncated: decoded.truncated,
+                untrustedExternalData: true,
+              };
+            }
             summary = `Read attachment "${decoded.filename}" (${decoded.size} bytes)`;
           } else {
             result = decoded;
@@ -2414,22 +2424,42 @@ async function runEdgeAgentCommand(
             }
           }
 
-          const sanitizedItems = items.map(item => ({
-            ...item,
-            description: sanitizeUntrustedText(`classroom:${item.courseId}:${item.courseworkId}`, item.description),
-          }));
+          const classroomText = items
+            .filter(item => item.description?.trim())
+            .map(item => `[${item.courseName} / ${item.title} (${item.courseId}:${item.courseworkId})]\n${item.description}`)
+            .join('\n\n');
+          const quarantinedClassroom = await runQuarantineReaderPass('classroom:coursework', classroomText);
+          if (quarantinedClassroom) {
+            const strippedItems = items.map(({ description: _desc, ...rest }) => rest);
+            result = {
+              items: strippedItems,
+              count: strippedItems.length,
+              accountsChecked,
+              ...(accountsDeferred.length ? { accountsDeferred } : {}),
+              ...(errors.length ? { errors } : {}),
+              ...(budgetReached ? { partial: true, budgetReached: true } : {}),
+              readOnly: true,
+              ...quarantinedClassroom,
+            };
+            summary = `Checked ${strippedItems.length} Classroom item(s) across ${accountsChecked.length} account(s)`;
+          } else {
+            const sanitizedItems = items.map(item => ({
+              ...item,
+              description: sanitizeUntrustedText(`classroom:${item.courseId}:${item.courseworkId}`, item.description),
+            }));
 
-          result = {
-            items: sanitizedItems,
-            count: sanitizedItems.length,
-            accountsChecked,
-            ...(accountsDeferred.length ? { accountsDeferred } : {}),
-            ...(errors.length ? { errors } : {}),
-            ...(budgetReached ? { partial: true, budgetReached: true } : {}),
-            readOnly: true,
-            untrustedExternalData: true,
-          };
-          summary = `Checked ${sanitizedItems.length} Classroom item(s) across ${accountsChecked.length} account(s)`;
+            result = {
+              items: sanitizedItems,
+              count: sanitizedItems.length,
+              accountsChecked,
+              ...(accountsDeferred.length ? { accountsDeferred } : {}),
+              ...(errors.length ? { errors } : {}),
+              ...(budgetReached ? { partial: true, budgetReached: true } : {}),
+              readOnly: true,
+              untrustedExternalData: true,
+            };
+            summary = `Checked ${sanitizedItems.length} Classroom item(s) across ${accountsChecked.length} account(s)`;
+          }
         } else if (tc.name === 'calendar_list_events_live') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
           if (!rawConnectionId) throw new AppError('INVALID_INPUT', 'connectionId is required.');
@@ -2806,16 +2836,31 @@ async function runEdgeAgentCommand(
             messageId,
             fetchImpl: budgetedToolFetch,
           });
-          const sanitizedDetail = {
-            ...detail,
-            message: {
-              ...detail.message,
-              snippet: sanitizeUntrustedSnippet(detail.message.snippet),
-              bodyText: sanitizeUntrustedText(`zoho:${messageId}:body`, detail.message.bodyText),
-              bodyHtml: sanitizeUntrustedText(`zoho:${messageId}:html`, detail.message.bodyHtml),
-            },
-          };
-          result = { ...sanitizedDetail, provider: 'zoho', untrustedExternalData: true };
+          const zohoRawText = detail.message.bodyText?.trim() || detail.message.bodyHtml?.trim() || '';
+          const quarantinedZoho = await runQuarantineReaderPass(`zoho:${messageId}:body`, zohoRawText);
+          if (quarantinedZoho) {
+            const { bodyText: _bt, bodyHtml: _bh, snippet: _sn, ...safeMessageMeta } = detail.message;
+            result = {
+              ...detail,
+              message: {
+                ...safeMessageMeta,
+                subject: sanitizeUntrustedSnippet(detail.message.subject),
+              },
+              provider: 'zoho',
+              ...quarantinedZoho,
+            };
+          } else {
+            const sanitizedDetail = {
+              ...detail,
+              message: {
+                ...detail.message,
+                snippet: sanitizeUntrustedSnippet(detail.message.snippet),
+                bodyText: sanitizeUntrustedText(`zoho:${messageId}:body`, detail.message.bodyText),
+                bodyHtml: sanitizeUntrustedText(`zoho:${messageId}:html`, detail.message.bodyHtml),
+              },
+            };
+            result = { ...sanitizedDetail, provider: 'zoho', untrustedExternalData: true };
+          }
           summary = `Read Zoho Mail message "${detail.message.subject}"`;
         } else if (tc.name === 'zoho_create_draft') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
@@ -3122,6 +3167,39 @@ async function executeApprovedAgentAction(
   throw new AppError('TOOL_FORBIDDEN', `Tool "${action.tool}" cannot be executed via confirmation.`);
 }
 
+export function kindsForRpcCommand(cmdType: string): readonly string[] | null {
+  switch (cmdType) {
+    case 'draft.send':
+      return ['drafts', 'edge_connections', 'connections', 'activity', 'settings'];
+    case 'ai.key.save':
+    case 'ai.key.remove':
+      return ['settings', 'activity'];
+    case 'ai.usage.get':
+    case 'ai.usage.budget.save':
+    case 'ai.usage.week.reset':
+    case 'ai.usage.alerts.dismiss':
+      return [
+        'settings',
+        'activity',
+        'ai_usage_daily',
+        'ai_usage_monthly',
+        'ai_usage_weekly',
+        'ai_usage_budget',
+        'ai_usage_meta',
+      ];
+    case 'routine.list':
+    case 'routine.save':
+    case 'routine.delete':
+      return ['settings', 'edge_connections', 'connections', ROUTINES_KIND, 'activity'];
+    case 'conversation.create':
+      return ['conversations', 'settings'];
+    case 'message.append':
+      return ['conversations', 'messages', 'settings', 'requests'];
+    default:
+      return null;
+  }
+}
+
 function isFirstPartyHumanAuth(auth: { source: 'cookie' | 'bearer'; tenant: TenantContext }): boolean {
   return auth.source === 'cookie' || auth.tenant.clientId === ANDROID_CLIENT_ID;
 }
@@ -3207,7 +3285,10 @@ async function handleApiRpc(
     );
   }
 
-  const store = await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
+  const selectiveKinds = kindsForRpcCommand(command.type);
+  const store = selectiveKinds
+    ? await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, selectiveKinds, clock)
+    : await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
   const loadMs = store.metrics().loadMs;
   const appStart = performance.now();
 
@@ -3344,6 +3425,13 @@ async function handleApiRpc(
         tier: aiStatus.tier,
         timeZone: settings.timeZone,
       });
+      rpcResult = {
+        ok: true,
+        value,
+        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+      };
+    } else if (command.type === 'routine.list') {
+      const value = listRoutines(store, clock.now());
       rpcResult = {
         ok: true,
         value,
@@ -3747,6 +3835,48 @@ async function handleApiRpc(
         ok: true,
         state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
+    } else if (command.type === 'settings.save') {
+      const rawSettings = command.payload.settings;
+      if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) {
+        throw new AppError('INVALID_INPUT', 'This request has invalid or missing fields');
+      }
+      const settingsObj = rawSettings as Record<string, unknown>;
+      let strictQuarantineReader: boolean | undefined;
+      if (settingsObj.strictQuarantineReader !== undefined) {
+        if (typeof settingsObj.strictQuarantineReader !== 'boolean') {
+          throw new AppError('INVALID_INPUT', 'strictQuarantineReader must be a boolean.');
+        }
+        strictQuarantineReader = settingsObj.strictQuarantineReader;
+      }
+      const baseSettings = { ...settingsObj };
+      delete baseSettings.strictQuarantineReader;
+      const svc = makeAppService(store, auth.tenant, env, clock, ids, tenantAiKeys);
+      const resp = svc.handle(
+        { kind: 'user', email: auth.tenant.email },
+        { ...command, payload: { settings: baseSettings } }
+      );
+      if (resp.ok) {
+        const row = store.get<Settings>('settings', 'owner');
+        if (row) {
+          store.put<Settings>(
+            'settings',
+            'owner',
+            { ...row.data, strictQuarantineReader: strictQuarantineReader === true },
+            row.version
+          );
+        }
+        const savedSettings = readSettingsFromStore(store);
+        rpcResult = {
+          ok: true,
+          value: savedSettings,
+          state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        };
+      } else {
+        rpcResult = {
+          ...resp,
+          state: mergeEdgeConnectionsIntoState(resp.state, store, env, clock, tenantAiKeys, auth.tenant.email),
+        };
+      }
     } else if (command.type === 'account.pause') {
       const connId = String(command.payload.id ?? '');
       const paused = Boolean(command.payload.paused);
@@ -3995,7 +4125,12 @@ async function handleConfirmedDraftSendRoute(
     );
   }
 
-  const store = await EdgeD1Store.load(env.DB, cookieTenant.tenantId, clock);
+  const store = await EdgeD1Store.loadKinds(
+    env.DB,
+    cookieTenant.tenantId,
+    kindsForRpcCommand('draft.send')!,
+    clock
+  );
   const loadMs = store.metrics().loadMs;
   const appStart = performance.now();
 
@@ -4045,7 +4180,8 @@ function formatSseFrame(event: string, data: unknown): Uint8Array {
 async function handleAgentStream(
   request: Request,
   env: EdgeEnv,
-  options: EdgeWorkerOptions
+  options: EdgeWorkerOptions,
+  ctx?: ExecutionContextLike
 ): Promise<Response> {
   const nowFn = options.now ?? Date.now;
   const clock = nowClock(nowFn);
@@ -4094,77 +4230,103 @@ async function handleAgentStream(
       ? (rawBody.payload as Record<string, unknown>)
       : rawBody;
 
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (event: string, data: unknown) => {
-        try {
-          controller.enqueue(formatSseFrame(event, data));
-        } catch {
-          // Stream closed early by client.
-        }
-      };
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+  let streamClosed = false;
+  let writeChain: Promise<void> = Promise.resolve();
 
-      const store = await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
-      let tenantAiKeys: TenantAiKeyMap = {};
-      if (env.ORBITDESK_MASTER_KEY?.trim()) {
-        try {
-          const vault = createEdgeSecretVault(env, auth.tenant.tenantId, clock);
-          tenantAiKeys = await loadTenantAiKeyMap(vault);
-        } catch {
-          // Surface missing/corrupt vault cleanly inside runEdgeAgentCommand.
-        }
-      }
+  const send = (event: string, data: unknown) => {
+    if (streamClosed) return;
+    const frame = formatSseFrame(event, data);
+    writeChain = writeChain
+      .then(() => {
+        if (streamClosed) return;
+        return writer.write(frame);
+      })
+      .catch(() => {
+        streamClosed = true;
+      });
+  };
 
+  const pump = (async () => {
+    const store = await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
+    let tenantAiKeys: TenantAiKeyMap = {};
+    if (env.ORBITDESK_MASTER_KEY?.trim()) {
       try {
-        const value = await runEdgeAgentCommand(
-          env,
-          store,
-          auth.tenant,
-          payload,
-          clock,
-          ids,
-          options,
-          tenantAiKeys,
-          false,
-          false,
-          (event, data) => send(event, data)
-        );
+        const vault = createEdgeSecretVault(env, auth.tenant.tenantId, clock);
+        tenantAiKeys = await loadTenantAiKeyMap(vault);
+      } catch {
+        // Surface missing/corrupt vault cleanly inside runEdgeAgentCommand.
+      }
+    }
+
+    let streamedChars = 0;
+    try {
+      const value = await runEdgeAgentCommand(
+        env,
+        store,
+        auth.tenant,
+        payload,
+        clock,
+        ids,
+        options,
+        tenantAiKeys,
+        false,
+        false,
+        (event, data) => send(event, data),
+        {
+          streamEnabled: true,
+          onTextDelta: (chunk: string) => {
+            if (!chunk) return;
+            streamedChars += chunk.length;
+            send('delta', { text: chunk });
+          },
+        }
+      );
+      if (streamedChars === 0) {
         const fullText = value.assistantMessage.text || '';
         const chunkSize = 48;
         for (let i = 0; i < fullText.length; i += chunkSize) {
           send('delta', { text: fullText.slice(i, i + chunkSize) });
         }
-        if (store.isDirty()) {
-          await store.flush();
-        }
-        const state = projectState(store, auth.tenant, env, clock, ids, tenantAiKeys);
-        send('done', {
-          ok: true,
-          value,
-          ...(state ? { state } : {}),
-        });
-      } catch (err) {
-        if (store.isDirty()) {
-          try {
-            await store.flush();
-          } catch {
-            // Preserve original agent error when reporting over SSE.
-          }
-        }
-        const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
-        const message = scrubKey(err instanceof Error ? err.message : 'Agent stream failed.', env, tenantAiKeys);
-        send('error', { ok: false, error: { code, message } });
-      } finally {
+      }
+      if (store.isDirty()) {
+        await store.flush();
+      }
+      const state = projectState(store, auth.tenant, env, clock, ids, tenantAiKeys);
+      send('done', {
+        ok: true,
+        value,
+        ...(state ? { state } : {}),
+      });
+    } catch (err) {
+      if (store.isDirty()) {
         try {
-          controller.close();
+          await store.flush();
+        } catch {
+          // Preserve original agent error when reporting over SSE.
+        }
+      }
+      const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
+      const message = scrubKey(err instanceof Error ? err.message : 'Agent stream failed.', env, tenantAiKeys);
+      send('error', { ok: false, error: { code, message } });
+    } finally {
+      await writeChain;
+      if (!streamClosed) {
+        streamClosed = true;
+        try {
+          await writer.close();
         } catch {
           // Already closed.
         }
       }
-    },
-  });
+    }
+  })();
 
-  return new Response(stream, {
+  ctx?.waitUntil?.(pump);
+  pump.catch(() => {});
+
+  return new Response(readable, {
     status: 200,
     headers: securityHeaders({
       'content-type': 'text/event-stream; charset=utf-8',
@@ -4307,7 +4469,7 @@ async function handlePushStatusRoute(
       403
     );
   }
-  const store = await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
+  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
   const subs = listPushSubscriptions(store);
   return jsonResp({
     ok: true,
@@ -4361,7 +4523,7 @@ async function handlePushSubscribeRoute(
     );
   }
 
-  const store = await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
+  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
   try {
     const saved = savePushSubscription(store, clock, body);
     if (store.isDirty()) await store.flush();
@@ -4436,7 +4598,7 @@ async function handlePushUnsubscribeRoute(
     );
   }
 
-  const store = await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
+  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
   const removed = removePushSubscription(store, endpoint);
   if (store.isDirty()) await store.flush();
   const subs = listPushSubscriptions(store);
@@ -4460,80 +4622,14 @@ export async function handleEdgeRequest(
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method.toUpperCase();
 
-  // Health check — zero secrets exposed.
-  if (path === '/api/health' && method === 'GET') {
-    let d1: 'ok' | 'error' = 'ok';
-    try {
-      await env.DB.prepare('SELECT COUNT(*) AS count FROM tenants').first();
-    } catch {
-      d1 = 'error';
-    }
-    const mode = env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
-    return jsonResp(
-      { ok: d1 === 'ok', mode, version: EDGE_VERSION, d1 },
-      d1 === 'ok' ? 200 : 503
-    );
-  }
-
-  // Public compliance pages (Haven v3.0, zero inline scripts)
-  if (path === '/privacy' && (method === 'GET' || method === 'HEAD')) {
-    const html = renderPrivacyPolicyHtml(env.ORBITDESK_BASE_URL);
-    const etag = computeWeakEtag(html);
-    const headers = securityHeaders({
-      'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'public, max-age=3600',
-      etag,
-    });
-    if (ifNoneMatchMatches(request.headers.get('if-none-match'), etag)) {
-      return new Response(null, { status: 304, headers });
-    }
-    return new Response(method === 'HEAD' ? null : html, {
-      status: 200,
-      headers,
-    });
-  }
-
-  if (path === '/terms' && (method === 'GET' || method === 'HEAD')) {
-    const html = renderTermsOfServiceHtml(env.ORBITDESK_BASE_URL);
-    const etag = computeWeakEtag(html);
-    const headers = securityHeaders({
-      'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'public, max-age=3600',
-      etag,
-    });
-    if (ifNoneMatchMatches(request.headers.get('if-none-match'), etag)) {
-      return new Response(null, { status: 304, headers });
-    }
-    return new Response(method === 'HEAD' ? null : html, {
-      status: 200,
-      headers,
-    });
-  }
-
-  // Android App Links Digital Asset Links (returns [] safely when unconfigured)
-  if (path === '/.well-known/assetlinks.json' && (method === 'GET' || method === 'HEAD')) {
-    const rawFingerprints = env.ANDROID_APP_CERT_SHA256 ?? '';
-    const fingerprints = rawFingerprints
-      .split(',')
-      .map(part => part.trim())
-      .filter(Boolean);
-    const pkg = env.ANDROID_PACKAGE_NAME?.trim() || 'com.orbitdesk.app';
-    let payload: unknown[] = [];
-    if (fingerprints.length > 0) {
-      try {
-        payload = buildAssetLinksJson(pkg, fingerprints);
-      } catch {
-        payload = [];
-      }
-    }
-    return new Response(method === 'HEAD' ? null : JSON.stringify(payload), {
-      status: 200,
-      headers: securityHeaders({
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'public, max-age=3600',
-      }),
-    });
-  }
+  const embeddedUiHtml =
+    options.uiHtml ??
+    (typeof __ORBITDESK_UI_HTML__ === 'string' && __ORBITDESK_UI_HTML__ ? __ORBITDESK_UI_HTML__ : undefined);
+  const staticResp = await handleStaticRoute(request, env, {
+    version: EDGE_VERSION,
+    uiHtml: embeddedUiHtml,
+  });
+  if (staticResp) return staticResp;
 
   // OAuth 2.1 + PKCE metadata, DCR, consent, callback, token, revoke, login/logout
   if (path.startsWith('/.well-known/') || path.startsWith('/oauth/')) {
@@ -4553,7 +4649,7 @@ export async function handleEdgeRequest(
 
   // SSE agent streaming endpoint (cookie or Bearer authenticated)
   if (path === '/api/agent/stream' && method === 'POST') {
-    return handleAgentStream(request, env, options);
+    return handleAgentStream(request, env, options, _ctx);
   }
 
   // Explicit human-only confirmed email send route (NOT reachable by MCP tokens)
@@ -4575,106 +4671,6 @@ export async function handleEdgeRequest(
   }
   if (path === '/api/push/subscribe' && method === 'DELETE') {
     return handlePushUnsubscribeRoute(request, env, options);
-  }
-
-  // Embedded v3 Living Orbit UI
-  if ((path === '/' || path === '/index.html') && (method === 'GET' || method === 'HEAD')) {
-    const html =
-      options.uiHtml ??
-      (typeof __ORBITDESK_UI_HTML__ === 'string' && __ORBITDESK_UI_HTML__ ? __ORBITDESK_UI_HTML__ : DEFAULT_FALLBACK_HTML);
-    const meta = await getHtmlMeta(html);
-    const headers = securityHeaders(
-      {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'private, no-cache',
-        'permissions-policy': 'camera=(), microphone=(self), geolocation=()',
-        etag: meta.etag,
-      },
-      meta.scriptHashes
-    );
-    if (ifNoneMatchMatches(request.headers.get('if-none-match'), meta.etag)) {
-      return new Response(null, { status: 304, headers });
-    }
-    return new Response(method === 'HEAD' ? null : html, {
-      status: 200,
-      headers,
-    });
-  }
-
-  // External theme/native boot script (CSP script-src 'self' friendly)
-  if (path === '/boot.js' && (method === 'GET' || method === 'HEAD')) {
-    const headers = securityHeaders({
-      'content-type': 'application/javascript; charset=utf-8',
-      'cache-control': 'public, max-age=3600',
-      etag: BOOT_JS_ETAG,
-    });
-    if (ifNoneMatchMatches(request.headers.get('if-none-match'), BOOT_JS_ETAG)) {
-      return new Response(null, { status: 304, headers });
-    }
-    return new Response(method === 'HEAD' ? null : BOOT_JS, {
-      status: 200,
-      headers,
-    });
-  }
-
-  if (path === '/favicon.ico' && method === 'GET') {
-    return new Response(null, { status: 204, headers: securityHeaders() });
-  }
-
-  // PWA icon, manifest & safe shell service worker (never caches /api/*, /oauth/*, or /mcp)
-  if (path === '/icon.svg' && (method === 'GET' || method === 'HEAD')) {
-    const svg =
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">' +
-      '<defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">' +
-      '<stop stop-color="#006194"/><stop offset="1" stop-color="#006A61"/></linearGradient></defs>' +
-      '<rect width="64" height="64" rx="16" fill="url(#g)"/>' +
-      '<circle cx="32" cy="32" r="10" fill="#F7F9FF"/>' +
-      '<ellipse cx="32" cy="32" rx="22" ry="9" transform="rotate(-24 32 32)" stroke="#86F2E4" stroke-width="3.2"/>' +
-      '<circle cx="49" cy="24" r="3.6" fill="#FFB2B7"/></svg>';
-    return new Response(method === 'HEAD' ? null : svg, {
-      status: 200,
-      headers: securityHeaders({
-        'content-type': 'image/svg+xml; charset=utf-8',
-        'cache-control': 'public, max-age=86400',
-      }),
-    });
-  }
-
-  if (path === '/manifest.webmanifest' && (method === 'GET' || method === 'HEAD')) {
-    const manifest = JSON.stringify({
-      name: 'OrbitDesk',
-      short_name: 'OrbitDesk',
-      description: 'Unified command center for 9 Google Workspace apps, BYOK Gemini AI Agent, and Remote MCP.',
-      start_url: '/',
-      display: 'standalone',
-      background_color: '#F3F6F5',
-      theme_color: '#1A6F67',
-      orientation: 'portrait-primary',
-      icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
-    });
-    return new Response(method === 'HEAD' ? null : manifest, {
-      status: 200,
-      headers: securityHeaders({
-        'content-type': 'application/manifest+json; charset=utf-8',
-        'cache-control': 'public, max-age=3600',
-      }),
-    });
-  }
-
-  if (path === '/sw.js' && (method === 'GET' || method === 'HEAD')) {
-    const headers = securityHeaders({
-      'content-type': 'application/javascript; charset=utf-8',
-      'cache-control': 'no-cache',
-      'service-worker-allowed': '/',
-      etag: SW_JS_ETAG,
-    });
-    if (ifNoneMatchMatches(request.headers.get('if-none-match'), SW_JS_ETAG)) {
-      return new Response(null, { status: 304, headers });
-    }
-    return new Response(method === 'HEAD' ? null : SW_JS, {
-      status: 200,
-      headers,
-    });
   }
 
   return jsonResp({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);

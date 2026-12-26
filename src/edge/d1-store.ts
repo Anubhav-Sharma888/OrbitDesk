@@ -1,6 +1,15 @@
 import { AppError, type Clock, type RecordRow, type RecordStore } from '../shared/contracts.js';
 import type { D1Database, D1PreparedStatement, EdgeStoreMetrics } from './types.js';
 
+declare module './types.js' {
+ interface EdgeStoreMetrics {
+  loadedKinds?: string[];
+  selectiveLoad: boolean;
+ }
+}
+
+export type { EdgeStoreMetrics } from './types.js';
+
 const TENANT_ID_RE = /^[-A-Za-z0-9_:.]{1,128}$/;
 const KIND_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 const RECORD_ID_RE = /^[-A-Za-z0-9_:.]{1,300}$/;
@@ -33,6 +42,12 @@ function deepCopy<T>(value: T): T {
 function assertTenantId(tenantId: string): void {
  if (!TENANT_ID_RE.test(tenantId)) {
   throw new AppError('INVALID_TENANT', 'Invalid tenant identifier');
+ }
+}
+
+function assertKind(kind: string): void {
+ if (!KIND_RE.test(kind)) {
+  throw new AppError('INVALID_RECORD', 'Invalid record identifier');
  }
 }
 
@@ -104,12 +119,15 @@ export class EdgeD1Store implements RecordStore {
  private rows = new Map<string, RecordRow>();
  private baselineVersions = new Map<string, number>();
  private dirtyKeys = new Set<string>();
+ private loadedAll = false;
+ private loadedKindsSet = new Set<string>();
  private _metrics: EdgeStoreMetrics = {
   loadedRows: 0,
   writtenRows: 0,
   deletedRows: 0,
   loadMs: 0,
-  flushMs: 0
+  flushMs: 0,
+  selectiveLoad: false
  };
 
  constructor(
@@ -126,6 +144,40 @@ export class EdgeD1Store implements RecordStore {
   return store;
  }
 
+ static async loadKinds(
+  db: D1Database,
+  tenantId: string,
+  kinds: readonly string[],
+  clock: Clock = defaultClock
+ ): Promise<EdgeD1Store> {
+  const store = new EdgeD1Store(db, tenantId, clock);
+  store.loadedAll = false;
+  store._metrics.selectiveLoad = true;
+  store._metrics.loadedKinds = [];
+  await store.ensureKinds(kinds);
+  return store;
+ }
+
+ private parseD1Row(r: D1RecordRow): RecordRow {
+  assertRecordIds(r.kind, r.id);
+  if (!Number.isSafeInteger(r.version) || r.version < 1) {
+   throw new AppError('STORAGE_CORRUPT', 'Stored record version needs repair');
+  }
+  let data: unknown;
+  try {
+   data = JSON.parse(r.data_json);
+  } catch {
+   throw new AppError('STORAGE_CORRUPT', 'Stored record data needs repair');
+  }
+  return {
+   kind: r.kind,
+   id: r.id,
+   version: r.version,
+   updatedAt: r.updated_at,
+   data
+  };
+ }
+
  async reload(): Promise<void> {
   const start = nowMs();
   const res = await this.db
@@ -135,31 +187,75 @@ export class EdgeD1Store implements RecordStore {
   const nextRows = new Map<string, RecordRow>();
   const nextBaselines = new Map<string, number>();
   for (const r of res.results ?? []) {
-   assertRecordIds(r.kind, r.id);
-   if (!Number.isSafeInteger(r.version) || r.version < 1) {
-    throw new AppError('STORAGE_CORRUPT', 'Stored record version needs repair');
-   }
-   let data: unknown;
-   try {
-    data = JSON.parse(r.data_json);
-   } catch {
-    throw new AppError('STORAGE_CORRUPT', 'Stored record data needs repair');
-   }
-   const key = recordKey(r.kind, r.id);
-   nextRows.set(key, {
-    kind: r.kind,
-    id: r.id,
-    version: r.version,
-    updatedAt: r.updated_at,
-    data
-   });
-   nextBaselines.set(key, r.version);
+   const parsed = this.parseD1Row(r);
+   const key = recordKey(parsed.kind, parsed.id);
+   nextRows.set(key, parsed);
+   nextBaselines.set(key, parsed.version);
   }
   this.rows = nextRows;
   this.baselineVersions = nextBaselines;
   this.dirtyKeys.clear();
+  this.loadedAll = true;
+  this.loadedKindsSet.clear();
   this._metrics.loadedRows = nextRows.size;
   this._metrics.loadMs = Math.round((nowMs() - start) * 100) / 100;
+  this._metrics.selectiveLoad = false;
+  delete this._metrics.loadedKinds;
+ }
+
+ async ensureKinds(kinds: readonly string[]): Promise<void> {
+  const uniqueRequested: string[] = [];
+  const seen = new Set<string>();
+  for (const kind of kinds) {
+   assertKind(kind);
+   if (!seen.has(kind)) {
+    seen.add(kind);
+    uniqueRequested.push(kind);
+   }
+  }
+  if (this.loadedAll) {
+   return;
+  }
+  const missingKinds = uniqueRequested.filter(kind => !this.loadedKindsSet.has(kind));
+  if (missingKinds.length === 0) {
+   return;
+  }
+
+  const start = nowMs();
+  const parsedRows: RecordRow[] = [];
+  // Stay well below Cloudflare D1's 100-parameter bound limit (1 tenant_id + <=90 kinds).
+  const KIND_CHUNK_SIZE = 90;
+  for (let offset = 0; offset < missingKinds.length; offset += KIND_CHUNK_SIZE) {
+   const chunk = missingKinds.slice(offset, offset + KIND_CHUNK_SIZE);
+   const placeholders = chunk.map(() => '?').join(', ');
+   const sql = `SELECT kind, id, version, updated_at, data_json FROM records WHERE tenant_id = ? AND kind IN (${placeholders})`;
+   const res = await this.db
+    .prepare(sql)
+    .bind(this.tenantId, ...chunk)
+    .all<D1RecordRow>();
+   for (const r of res.results ?? []) {
+    parsedRows.push(this.parseD1Row(r));
+   }
+  }
+
+  for (const parsed of parsedRows) {
+   const key = recordKey(parsed.kind, parsed.id);
+   if (this.dirtyKeys.has(key)) {
+    // Preserve dirty uncommitted writes/deletes and their baselines untouched.
+    continue;
+   }
+   this.rows.set(key, parsed);
+   this.baselineVersions.set(key, parsed.version);
+  }
+
+  for (const kind of missingKinds) {
+   this.loadedKindsSet.add(kind);
+  }
+  const elapsed = nowMs() - start;
+  this._metrics.selectiveLoad = true;
+  this._metrics.loadedKinds = [...this.loadedKindsSet].sort();
+  this._metrics.loadedRows += parsedRows.length;
+  this._metrics.loadMs = Math.round((this._metrics.loadMs + elapsed) * 100) / 100;
  }
 
  get<T = unknown>(kind: string, id: string): RecordRow<T> | null {
@@ -245,7 +341,11 @@ export class EdgeD1Store implements RecordStore {
  }
 
  metrics(): EdgeStoreMetrics {
-  return { ...this._metrics };
+  const snapshot: EdgeStoreMetrics = { ...this._metrics };
+  if (this._metrics.loadedKinds) {
+   snapshot.loadedKinds = [...this._metrics.loadedKinds];
+  }
+  return snapshot;
  }
 
  async flush(): Promise<EdgeStoreMetrics> {

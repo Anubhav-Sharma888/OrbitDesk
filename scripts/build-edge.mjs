@@ -1,4 +1,4 @@
-import { build, transform } from 'esbuild';
+import { build } from 'esbuild';
 import { mkdir, readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 
@@ -7,7 +7,7 @@ const EDGE_PWA_HEAD_TAGS = `  <link rel="manifest" href="/manifest.webmanifest">
 
 async function buildFreshEdgeUiHtml() {
   // Always compile fresh from src/ui/* so dist/edge/worker.mjs never embeds a stale dist/apps-script/Index.html.
-  const [uiBuild, shimBuild, cssRaw, indexHtml] = await Promise.all([
+  const [uiBuild, shimBuild, cssBuild, indexHtml] = await Promise.all([
     build({
       entryPoints: ['src/ui/main.ts'],
       bundle: true,
@@ -28,14 +28,19 @@ async function buildFreshEdgeUiHtml() {
       write: false,
       logLevel: 'silent',
     }),
-    readFile('src/ui/styles.css', 'utf8'),
+    build({
+      entryPoints: ['src/ui/styles.css'],
+      bundle: true,
+      minify: true,
+      write: false,
+      logLevel: 'silent',
+    }),
     readFile('src/ui/index.html', 'utf8'),
   ]);
 
   const js = uiBuild.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   const shimJs = shimBuild.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-  const cssResult = await transform(cssRaw, { loader: 'css', minify: true });
-  const css = cssResult.code.trim();
+  const css = cssBuild.outputFiles[0].text.trim();
   let html = indexHtml;
 
   // Replace the inline theme boot script with /boot.js for edge only (src/ui/index.html stays intact for Apps Script).

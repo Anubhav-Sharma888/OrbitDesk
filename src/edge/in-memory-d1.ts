@@ -176,6 +176,16 @@ function evaluateCondition(cond: string, row: Row, params: unknown[]): boolean {
   return matchesLike(row[col], String(pat ?? ''));
  }
 
+ const inMatch = trimmed.match(/^([A-Za-z0-9_."'`]+)\s+(NOT\s+)?IN\s*\(([\s\S]*)\)$/i);
+ if (inMatch) {
+  const col = stripIdentifier(inMatch[1]);
+  const negated = Boolean(inMatch[2]);
+  const items = splitTopLevel(inMatch[3]).map(tok => parseValueToken(tok, reader));
+  const actual = row[col];
+  const matched = items.some(item => actual === item);
+  return negated ? !matched : matched;
+ }
+
  const cmpMatch = trimmed.match(/^([A-Za-z0-9_."'`]+)\s*(=|!=|<>|<=|>=|<|>)\s*(.+)$/);
  if (!cmpMatch) {
   throw new Error(`Unsupported WHERE condition in InMemoryD1Database: ${trimmed}`);

@@ -2,7 +2,7 @@
 //
 // What it serves:
 // - The real UI bundle: GET /client.js (esbuild bundles src/ui/main.ts on the
-//   fly), /styles.css (src/ui/styles.css) and / (src/ui/index.html).
+//   fly), /styles.css (esbuild bundles src/ui/styles.css partials) and / (src/ui/index.html).
 // - POST /api/rpc: the SAME domain/RPC contract as the deployed Apps Script
 //   entrypoint, dispatched through src/app/demo-backend.ts — the real
 //   AppService and domain modules with SIMULATED external providers and
@@ -66,6 +66,13 @@ async function clientJs(){
   clientCache=(await build({entryPoints:[resolve(root,'src/ui/main.ts')],bundle:true,write:false,format:'iife',target:'es2020',platform:'browser',logLevel:'silent'})).outputFiles[0].text;
  }
  return clientCache;
+}
+let stylesCache=null;
+async function stylesCss(){
+ if(stylesCache===null){
+  stylesCache=(await build({entryPoints:[resolve(root,'src/ui/styles.css')],bundle:true,write:false,logLevel:'silent'})).outputFiles[0].text;
+ }
+ return stylesCache;
 }
 function json(res,status,body){
  res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
@@ -133,7 +140,7 @@ const server=createServer(async(req,res)=>{
   }
   if(url.pathname==='/styles.css'){
    res.writeHead(200,{'content-type':'text/css; charset=utf-8','cache-control':'no-store'});
-   res.end(await readFile(resolve(root,'src/ui/styles.css')));return;
+   res.end(await stylesCss());return;
   }
   if(url.pathname==='/'||url.pathname==='/index.html'){
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});
