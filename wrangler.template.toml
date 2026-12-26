@@ -22,6 +22,10 @@ ORBITDESK_BASE_URL = "https://orbitdesk-edge.REPLACE_WITH_SUBDOMAIN.workers.dev"
 # Required in self_hosted mode; locks login to your Google email address
 OWNER_EMAIL = "REPLACE_WITH_YOUR_EMAIL@example.com"
 
+# Optional Android App Links verification (/.well-known/assetlinks.json):
+# ANDROID_PACKAGE_NAME = "com.orbitdesk.app"
+# ANDROID_APP_CERT_SHA256 = "AA:BB:CC:..." # comma-separated uppercase SHA-256 cert fingerprints
+#
 # Optional non-secret runtime defaults (uncomment to customize):
 # MAX_BETA_TENANTS = "100"
 # AI_PROVIDER = "gemini"

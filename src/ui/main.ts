@@ -552,8 +552,8 @@ function syncVoiceMicButtonVisual() {
   if (!btn) return;
   btn.classList.toggle('is-listening', voiceListening);
   btn.setAttribute('aria-pressed', String(voiceListening));
-  btn.setAttribute('aria-label', voiceListening ? 'Stop voice dictation' : 'Start voice dictation');
-  btn.title = voiceListening ? 'Stop voice dictation' : 'Voice dictation';
+  btn.setAttribute('aria-label', voiceListening ? 'Stop voice dictation' : 'Dictate message with voice');
+  btn.title = voiceListening ? 'Stop voice dictation' : 'Dictate message with voice';
 }
 
 function stopVoiceDictation() {
@@ -590,7 +590,7 @@ function buildOfflineBannerElement(): HTMLElement | null {
     'span',
     '',
     isOffline
-      ? "You're offline — showing cached view. Actions will resume when reconnected."
+      ? 'Offline — showing cached view.'
       : 'Back online — connection restored.'
   );
   add(bar, dot, copy);
@@ -797,7 +797,7 @@ async function handleTogglePush(enable: boolean) {
       return;
     }
     persistPushEnabled(true);
-    showToast('Push notifications enabled on this device (₹0).');
+    showToast('Push notifications enabled on this device (free).');
   } catch (err) {
     persistPushEnabled(false);
     showToast(
@@ -2349,7 +2349,7 @@ function buildHavenLeftRail(
         aiUsage.weeklyCapEnabled && aiUsage.weeklyCapAmount !== null && aiUsage.weeklyCapAmount !== undefined
           ? `${spent} / ${formatCapAmount(aiUsage.weeklyCapAmount, cur)} wk`
           : `${spent} wk`;
-      anchorSub = aiUsage.weeklyCapReached ? 'Cap reached · Tap to review' : 'BYOK API budget';
+      anchorSub = aiUsage.weeklyCapReached ? 'Cap reached · Tap to review' : 'API budget';
     } else {
       anchorTitle = s.app.mode === 'demo' && !getAiUsage(s) ? 'Daily usage (Demo)' : 'Daily usage';
       anchorVal = `${formatCount(aiUsage.requestsToday)} / ${formatCount(aiUsage.dailyRequestLimit)} req`;
@@ -2434,9 +2434,9 @@ function buildHavenLeftRail(
   footActions.append(railSignOutBtn);
 
   add(footer, ownerRow, footActions);
+  const railScroll = el('div', 'haven-rail-scroll');
   add(
-    rail,
-    brandLockup,
+    railScroll,
     primarySection,
     el('div', 'haven-rail-divider'),
     secondarySection,
@@ -2444,9 +2444,9 @@ function buildHavenLeftRail(
     chatsSection,
     el('div', 'haven-rail-divider'),
     acctsSection,
-    spendAnchor,
-    footer
+    spendAnchor
   );
+  add(rail, brandLockup, railScroll, footer);
   return rail;
 }
 
@@ -2741,7 +2741,17 @@ function render() {
       const authOfflineSlot = el('div');
       authOfflineSlot.id = 'offline-banner-slot';
       authOfflineSlot.hidden = true;
-      add(card, actions, trustList);
+      const legalRow = el('div', 'setup-legal-links auth-legal-links');
+      const privacyLink = el('a', 'setup-legal-link', 'Privacy Policy');
+      privacyLink.href = '/privacy';
+      privacyLink.target = '_blank';
+      privacyLink.rel = 'noopener noreferrer';
+      const termsLink = el('a', 'setup-legal-link', 'Terms of Service');
+      termsLink.href = '/terms';
+      termsLink.target = '_blank';
+      termsLink.rel = 'noopener noreferrer';
+      add(legalRow, privacyLink, el('span', 'setup-legal-sep', '·'), termsLink);
+      add(card, actions, trustList, legalRow);
       add(screen, card);
       root.replaceChildren(authOfflineSlot, screen);
       updateOfflineBannerSlot();
@@ -2914,7 +2924,9 @@ function render() {
   const offlineSlot = el('div');
   offlineSlot.id = 'offline-banner-slot';
   offlineSlot.hidden = true;
-  add(shell, offlineSlot, layout, !isDesktop ? buildHavenMobileNav(draftCount) : false);
+  const mobileNavSkirt = !isDesktop ? el('div', 'haven-mobile-nav-skirt') : false;
+  if (mobileNavSkirt) mobileNavSkirt.setAttribute('aria-hidden', 'true');
+  add(shell, offlineSlot, layout, mobileNavSkirt, !isDesktop ? buildHavenMobileNav(draftCount) : false);
 
   // Slide-out navigation drawer (mobile & full menu access; zero duplicate IDs)
   if (drawerOpen) {
@@ -4426,7 +4438,10 @@ function chat(host: HTMLElement) {
   if (aiUsage) {
     headRight.append(buildChatUsagePill(aiUsage));
   }
-  const statusPill = el('span', `agent-status-pill tone-${statusInfo.tone}`);
+  const statusPill = el(
+    'span',
+    `agent-status-pill tone-${statusInfo.tone}${s.app.mode === 'demo' ? ' is-demo' : ''}`
+  );
   statusPill.dataset.testid = 'agent-status-pill';
   add(statusPill, el('span', `agent-dot dot-${statusInfo.dot}`), el('span', '', statusInfo.label));
   headRight.append(statusPill);
@@ -4748,6 +4763,7 @@ function chat(host: HTMLElement) {
     const text = area('Message', savedDraftText, 2, 'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…');
     text.input.required = true;
     text.input.dataset.focusKey = 'chat-composer-textarea';
+    text.input.setAttribute('aria-label', 'Ask OrbitDesk');
     const chatIdForDraft = draftKey;
     text.input.addEventListener('input', () => {
       autoGrowComposer(text.input);
@@ -4808,8 +4824,8 @@ function chat(host: HTMLElement) {
       micBtn.type = 'button';
       micBtn.dataset.testid = 'voice-mic-btn';
       micBtn.setAttribute('aria-pressed', String(voiceListening));
-      micBtn.setAttribute('aria-label', voiceListening ? 'Stop voice dictation' : 'Start voice dictation');
-      micBtn.title = voiceListening ? 'Stop voice dictation' : 'Voice dictation';
+      micBtn.setAttribute('aria-label', voiceListening ? 'Stop voice dictation' : 'Dictate message with voice');
+      micBtn.title = voiceListening ? 'Stop voice dictation' : 'Dictate message with voice';
       micBtn.disabled = agentRunning;
       micBtn.append(micIconSvg(16));
       micBtn.addEventListener('click', () => {
@@ -4888,7 +4904,7 @@ function chat(host: HTMLElement) {
           showError(
             showActivateBanner
               ? 'Tap Enable OrbitDesk Agent above to activate the agent, or tap Save message.'
-              : 'Configure a BYOK API key in Settings → AI & Keys to run live AI, or tap Save message.'
+              : 'Configure your own AI API key in Settings → AI & Keys to run live AI, or tap Save message.'
           );
           return;
         }
@@ -5239,10 +5255,14 @@ function accounts(host: HTMLElement) {
       isZoho ? 'Z' : a.email[0]?.toUpperCase() || 'G'
     );
     const meta = el('div', 'account-card-meta');
+    const escapedEmail = a.email.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const cleanedLabel = (a.label || '')
+      .replace(new RegExp(`\\(\\s*${escapedEmail}\\s*\\)`, 'i'), '')
+      .trim();
     const distinctLabel = isZoho
       ? `Zoho Mail${zohoRegion ? ` · ${zohoRegion}` : ''}`
-      : a.label && a.label.trim().toLowerCase() !== a.email.trim().toLowerCase()
-        ? a.label
+      : cleanedLabel && cleanedLabel.toLowerCase() !== a.email.trim().toLowerCase()
+        ? cleanedLabel
         : 'Google account';
     add(meta, el('p', `eyebrow ${warn ? 'amber' : isZoho ? 'purple' : ''}`, distinctLabel), el('h3', 'account-email', a.email));
     const st = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
@@ -5391,7 +5411,12 @@ function accounts(host: HTMLElement) {
   const zohoCopy = el(
     'p',
     'muted small',
-    'Reads messages and creates drafts only — OrbitDesk never sends emails autonomously through Zoho. Choose your Zoho datacenter region to open the safe confirmation interstitial. Requires ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET configured on the server.'
+    'Reads messages and creates drafts only — OrbitDesk never sends emails autonomously through Zoho. Choose your Zoho datacenter region to open the safe confirmation screen.'
+  );
+  const zohoSelfHost = el('details', 'self-host-details');
+  zohoSelfHost.append(
+    el('summary', 'self-host-summary', 'Self-hosting details'),
+    el('p', 'self-host-copy', 'Requires ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET configured on your server.')
   );
   const zohoControls = el('div', 'zoho-connect-controls');
   const regionSelect = select(
@@ -5409,7 +5434,7 @@ function accounts(host: HTMLElement) {
     zohoLink.href = `/oauth/zoho/link?region=${encodeURIComponent(selectedZohoRegion)}`;
   });
   add(zohoControls, regionSelect.wrap, zohoLink);
-  add(zohoCard, zohoHead, zohoCopy, zohoControls);
+  add(zohoCard, zohoHead, zohoCopy, zohoSelfHost, zohoControls);
   host.append(zohoCard);
 
   const calendar = panel('Calendar destinations', 'Only explicitly authorized writable calendars can receive events.');
@@ -6855,13 +6880,21 @@ function buildApiKeyVaultPanel(s: UiState): HTMLElement {
     demoNote.style.marginBottom = '0';
     card.append(demoNote);
   } else {
-    card.append(
+    const vaultIntro = el('div', 'vault-intro-wrap');
+    vaultIntro.append(
       el(
         'p',
         'small muted vault-intro',
-        'Paste your own provider keys encrypted per account with AES-GCM. Keys never appear again in the UI, exports, activity logs, or Google Sheets.'
+        'Paste your own provider keys encrypted privately per account before saving. Keys never appear again in the UI, exports, activity logs, or Google Sheets.'
       )
     );
+    const vaultDetails = el('details', 'self-host-details');
+    vaultDetails.append(
+      el('summary', 'self-host-summary', 'Self-hosting details'),
+      el('p', 'self-host-copy', 'Keys are encrypted per account with AES-256-GCM before storage in your database.')
+    );
+    vaultIntro.append(vaultDetails);
+    card.append(vaultIntro);
   }
 
   const renderGroup = (title: string, entries: AiKeyPoolEntryMeta[]) => {
@@ -6891,7 +6924,9 @@ function buildApiKeyVaultPanel(s: UiState): HTMLElement {
         entry.source === 'user_vault'
           ? `Saved in your vault · ${entry.keyCount} ${entry.keyCount === 1 ? 'key' : 'keys'}${entry.model ? ` · ${entry.model}` : ''}`
           : entry.source === 'server_env'
-            ? 'Server default'
+            ? entry.model
+              ? `Configured on server · ${entry.model}`
+              : 'Configured on server'
             : 'Not configured';
       add(main, titleRow, el('span', 'vault-row-meta', metaText));
 
@@ -7543,8 +7578,8 @@ function settings(host: HTMLElement) {
     const aiToggle = toggleCard(
       'Enable AI Agent',
       isAiLiveConfigured(s)
-        ? 'An API key is configured securely server-side. Any legit free or paid BYOK key works; zero silent fallback.'
-        : 'Requires explicit consent and a verified BYOK key in your encrypted vault or server secrets.',
+        ? 'An API key is configured securely server-side. Any free or paid provider key works; zero silent fallback.'
+        : 'Requires explicit consent and your own verified AI key in your encrypted vault or server settings.',
       draft.enabled
     );
     const providerSel = select(

@@ -691,7 +691,7 @@ test('freshLoadOpensNewChatAndListsRecentChatsNewestFirst', async ({ page, conte
   await page.goto('/');
 
   await expect(page.getByText('Older thread message should NOT auto-open on launch')).toHaveCount(0);
-  await expect(page.getByLabel('Message')).toHaveValue('');
+  await expect(page.getByLabel('Ask OrbitDesk')).toHaveValue('');
   expect(rpc.commands.filter(c => c.type === 'conversation.create')).toHaveLength(0);
 
   const railButtons = page.locator('.haven-rail-chats .haven-rail-chat-item');

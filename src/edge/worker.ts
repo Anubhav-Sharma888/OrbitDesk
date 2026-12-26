@@ -130,7 +130,12 @@ import {
   EXTERNAL_WRITE_TOOL_NAMES,
   WORKSPACE_TOOL_NAMES,
 } from './agent/prompt.js';
-import { buildQuarantineDigestRequest } from './agent/quarantine.js';
+import { isValidZohoRegion } from '../providers/zoho-mail.js';
+import {
+  buildQuarantineDigestRequest,
+  redactQuarantineSecrets,
+  stripControlAndBoundaryMarkers,
+} from './agent/quarantine.js';
 import {
   buildAssetLinksJson,
   buildOfflineSafeServiceWorker,
@@ -149,10 +154,12 @@ export { buildQuarantineDigestRequest };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '3.0.0';
+const EDGE_VERSION = '3.0.1';
 const BOOT_JS =
   "(function(){try{var t=localStorage.getItem('orbitdesk_theme');var mode=(t==='dark'||t==='light')?t:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=mode;var m=document.querySelector('meta[name=\"theme-color\"]');if(m)m.setAttribute('content',mode==='dark'?'#0F1616':'#F3F6F5');if(window.OrbitDeskNative&&typeof window.OrbitDeskNative.setThemeMode==='function'){window.OrbitDeskNative.setThemeMode(mode);}}catch(e){document.documentElement.dataset.theme='light';}})();";
 const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB
+const ACCOUNT_DELETE_REVOKE_TIMEOUT_MS = 4000;
+const SW_JS = buildOfflineSafeServiceWorker('orbitdesk-shell-v4');
 const MAX_CRON_TENANTS = 25;
 const MAX_CRON_SUBREQUESTS = 45;
 const CRON_TENANT_CURSOR_KEY = 'cron:tenant_cursor';
@@ -239,7 +246,7 @@ function securityHeaders(extra: Record<string, string> = {}, scriptSrcHashes: st
     'strict-transport-security': 'max-age=31536000; includeSubDomains',
     'permissions-policy': 'camera=(), microphone=(), geolocation=()',
     'content-security-policy':
-      `default-src 'self'; connect-src 'self'; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src ${scriptSrc}; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com`,
+      `default-src 'self'; connect-src 'self'; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src ${scriptSrc}; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com https://accounts.zoho.com https://accounts.zoho.in https://accounts.zoho.eu https://accounts.zoho.com.au https://accounts.zoho.jp https://accounts.zoho.sa https://accounts.zohocloud.ca`,
     ...extra,
   };
 }
@@ -305,6 +312,47 @@ async function getHtmlMeta(html: string): Promise<CachedHtmlMeta> {
 }
 
 const BOOT_JS_ETAG = computeWeakEtag(BOOT_JS);
+const SW_JS_ETAG = computeWeakEtag(SW_JS);
+
+function sanitizeUntrustedText(sourceLabel: string, value: string): string {
+  const raw = String(value ?? '');
+  if (!raw.trim()) return '';
+  return buildQuarantineDigestRequest(sourceLabel, raw).userContent;
+}
+
+function sanitizeUntrustedSnippet(value: string): string {
+  const raw = String(value ?? '');
+  if (!raw) return '';
+  return redactQuarantineSecrets(stripControlAndBoundaryMarkers(raw));
+}
+
+async function revokeWithTimeout(
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  run: (boundedFetch: typeof fetch) => Promise<unknown>
+): Promise<void> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Token revoke timed out'));
+    }, timeoutMs);
+  });
+  const boundedFetch: typeof fetch = (input, init) => {
+    const mergedInit: RequestInit = init
+      ? { ...init, signal: init.signal ?? controller.signal }
+      : { signal: controller.signal };
+    return fetchImpl(input, mergedInit);
+  };
+  try {
+    await Promise.race([run(boundedFetch), timeoutPromise]);
+  } catch {
+    // Best-effort upstream revocation; account deletion must always proceed.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 function draftBodyNeedsCuration(body: string): boolean {
   const trimmed = body.trim();
@@ -2091,7 +2139,12 @@ async function runEdgeAgentCommand(
           for (const att of message.attachments) {
             attachmentSizeCache.set(`${connectionId}:${message.messageId}:${att.attachmentId}`, att.size);
           }
-          result = { ...message, untrustedExternalData: true };
+          const sanitizedMessage = {
+            ...message,
+            snippet: sanitizeUntrustedSnippet(message.snippet),
+            body: sanitizeUntrustedText(`gmail:${message.messageId}:body`, message.body),
+          };
+          result = { ...sanitizedMessage, untrustedExternalData: true };
           summary = `Read Gmail message "${message.subject}"`;
         } else if (tc.name === 'gmail_read_attachment') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
@@ -2144,7 +2197,7 @@ async function runEdgeAgentCommand(
               filename: decoded.filename,
               mimeType: decoded.mimeType,
               size: decoded.size,
-              text: decoded.text,
+              text: sanitizeUntrustedText(`gmail:${messageId}:attachment:${decoded.filename}`, decoded.text),
               truncated: decoded.truncated,
               untrustedExternalData: true,
             };
@@ -2361,9 +2414,14 @@ async function runEdgeAgentCommand(
             }
           }
 
+          const sanitizedItems = items.map(item => ({
+            ...item,
+            description: sanitizeUntrustedText(`classroom:${item.courseId}:${item.courseworkId}`, item.description),
+          }));
+
           result = {
-            items,
-            count: items.length,
+            items: sanitizedItems,
+            count: sanitizedItems.length,
             accountsChecked,
             ...(accountsDeferred.length ? { accountsDeferred } : {}),
             ...(errors.length ? { errors } : {}),
@@ -2371,7 +2429,7 @@ async function runEdgeAgentCommand(
             readOnly: true,
             untrustedExternalData: true,
           };
-          summary = `Checked ${items.length} Classroom item(s) across ${accountsChecked.length} account(s)`;
+          summary = `Checked ${sanitizedItems.length} Classroom item(s) across ${accountsChecked.length} account(s)`;
         } else if (tc.name === 'calendar_list_events_live') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
           if (!rawConnectionId) throw new AppError('INVALID_INPUT', 'connectionId is required.');
@@ -2748,7 +2806,16 @@ async function runEdgeAgentCommand(
             messageId,
             fetchImpl: budgetedToolFetch,
           });
-          result = { ...detail, provider: 'zoho', untrustedExternalData: true };
+          const sanitizedDetail = {
+            ...detail,
+            message: {
+              ...detail.message,
+              snippet: sanitizeUntrustedSnippet(detail.message.snippet),
+              bodyText: sanitizeUntrustedText(`zoho:${messageId}:body`, detail.message.bodyText),
+              bodyHtml: sanitizeUntrustedText(`zoho:${messageId}:html`, detail.message.bodyHtml),
+            },
+          };
+          result = { ...sanitizedDetail, provider: 'zoho', untrustedExternalData: true };
           summary = `Read Zoho Mail message "${detail.message.subject}"`;
         } else if (tc.name === 'zoho_create_draft') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
@@ -4173,6 +4240,47 @@ async function handleAccountDeleteRoute(
     );
   }
 
+  // Best-effort upstream OAuth token revocation before wiping encrypted grants.
+  // Never log token values; account deletion must always proceed even if a provider fails.
+  try {
+    const clock = nowClock(nowFn);
+    const activeVault = createEdgeSecretVault(env, auth.tenant.tenantId, clock);
+    const grants = await activeVault.getJsonManyByPrefix<Record<string, unknown>>('grant:');
+    const baseFetch = options.fetchImpl ?? fetch;
+    const revokeTasks: Promise<void>[] = [];
+    for (const grant of Object.values(grants)) {
+      if (!grant || typeof grant !== 'object') continue;
+      const refreshToken = typeof grant.refreshToken === 'string' ? grant.refreshToken.trim() : '';
+      const accessToken = typeof grant.accessToken === 'string' ? grant.accessToken.trim() : '';
+      const token = refreshToken || accessToken;
+      if (!token) continue;
+      if (grant.provider === 'zoho' && typeof grant.region === 'string' && isValidZohoRegion(grant.region)) {
+        const region = grant.region;
+        revokeTasks.push(
+          revokeWithTimeout(baseFetch, ACCOUNT_DELETE_REVOKE_TIMEOUT_MS, boundedFetch =>
+            revokeZohoTokenAsync({
+              region,
+              token,
+              fetchImpl: boundedFetch,
+              timeoutMs: ACCOUNT_DELETE_REVOKE_TIMEOUT_MS,
+            })
+          )
+        );
+      } else {
+        revokeTasks.push(
+          revokeWithTimeout(baseFetch, ACCOUNT_DELETE_REVOKE_TIMEOUT_MS, boundedFetch =>
+            revokeGoogleTokenAsync(token, boundedFetch)
+          )
+        );
+      }
+    }
+    if (revokeTasks.length > 0) {
+      await Promise.allSettled(revokeTasks);
+    }
+  } catch {
+    // Proceed unconditionally with tenant deletion even if vault setup/listing fails.
+  }
+
   const deleted = await deleteTenantData(env.DB, auth.tenant.tenantId);
   return jsonResp({ ok: true, value: deleted }, 200, {
     'set-cookie': clearSessionCookieHeader(env),
@@ -4370,23 +4478,35 @@ export async function handleEdgeRequest(
   // Public compliance pages (Haven v3.0, zero inline scripts)
   if (path === '/privacy' && (method === 'GET' || method === 'HEAD')) {
     const html = renderPrivacyPolicyHtml(env.ORBITDESK_BASE_URL);
+    const etag = computeWeakEtag(html);
+    const headers = securityHeaders({
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'public, max-age=3600',
+      etag,
+    });
+    if (ifNoneMatchMatches(request.headers.get('if-none-match'), etag)) {
+      return new Response(null, { status: 304, headers });
+    }
     return new Response(method === 'HEAD' ? null : html, {
       status: 200,
-      headers: securityHeaders({
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'public, max-age=3600',
-      }),
+      headers,
     });
   }
 
   if (path === '/terms' && (method === 'GET' || method === 'HEAD')) {
     const html = renderTermsOfServiceHtml(env.ORBITDESK_BASE_URL);
+    const etag = computeWeakEtag(html);
+    const headers = securityHeaders({
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'public, max-age=3600',
+      etag,
+    });
+    if (ifNoneMatchMatches(request.headers.get('if-none-match'), etag)) {
+      return new Response(null, { status: 304, headers });
+    }
     return new Response(method === 'HEAD' ? null : html, {
       status: 200,
-      headers: securityHeaders({
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'public, max-age=3600',
-      }),
+      headers,
     });
   }
 
@@ -4542,14 +4662,18 @@ export async function handleEdgeRequest(
   }
 
   if (path === '/sw.js' && (method === 'GET' || method === 'HEAD')) {
-    const sw = buildOfflineSafeServiceWorker('orbitdesk-shell-v4');
-    return new Response(method === 'HEAD' ? null : sw, {
+    const headers = securityHeaders({
+      'content-type': 'application/javascript; charset=utf-8',
+      'cache-control': 'no-cache',
+      'service-worker-allowed': '/',
+      etag: SW_JS_ETAG,
+    });
+    if (ifNoneMatchMatches(request.headers.get('if-none-match'), SW_JS_ETAG)) {
+      return new Response(null, { status: 304, headers });
+    }
+    return new Response(method === 'HEAD' ? null : SW_JS, {
       status: 200,
-      headers: securityHeaders({
-        'content-type': 'application/javascript; charset=utf-8',
-        'cache-control': 'no-cache',
-        'service-worker-allowed': '/',
-      }),
+      headers,
     });
   }
 

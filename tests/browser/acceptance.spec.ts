@@ -71,7 +71,7 @@ async function open(page:Page,view:string){
 
 test('phoneConversationContinuesOnLaptop',async({browser})=>{
  const rpc=new DemoRpc(); const phone=await browser.newContext({viewport:{width:390,height:844}});const laptop=await browser.newContext();await rpc.attach(phone);await rpc.attach(laptop);
- const p=await phone.newPage();await p.goto('/');await open(p,'Chat');await p.getByLabel('Message').fill('Keep time for circuits after lunch');await p.getByRole('button',{name:'Save message',exact:true}).click();await expect(p.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();
+ const p=await phone.newPage();await p.goto('/');await open(p,'Chat');await p.getByLabel('Ask OrbitDesk').fill('Keep time for circuits after lunch');await p.getByRole('button',{name:'Save message',exact:true}).click();await expect(p.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();
  const q=await laptop.newPage();await q.goto('/');await q.locator('.haven-rail-chats').getByRole('button',{name:/Keep time for circuits after lunch/i}).click();await expect(q.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();await phone.close();await laptop.close();
 });
 test('staleDraftShowsConflict',async({page,context})=>{

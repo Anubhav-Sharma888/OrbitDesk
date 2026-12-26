@@ -89,7 +89,7 @@ import { authenticateMcpRequest, getGoogleAccessToken, type OrbitDeskScope } fro
 import type { EdgeEnv, TenantContext } from '../edge/types.js';
 
 export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
-export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '0.2.0' };
+export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '3.0.1' };
 const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_LIMIT = 100;
 const MAX_BATCH_SIZE = 20;

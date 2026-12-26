@@ -435,7 +435,7 @@ test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix'
   await expect(page.locator('.calendar-action-card')).not.toContainText('5:30 AM');
 
   // Composer draft preserved across account chip toggle and theme toggle
-  const composer = page.getByLabel('Message');
+  const composer = page.getByLabel('Ask OrbitDesk');
   await composer.fill('Keep this unsent draft safely');
   await page.getByTestId('account-access-bar').locator('button.access-chip').first().click();
   await expect(composer).toHaveValue('Keep this unsent draft safely');

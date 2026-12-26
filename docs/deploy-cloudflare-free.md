@@ -59,15 +59,16 @@ npm run typecheck
 npm run build:edge
 
 npx wrangler login
+cp wrangler.template.toml wrangler.toml
 npx wrangler d1 create orbitdesk-db
 ```
 
-Copy the returned `database_id` into your local `wrangler.toml` under `[[d1_databases]]` (never commit real private IDs to a public fork if you prefer keeping them private).
+Copy the returned `database_id` into your local `wrangler.toml` (gitignored, created from [`wrangler.template.toml`](../wrangler.template.toml)) under `[[d1_databases]]` — never commit real database IDs or secrets.
 
-Apply the schema migration:
+Apply the schema:
 
 ```sh
-npx wrangler d1 migrations apply orbitdesk-db --remote
+npx wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql
 ```
 
 ### 3. Configure Google Cloud OAuth 2.0 Web Client
@@ -99,6 +100,10 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
 # Approach B (self_hosted): lock the Worker to your exact Google account
 npx wrangler secret put OWNER_EMAIL
 
+# Optional: Zoho Mail OAuth (read + draft-only; live credentials required)
+# npx wrangler secret put ZOHO_CLIENT_ID
+# npx wrangler secret put ZOHO_CLIENT_SECRET
+
 # Optional BYOK AI (sent via x-goog-api-key header only — never query string)
 npx wrangler secret put GEMINI_API_KEY
 # Optional Groq fallback
@@ -107,9 +112,11 @@ npx wrangler secret put GROQ_API_KEY
 
 ### 5. Select Mode & Deploy
 
-In `wrangler.toml`:
-- **Approach B (self-hosted):** `ORBITDESK_MODE = "self_hosted"`
+In `wrangler.toml` (copied from `wrangler.template.toml`):
+- **Approach B (self-hosted):** `ORBITDESK_MODE = "self_hosted"` and `OWNER_EMAIL = "you@example.com"`
 - **Approach C Phase 1 (100-user beta):** `ORBITDESK_MODE = "beta_multi_tenant"` and `MAX_BETA_TENANTS = "100"`
+- **Optional Android App Links (`/.well-known/assetlinks.json`):** uncomment `ANDROID_PACKAGE_NAME` and `ANDROID_APP_CERT_SHA256` under `[vars]`.
+- **Optional Web Push delivery:** `/api/push/*` provides device subscription CRUD only; VAPID push signing/sending requires optional separate server sender setup.
 
 Update `ORBITDESK_BASE_URL` to your exact `https://orbitdesk.<your-subdomain>.workers.dev` URL, then deploy:
 
@@ -122,7 +129,7 @@ Verify health (zero secrets returned):
 
 ```sh
 curl https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/api/health
-# {"ok":true,"mode":"self_hosted","version":"0.1.0","d1":"ok"}
+# {"ok":true,"mode":"self_hosted","version":"3.0.1","d1":"ok"}
 ```
 
 ---

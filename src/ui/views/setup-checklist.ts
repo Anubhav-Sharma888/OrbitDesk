@@ -25,6 +25,7 @@ interface ChecklistStepDef {
   id: string;
   label: string;
   detail: string;
+  techDetail?: string;
   done: boolean;
   iconName: IconName;
   optional?: boolean;
@@ -189,8 +190,9 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'storage',
       label: 'Encrypted Storage Ready',
       detail: ctx.encryptedStorageReady
-        ? 'D1 database & AES-256-GCM vault initialized.'
+        ? 'Encrypted database and key vault initialized.'
         : 'Storage or encryption key still needs setup.',
+      techDetail: 'Self-hosting: Cloudflare D1 database with AES-256-GCM per-account key encryption.',
       done: ctx.encryptedStorageReady,
       iconName: 'shield',
     },
@@ -208,8 +210,9 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'ai',
       label: 'AI Key Configured',
       detail: ctx.aiKeyConfigured
-        ? 'BYOK provider key ready for live assistant calls.'
-        : 'Add a free or BYOK provider key in AI settings.',
+        ? 'Your AI provider key is ready for live assistant calls.'
+        : 'Add your own AI provider key in AI settings.',
+      techDetail: 'Self-hosting: Bring-your-own-key (BYOK) secrets stored in your encrypted vault or server environment.',
       done: ctx.aiKeyConfigured,
       iconName: 'key',
     },
@@ -226,10 +229,10 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'push',
       label: 'Push Alerts',
       detail: ctx.pushEnabled
-        ? 'Web Push alerts enabled on this device (₹0).'
+        ? 'Web Push alerts enabled on this device (free).'
         : ctx.pushSupported === false
           ? 'Web Push is unavailable in this browser.'
-          : 'Optional Web Push alerts (₹0) are currently off.',
+          : 'Optional Web Push alerts (free) are currently off.',
       done: ctx.pushEnabled,
       iconName: 'bell',
       optional: true,
@@ -271,17 +274,25 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
     const statusTone = step.done ? 'teal' : step.optional ? '' : 'amber';
     row.append(el('span', statusTone ? `badge ${statusTone}` : 'badge', statusText));
     body.append(row, el('p', 'setup-step-detail', step.detail));
+    if (step.techDetail) {
+      const details = el('details', 'self-host-details');
+      details.append(
+        el('summary', 'self-host-summary', 'Self-hosting details'),
+        el('p', 'self-host-copy', step.techDetail)
+      );
+      body.append(details);
+    }
 
     item.append(marker, body);
     list.append(item);
   }
   section.append(list);
 
-  // Push Notifications (Web Push, ₹0) toggle
+  // Push Notifications (Web Push — free) toggle
   const pushWrap = el('label', 'toggle-card setup-push-toggle');
   const pushCopy = el('span', 'toggle-card-copy');
   const pushDescId = 'setup-push-desc';
-  const pushTitle = el('span', 'toggle-card-title', 'Push Notifications (Web Push, ₹0)');
+  const pushTitle = el('span', 'toggle-card-title', 'Push Notifications (Web Push — free)');
   const pushSub = el(
     'span',
     'toggle-card-sub',
@@ -296,7 +307,7 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
   pushInput.type = 'checkbox';
   pushInput.checked = ctx.pushEnabled;
   pushInput.disabled = Boolean(ctx.pushBusy) || ctx.pushSupported === false;
-  pushInput.setAttribute('aria-label', 'Push Notifications (Web Push, ₹0)');
+  pushInput.setAttribute('aria-label', 'Push Notifications (Web Push — free)');
   pushInput.setAttribute('aria-describedby', pushDescId);
   pushInput.addEventListener('change', () => {
     void ctx.onTogglePush?.(pushInput.checked);
@@ -310,7 +321,7 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
   const adminLeft = el('span', 'admin-policy-summary-left');
   adminLeft.append(
     icon('shield', 15),
-    el('span', '', 'University (.edu) or Google Workspace showing admin_policy_enforced?')
+    el('span', '', 'University (.edu) or work Google account blocked by your admin?')
   );
   adminSummary.append(adminLeft, icon('chevron', 14, 'admin-policy-chevron'));
 
@@ -319,7 +330,7 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
     el(
       'p',
       'small muted',
-      'Some campus and company Google Workspace admins block unverified third-party OAuth apps by default. Fix it with either option:'
+      'Some campus and company Google Workspace admins block unverified third-party apps (error admin_policy_enforced). Fix it with either option:'
     )
   );
   const tips = el('ol', 'admin-policy-steps');
@@ -370,7 +381,7 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
     el(
       'p',
       'small muted',
-      'Permanently erase all tasks, drafts, chats, routines, encrypted BYOK keys, and OAuth tokens stored on this OrbitDesk instance.'
+      'Permanently erase all tasks, drafts, chats, routines, encrypted AI provider keys, and OAuth tokens stored on this OrbitDesk instance.'
     )
   );
 

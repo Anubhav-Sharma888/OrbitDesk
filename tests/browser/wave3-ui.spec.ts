@@ -178,7 +178,7 @@ test('offlineBannerShowsOnOfflineEventAndReconnectedOnOnlineEvent', async ({ pag
   const banner = page.getByTestId('offline-banner');
   await expect(banner).toBeVisible();
   await expect(banner).not.toHaveClass(/is-reconnected/);
-  await expect(banner).toContainText("You're offline — showing cached view. Actions will resume when reconnected.");
+  await expect(banner).toContainText('Offline — showing cached view.');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await page.evaluate(() => {
@@ -285,4 +285,180 @@ test('voiceMicDictationTogglesAndAppendsTranscriptWhenSupported', async ({ page,
   await micBtn.click();
   await expect(micBtn).not.toHaveClass(/is-listening/);
   await expect(micBtn).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('v301MobileOfflineNoFootnoteClipHitBoxesMic44AndDemoDedupe', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic v3.0.1 mobile layout checks');
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.SpeechRecognition = class {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      onresult: ((ev: unknown) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      start() {}
+      stop() {
+        this.onend?.();
+      }
+    };
+  });
+
+  const state = demoState();
+  await attachMockRpc(context, state);
+
+  await page.setViewportSize({ width: 369, height: 732 });
+  await page.goto('/');
+
+  // Duplicate demo pill hidden on mobile chat
+  await expect(page.locator('.agent-status-pill.is-demo')).toBeHidden();
+
+  // Voice mic 44x44 + explicit ARIA labels
+  const micBtn = page.locator('.voice-mic-btn');
+  await expect(micBtn).toBeVisible();
+  await expect(micBtn).toHaveAttribute('aria-label', 'Dictate message with voice');
+  const micBox = await micBtn.boundingBox();
+  expect(micBox).not.toBeNull();
+  expect(micBox!.width).toBeGreaterThanOrEqual(44);
+  expect(micBox!.height).toBeGreaterThanOrEqual(44);
+  await micBtn.click();
+  await expect(micBtn).toHaveAttribute('aria-label', 'Stop voice dictation');
+  await micBtn.click();
+  await expect(micBtn).toHaveAttribute('aria-label', 'Dictate message with voice');
+
+  const composer = page.locator('[data-focus-key="chat-composer-textarea"]');
+  await expect(composer).toHaveAttribute('aria-label', 'Ask OrbitDesk');
+
+  // Topbar controls zero overlap at 369px
+  const topbarOverlaps = await page.evaluate(() => {
+    const items = Array.from(document.querySelectorAll('.app-topbar button, .app-topbar a'))
+      .filter(el => (el as HTMLElement).offsetParent !== null)
+      .map(el => ({ text: (el.getAttribute('aria-label') || el.textContent || '').trim(), r: el.getBoundingClientRect() }));
+    const pairs: string[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i].r;
+        const b = items[j].r;
+        if (a.right > b.left + 0.5 && b.right > a.left + 0.5 && a.bottom > b.top + 0.5 && b.bottom > a.top + 0.5) {
+          pairs.push(`${items[i].text} <-> ${items[j].text}`);
+        }
+      }
+    }
+    return pairs;
+  });
+  expect(topbarOverlaps).toEqual([]);
+
+  // Bottom nav items zero overlap at 369px + opaque skirt present
+  const navOverlaps = await page.evaluate(() => {
+    const items = Array.from(document.querySelectorAll('.haven-mobile-nav-item'))
+      .map(el => ({ text: (el.textContent || '').trim(), r: el.getBoundingClientRect() }));
+    const pairs: string[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i].r;
+        const b = items[j].r;
+        if (a.right > b.left + 0.5 && b.right > a.left + 0.5 && a.bottom > b.top + 0.5 && b.bottom > a.top + 0.5) {
+          pairs.push(`${items[i].text} <-> ${items[j].text}`);
+        }
+      }
+    }
+    return pairs;
+  });
+  expect(navOverlaps).toEqual([]);
+  await expect(page.locator('.haven-mobile-nav-skirt')).toBeAttached();
+
+  // Offline banner does not clip chat footnote behind floating pill dock
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('offline'));
+  });
+  await expect(page.getByTestId('offline-banner')).toBeVisible();
+  const clipCheck = await page.evaluate(() => {
+    const hint = document.querySelector('.chat-hint')?.getBoundingClientRect();
+    const nav = document.querySelector('.haven-mobile-nav')?.getBoundingClientRect();
+    return { hintBottom: hint?.bottom ?? 9999, navTop: nav?.top ?? 0 };
+  });
+  expect(clipCheck.hintBottom).toBeLessThanOrEqual(clipCheck.navTop + 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('v301MobileWorkspaceTimezoneSubtabsAccountsAndSignInLegalLinks', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic v3.0.1 mock state');
+  const state = makeLiveState(s => {
+    if (s.accounts[0]) {
+      s.accounts[0].label = `ANUBHAV SHARMA (${s.accounts[0].email.toUpperCase()})`;
+    }
+  });
+  await attachMockRpc(context, state);
+
+  await page.setViewportSize({ width: 369, height: 732 });
+  await page.goto('/');
+  await openSettingsWorkspace(page);
+
+  // Settings sub-tabs on single horizontal row (no 3+1 wrap)
+  const tabTops = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.settings-subtab')).map(el => Math.round(el.getBoundingClientRect().top))
+  );
+  expect(tabTops.length).toBe(4);
+  expect(Math.max(...tabTops) - Math.min(...tabTops)).toBeLessThanOrEqual(2);
+
+  // Workspace Display time zone vs Use device timezone gap is snug (no ~120dp blank gap)
+  const tzGap = await page.evaluate(() => {
+    const input = document.querySelector('.tz-input-row input')?.getBoundingClientRect();
+    const btn = document.querySelector('.tz-device-btn')?.getBoundingClientRect();
+    if (!input || !btn) return 9999;
+    return btn.top - input.bottom;
+  });
+  expect(tzGap).toBeGreaterThanOrEqual(0);
+  expect(tzGap).toBeLessThanOrEqual(24);
+
+  // Setup checklist uses currency-neutral 'free' instead of hardcoded INR ₹0
+  const checklist = page.locator('.setup-checklist');
+  await expect(checklist).not.toContainText('₹0');
+  await expect(checklist).toContainText('Push Notifications (Web Push — free)');
+  await expect(checklist.locator('.self-host-details').first()).not.toHaveAttribute('open', '');
+
+  // Accounts view deduplicates uppercase email in eyebrow
+  await page.locator('.haven-mobile-nav-item', { hasText: 'Accounts' }).click();
+  const firstEyebrow = (await page.locator('.account-card .eyebrow').first().textContent())?.trim() || '';
+  expect(firstEyebrow).toBe('ANUBHAV SHARMA');
+  expect(firstEyebrow.toLowerCase()).not.toContain('@');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  // Sign-in page legal links visible and fit on 369x732
+  await context.route('**/api/rpc', async route => {
+    await route.fulfill({
+      status: 401,
+      json: { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in required' } },
+    });
+  });
+  await page.goto('/');
+  const authCard = page.locator('.auth-card');
+  await expect(authCard).toBeVisible();
+  await expect(authCard.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
+  await expect(authCard.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('v301DesktopLeftRailFooterPinnedAt1440x900', async ({ page, context }) => {
+  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic desktop rail state');
+  const state = makeLiveState(s => {
+    s.conversations = Array.from({ length: 12 }, (_, i) => ({
+      id: `conv-${i}`,
+      title: `Conversation ${i + 1}`,
+      version: 1,
+      createdAt: new Date(Date.now() - i * 60_000).toISOString(),
+      updatedAt: new Date(Date.now() - i * 60_000).toISOString(),
+    }));
+  });
+  await attachMockRpc(context, state);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+
+  const themeBtn = page.locator('.haven-rail-footer').getByTestId('theme-toggle');
+  await expect(themeBtn).toBeVisible();
+  const box = await themeBtn.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(900);
 });

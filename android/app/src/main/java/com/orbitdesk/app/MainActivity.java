@@ -1,5 +1,6 @@
 package com.orbitdesk.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -7,6 +8,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
@@ -27,6 +29,7 @@ import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -75,6 +78,7 @@ public class MainActivity extends Activity {
 
     private static final int TOKEN_HTTP_CONNECT_TIMEOUT_MS = 8000;
     private static final int TOKEN_HTTP_READ_TIMEOUT_MS = 10000;
+    private static final int REQ_AUDIO_PERMISSION = 1001;
 
     // Demo strip colors (main palette lives in ServerDialog) — hex literals keep <clinit> pure Java for JVM tests
     private static final int COLOR_DEMO_BG_LIGHT = 0xFFE0F2EF;
@@ -99,6 +103,7 @@ public class MainActivity extends Activity {
     private volatile boolean lastLoadFailed = false;
     private volatile String webThemeOverride = null;
     private volatile boolean authCallbackInProgress = false;
+    private PermissionRequest pendingAudioPermissionRequest;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -259,7 +264,105 @@ public class MainActivity extends Activity {
                 }
                 return false;
             }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                if (request == null) return;
+                if (isFinishing() || isDestroyed() || !isTrustedServerOrigin()) {
+                    request.deny();
+                    return;
+                }
+                String requestOrigin = normalizeHttpsOrigin(request.getOrigin());
+                String expectedOrigin = normalizeHttpsOrigin(tokenVault.getServerUrl());
+                if (requestOrigin.isEmpty() || !requestOrigin.equals(expectedOrigin)
+                        || !requestOrigin.equals(lastCommittedOrigin)) {
+                    request.deny();
+                    return;
+                }
+                String[] resources = request.getResources();
+                boolean requestsAudio = false;
+                if (resources != null) {
+                    for (String res : resources) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                            requestsAudio = true;
+                            break;
+                        }
+                    }
+                }
+                if (!requestsAudio) {
+                    request.deny();
+                    return;
+                }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                } else {
+                    clearPendingAudioPermissionRequest();
+                    pendingAudioPermissionRequest = request;
+                    requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, REQ_AUDIO_PERMISSION);
+                }
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (request != null && request == pendingAudioPermissionRequest) {
+                    pendingAudioPermissionRequest = null;
+                }
+                super.onPermissionRequestCanceled(request);
+            }
         };
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_AUDIO_PERMISSION) return;
+        PermissionRequest pending = pendingAudioPermissionRequest;
+        pendingAudioPermissionRequest = null;
+        if (pending == null) return;
+
+        boolean granted = false;
+        if (permissions != null && grantResults != null) {
+            for (int i = 0; i < permissions.length && i < grantResults.length; i++) {
+                if (Manifest.permission.RECORD_AUDIO.equals(permissions[i])
+                        && grantResults[i] == PackageManager.PERMISSION_GRANTED) {
+                    granted = true;
+                    break;
+                }
+            }
+        }
+
+        if (!granted || isFinishing() || isDestroyed() || webView == null || !isTrustedServerOrigin()) {
+            try {
+                pending.deny();
+            } catch (Exception ignored) {
+                // Request may already be closed by WebView
+            }
+            return;
+        }
+        String requestOrigin = normalizeHttpsOrigin(pending.getOrigin());
+        String expectedOrigin = normalizeHttpsOrigin(tokenVault.getServerUrl());
+        if (requestOrigin.isEmpty() || !requestOrigin.equals(expectedOrigin)
+                || !requestOrigin.equals(lastCommittedOrigin)) {
+            try {
+                pending.deny();
+            } catch (Exception ignored) {
+                // Request may already be closed by WebView
+            }
+            return;
+        }
+        pending.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+    }
+
+    private void clearPendingAudioPermissionRequest() {
+        PermissionRequest stale = pendingAudioPermissionRequest;
+        pendingAudioPermissionRequest = null;
+        if (stale != null) {
+            try {
+                stale.deny();
+            } catch (Exception ignored) {
+                // Request may already be closed by WebView
+            }
+        }
     }
 
     private WebViewClient createWebViewClient() {
@@ -375,6 +478,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        clearPendingAudioPermissionRequest();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
             backCallback = null;
@@ -875,8 +979,13 @@ public class MainActivity extends Activity {
         if (isExactLocalDemoUrl(url)) {
             lastCommittedOrigin = "";
             lastCommittedIsLocalDemo = true;
+            clearPendingAudioPermissionRequest();
         } else {
-            lastCommittedOrigin = normalizeHttpsOrigin(url);
+            String nextOrigin = normalizeHttpsOrigin(url);
+            if (!nextOrigin.equals(lastCommittedOrigin)) {
+                clearPendingAudioPermissionRequest();
+            }
+            lastCommittedOrigin = nextOrigin;
             lastCommittedIsLocalDemo = false;
         }
     }
@@ -885,6 +994,7 @@ public class MainActivity extends Activity {
         lastCommittedOrigin = "";
         lastCommittedIsLocalDemo = false;
         lastLoadFailed = failed;
+        clearPendingAudioPermissionRequest();
     }
 
     static boolean isExactLocalDemoUrl(String raw) {

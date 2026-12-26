@@ -2,7 +2,9 @@
 // Atomically bumps OrbitDesk release version across:
 //   - package.json ("version")
 //   - src/edge/worker.ts (EDGE_VERSION)
+//   - src/mcp/remote.ts (REMOTE_SERVER_INFO.version)
 //   - android/app/build.gradle (versionName, versionCode)
+//   - docs/deploy-cloudflare-free.md (/api/health "version")
 //   - README.md (release badge, release tag links, current version callouts)
 //
 // Usage:
@@ -65,12 +67,16 @@ function parseArgs(argv) {
 function planUpdates({ semver, explicitVersionCode }) {
   const packagePath = join(repoRoot, 'package.json');
   const workerPath = join(repoRoot, 'src/edge/worker.ts');
+  const remoteMcpPath = join(repoRoot, 'src/mcp/remote.ts');
   const gradlePath = join(repoRoot, 'android/app/build.gradle');
+  const deployDocPath = join(repoRoot, 'docs/deploy-cloudflare-free.md');
   const readmePath = join(repoRoot, 'README.md');
 
   const pkgRaw = readFileSync(packagePath, 'utf8');
   const workerRaw = readFileSync(workerPath, 'utf8');
+  const remoteMcpRaw = readFileSync(remoteMcpPath, 'utf8');
   const gradleRaw = readFileSync(gradlePath, 'utf8');
+  const deployDocRaw = readFileSync(deployDocPath, 'utf8');
   const readmeRaw = readFileSync(readmePath, 'utf8');
 
   // 1. package.json
@@ -95,7 +101,16 @@ function planUpdates({ semver, explicitVersionCode }) {
     `$1${semver}$3`
   );
 
-  // 3. android/app/build.gradle
+  // 3. src/mcp/remote.ts
+  const remoteMcpRe = /(export const REMOTE_SERVER_INFO\s*=\s*\{\s*name:\s*'orbitdesk-remote-mcp',\s*version:\s*')([^']+)('(?:\s*\}))/;
+  const remoteMcpMatch = remoteMcpRe.exec(remoteMcpRaw);
+  if (!remoteMcpMatch) {
+    fail('Could not find REMOTE_SERVER_INFO.version in src/mcp/remote.ts.');
+  }
+  const oldRemoteMcpVersion = remoteMcpMatch[2];
+  const remoteMcpNext = remoteMcpRaw.replace(remoteMcpRe, `$1${semver}$3`);
+
+  // 4. android/app/build.gradle
   const codeMatch = /^(\s*versionCode\s+)(\d+)/m.exec(gradleRaw);
   const nameMatch = /^(\s*versionName\s+")([^"]+)(")/m.exec(gradleRaw);
   if (!codeMatch) {
@@ -111,7 +126,16 @@ function planUpdates({ semver, explicitVersionCode }) {
     .replace(/^(\s*versionCode\s+)(\d+)/m, `$1${nextCode}`)
     .replace(/^(\s*versionName\s+")([^"]+)(")/m, `$1${semver}$3`);
 
-  // 4. README.md — update release badges, tag links, and explicit current-version strings.
+  // 5. docs/deploy-cloudflare-free.md
+  const deployVersionRe = /("version"\s*:\s*")([^"]+)(")/;
+  const deployVersionMatch = deployVersionRe.exec(deployDocRaw);
+  if (!deployVersionMatch) {
+    fail('Could not find health "version" example in docs/deploy-cloudflare-free.md.');
+  }
+  const oldDeployVersion = deployVersionMatch[2];
+  const deployDocNext = deployDocRaw.replace(deployVersionRe, `$1${semver}$3`);
+
+  // 6. README.md — update release badges, tag links, and explicit current-version strings.
   // Never touch historical tags such as v1.0.0-gate5-verified.
   const oldPkgEsc = escapeRegExp(oldPkgVersion);
   const oldGradleEsc = escapeRegExp(oldGradleName);
@@ -153,11 +177,25 @@ function planUpdates({ semver, explicitVersionCode }) {
       summary: `EDGE_VERSION ${oldWorkerVersion} -> ${semver}`,
     },
     {
+      file: 'src/mcp/remote.ts',
+      path: remoteMcpPath,
+      original: remoteMcpRaw,
+      next: remoteMcpNext,
+      summary: `REMOTE_SERVER_INFO.version ${oldRemoteMcpVersion} -> ${semver}`,
+    },
+    {
       file: 'android/app/build.gradle',
       path: gradlePath,
       original: gradleRaw,
       next: gradleNext,
       summary: `versionName ${oldGradleName} -> ${semver}, versionCode ${oldCode} -> ${nextCode}`,
+    },
+    {
+      file: 'docs/deploy-cloudflare-free.md',
+      path: deployDocPath,
+      original: deployDocRaw,
+      next: deployDocNext,
+      summary: `health example "version" ${oldDeployVersion} -> ${semver}`,
     },
     {
       file: 'README.md',

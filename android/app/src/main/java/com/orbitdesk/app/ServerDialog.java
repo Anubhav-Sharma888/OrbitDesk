@@ -43,12 +43,14 @@ final class ServerDialog {
     static final int COLOR_LIGHT_SURFACE = 0xFFFFFFFF;
     static final int COLOR_LIGHT_LINE = 0xFFDCE5E2;
     static final int COLOR_LIGHT_ACTIVE_BG = 0xFFE6F2F0;
+    static final int COLOR_LIGHT_MUTED_BG = 0xFFE7EFEC;
     static final int COLOR_DARK_BG = 0xFF0F1616;
     static final int COLOR_DARK_INK = 0xFFE8F1EF;
     static final int COLOR_DARK_MUTED = 0xFF9BB2AE;
     static final int COLOR_DARK_SURFACE = 0xFF172121;
     static final int COLOR_DARK_LINE = 0xFF263534;
     static final int COLOR_DARK_ACTIVE_BG = 0xFF1C2F2E;
+    static final int COLOR_DARK_MUTED_BG = 0xFF1E2B2A;
     static final int COLOR_ACCENT = 0xFF1A6F67;
     static final int COLOR_ACCENT_DARK = 0xFF56BBAE;
     static final int COLOR_ERROR_DARK = 0xFFF0939A;
@@ -462,6 +464,8 @@ final class ServerDialog {
                 .setNegativeButton("Cancel", null)
                 .create();
 
+        final int mutedBg = dark ? COLOR_DARK_MUTED_BG : COLOR_LIGHT_MUTED_BG;
+        final int accentInk = dark ? COLOR_DARK_BG : COLOR_LIGHT_SURFACE;
         final Button[] posBtnRef = new Button[1];
         final Runnable updateConnectEnabled = () -> {
             Button pos = posBtnRef[0];
@@ -469,8 +473,15 @@ final class ServerDialog {
             String raw = urlInput.getText() != null ? urlInput.getText().toString().trim() : "";
             boolean hasText = !raw.isEmpty();
             pos.setEnabled(hasText);
-            pos.setTextColor(hasText ? accent : muted);
-            pos.setAlpha(hasText ? 1f : 0.65f);
+            pos.setAlpha(1f);
+            pos.setPadding(dp(activity, 12), dp(activity, 6), dp(activity, 12), dp(activity, 6));
+            if (hasText) {
+                pos.setBackground(makeRoundedBorderDrawable(activity, accent, accent, dp(activity, 8)));
+                pos.setTextColor(accentInk);
+            } else {
+                pos.setBackground(makeRoundedBorderDrawable(activity, mutedBg, line, dp(activity, 8)));
+                pos.setTextColor(muted);
+            }
         };
 
         urlInput.addTextChangedListener(new TextWatcher() {
@@ -568,8 +579,10 @@ final class ServerDialog {
                 hostText.setText(formatHostSummary(server.url));
                 hostText.setTextColor(muted);
                 hostText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                hostText.setSingleLine(true);
-                hostText.setEllipsize(TextUtils.TruncateAt.END);
+                hostText.setSingleLine(false);
+                hostText.setMaxLines(2);
+                hostText.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                hostText.setLineSpacing(0f, 1.15f);
                 LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );

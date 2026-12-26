@@ -4,11 +4,11 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v3.0.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.0)
+[![Release](https://img.shields.io/badge/release-v3.0.1-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.1)
 [![Design](https://img.shields.io/badge/design-Haven%20v3.0-1A6F67?style=flat-square)](#uiux--screenshots)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
-[![MCP](https://img.shields.io/badge/MCP-32%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
+[![MCP](https://img.shields.io/badge/MCP-40%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
 [![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-2E6F5E?style=flat-square)](docs/deploy-cloudflare-free.md)
 
 [Chat-First Agent](#chat-first-live-agent) · [AI Usage Meter](#ai-usage--context-meter) · [BYOK Key Vault](#per-user-encrypted-byok-key-vault) · [Scheduled Routines](#scheduled-agent-routines) · [UI/UX & Screenshots](#uiux--screenshots) · [User Guide](docs/user-guide.md) · [Download Android APK](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
@@ -87,7 +87,7 @@ Also added in `d6c80fd+` under **Routines** in the navigation drawer (`routine.s
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v3.0.0`** uses the **Haven v3.0** design system—zero gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), and restrained coral/teal accents reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
+OrbitDesk **`v3.0.1`** uses the **Haven v3.0** design system—zero gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), and restrained coral/teal accents reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
 
 - **Typography:** `Plus Jakarta Sans` (display headings & UI) · `DM Sans` (body) · `JetBrains Mono` (eyebrows, timestamps & metadata with `tabular-nums`).
 - **WCAG AA Contrast Tokens:** Accessible light and dark inks tuned for `>= 4.5:1` contrast (see [`DESIGN.md`](DESIGN.md) for the exact token table).
@@ -169,7 +169,7 @@ Every capability is **strictly opt-in** per connected account using presets (`Pe
 | **Google Contacts** | `Off` · `Read only` | `contacts.readonly` | Strictly read-only People lookup |
 | **Google Slides** | `Off` · `Read only` | `presentations.readonly` | Strictly read-only slide text, tables, and speaker notes |
 
-> **Multi-provider & security highlights (`v3.0.0`):** Includes optional **Zoho Mail OAuth** (`mode: 'draft'`, strictly read + draft-only), **incremental OAuth** defaults on `/oauth/login` and `/oauth/authorize` (leaving `mail.send`, `calendar.write`, `drive.read`, `docs.*`, `sheets.*`, `tasks.*`, `contacts.read`, and `slides.read` unchecked until toggled on), public compliance pages at **`/privacy`** and **`/terms`**, self-service tenant wipe (`DELETE /api/account`), **Web Push VAPID** subscription endpoints (`GET /api/push/status`, `POST`/`DELETE /api/push/subscribe`), **Android App Links** (`/.well-known/assetlinks.json`), offline-safe service worker shell (`orbitdesk-shell-v4`), and a **dual-LLM quarantine helper** (`buildQuarantineDigestRequest` in `src/edge/agent/quarantine.ts`, tool-less `tools: []` extraction pass with secret redaction & boundary-marker neutralization). Google Chat’s REST API rejects personal `@gmail.com` accounts. **Microsoft/Outlook** and **WhatsApp** remain out of scope.
+> **Multi-provider & security highlights (`v3.0.1`):** Includes optional **Zoho Mail OAuth** (`mode: 'draft'`, strictly read + draft-only; requires optional `ZOHO_CLIENT_ID` / `ZOHO_CLIENT_SECRET` setup and is not yet included in `/mcp` or background cron), **incremental OAuth** defaults on `/oauth/login` and `/oauth/authorize` (leaving `mail.send`, `calendar.write`, `drive.read`, `docs.*`, `sheets.*`, `tasks.*`, `contacts.read`, and `slides.read` unchecked until toggled on), public compliance pages at **`/privacy`** and **`/terms`**, self-service tenant wipe (`DELETE /api/account`, with best-effort bounded upstream Google/Zoho token revocation), **Web Push subscription storage** endpoints (`GET /api/push/status`, `POST`/`DELETE /api/push/subscribe` — optional VAPID delivery/sender setup is not yet wired), **Android App Links** (`/.well-known/assetlinks.json`), offline-safe service worker shell (`orbitdesk-shell-v4`), and active **quarantine boundary sanitization** (`buildQuarantineDigestRequest` / `stripControlAndBoundaryMarkers` in `src/edge/agent/quarantine.ts`, neutralizing spoofed `<<<END_UNTRUSTED>>>` markers and redacting stray secrets before tool-enabled LLM context). Google Chat’s REST API rejects personal `@gmail.com` accounts. **Microsoft/Outlook** and **WhatsApp** remain out of scope.
 
 ---
 
@@ -224,14 +224,14 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
 npm run build:edge && npx wrangler deploy
 ```
 
-Built-in `v3.0.0` edge capabilities ready on deploy:
-- **Compliance & Legal Pages:** Public Haven v3.0 HTML at `/privacy` and `/terms` (zero inline scripts, documents AES-256-GCM BYOK vault, Google API Limited Use, Classroom read-only, Zoho `mode: 'draft'`, and deletion).
-- **Self-Service Tenant Wipe:** `DELETE /api/account` (strictly first-party human auth + `X-OrbitDesk-Confirm: DELETE` or `{ "confirm": "DELETE" }`) purges all 7 D1 tenant tables and clears the session cookie.
+Built-in `v3.0.1` edge capabilities ready on deploy:
+- **Compliance & Legal Pages:** Public Haven v3.0 HTML at `/privacy` and `/terms` (zero inline scripts, weak `ETag` + `304`, documents AES-256-GCM BYOK vault, Google API Limited Use, Classroom read-only, Zoho `mode: 'draft'`, and deletion).
+- **Self-Service Tenant Wipe:** `DELETE /api/account` (strictly first-party human auth + `X-OrbitDesk-Confirm: DELETE` or `{ "confirm": "DELETE" }`) best-effort revokes stored Google/Zoho OAuth tokens with a bounded timeout, purges all 7 D1 tenant tables, and clears the session cookie.
 - **Incremental OAuth & Workspace Diagnostics:** `/oauth/login` and `/oauth/authorize` default to minimal read-only scopes (`mail.read`, `calendar.list`, `calendar.read`, `classroom.read`); Google `admin_policy_enforced` callbacks render step-by-step Workspace Admin Console guidance.
 - **Android App Links:** `/.well-known/assetlinks.json` serves Digital Asset Links statements from `ANDROID_APP_CERT_SHA256` / `ANDROID_PACKAGE_NAME` (returns `[]` safely when unconfigured).
-- **Web Push VAPID Subscriptions:** SSRF-guarded `GET /api/push/status`, `POST /api/push/subscribe`, and `DELETE /api/push/subscribe` (first-party human auth only, capped at 10 devices per tenant).
-- **Dual-LLM Quarantine Helper:** `buildQuarantineDigestRequest` (`tools: []`, secret redaction, control/boundary-marker stripping) exported cleanly for isolating untrusted external content.
-- **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `android/app/build.gradle`, and `README.md` atomically with `node scripts/bump-version.mjs 3.0.0 8`.
+- **Web Push Subscriptions (Optional VAPID Sender):** SSRF-guarded `GET /api/push/status`, `POST /api/push/subscribe`, and `DELETE /api/push/subscribe` (first-party human auth only, capped at 10 devices per tenant). Device registration CRUD is built in; VAPID signing and push delivery require optional separate server sender setup.
+- **Active Quarantine Boundary Sanitization:** `buildQuarantineDigestRequest` and `stripControlAndBoundaryMarkers` sanitize live Gmail bodies, text attachments, Classroom descriptions, and Zoho Mail bodies before entering the tool-enabled LLM context (zero extra LLM cost/latency).
+- **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 3.0.1 9`.
 
 Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both:
 - **`self_hosted` (Approach B):** Unlimited public users running their own free Worker + GCP project (**₹0 CASA cost**, fails closed if `OWNER_EMAIL` is unset).
@@ -251,6 +251,7 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 - **Core tools (21):** `orbitdesk_workspace_summary`, `orbitdesk_list_accounts`, `orbitdesk_plan_connection`, `orbitdesk_list_tasks`, `orbitdesk_get_task`, `orbitdesk_create_task`, `orbitdesk_update_task`, `orbitdesk_complete_task`, `orbitdesk_categorize_task`, `orbitdesk_list_sources`, `orbitdesk_list_calendars`, `orbitdesk_add_to_calendar`, `orbitdesk_list_drafts`, `orbitdesk_create_reply_draft`, `orbitdesk_list_routes`, `orbitdesk_preview_route`, `orbitdesk_save_route`, `orbitdesk_list_activity`, `orbitdesk_sync_now`, `orbitdesk_run_agent`, `orbitdesk_update_settings`.
 - **Google Workspace tools (11):** `orbitdesk_list_google_tasklists`, `orbitdesk_list_google_tasks`, `orbitdesk_create_google_task`, `orbitdesk_complete_google_task`, `orbitdesk_search_drive`, `orbitdesk_read_doc`, `orbitdesk_create_doc`, `orbitdesk_read_sheet`, `orbitdesk_append_sheet_row`, `orbitdesk_search_contacts`, `orbitdesk_read_slides`.
+- **Live parity tools (8):** `gmail_list_live`, `gmail_read_live`, `gmail_read_attachment`, `classroom_list_live`, `calendar_list_events_live`, `calendar_upsert_event_live`, `schedule_task_list`, `schedule_task_create`.
 - **Intentionally absent:** `send_email` / `draft.send` (human approval required inside OrbitDesk).
 
 ---
@@ -259,9 +260,9 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v3.0.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.0) download):**
-   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.0) (built with R8 minification & resource shrinking on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
-   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 session recovery (`versionName "3.0.0"`, `versionCode 8`), Android App Links support (`/.well-known/assetlinks.json`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
+1. **Android APK ([`v3.0.1`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.1) download):**
+   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.0.1) (built with R8 minification & resource shrinking on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets, Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 session recovery (`versionName "3.0.1"`, `versionCode 9`), Android App Links support (`/.well-known/assetlinks.json`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
    - **Signed Release Secrets (required for `v*` tag releases):** Configure these 4 repository secrets in GitHub Settings → Secrets and variables → Actions (tagged releases fail loudly if any are missing; `workflow_dispatch` builds an unsigned verification APK when unset):
      - `ANDROID_RELEASE_KEYSTORE_B64` — Base64-encoded release `.jks` keystore (decoded to `$RUNNER_TEMP` and deleted in an `if: always()` step).
      - `ORBITDESK_KEYSTORE_PASSWORD` — Keystore password.
@@ -276,10 +277,10 @@ OrbitDesk offers **two ways** to run cleanly on your phone:
 
 ```sh
 npm run typecheck    # 0 errors
-npm test             # 36/36 files, 340/340 passed
+npm test             # 43/43 files, 444/444 passed
 npm run build        # Apps Script + web bundle (0 secret/edge/demo leaks)
-npm run build:edge   # Cloudflare Workers + Node edge server (1094.8 KiB / 271.2 KiB gz)
-npm run test:browser # 42/42 Playwright tests passed in 38.9s
+npm run build:edge   # Cloudflare Workers + Node edge server (1262.8 KiB / 318.4 KiB gz)
+npm run test:browser # 58/58 Playwright tests passed in 44.8s
 ```
 
 ---

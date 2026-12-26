@@ -17,26 +17,33 @@ function runBump(args: string[]) {
 }
 
 describe('scripts/bump-version.mjs', () => {
-  it('prints atomic dry-run plan for all 4 version files without mutating them', () => {
+  it('prints atomic dry-run plan for all 6 version files without mutating them', () => {
     const pkgBefore = readFileSync(resolve(ROOT, 'package.json'), 'utf8');
     const workerBefore = readFileSync(resolve(ROOT, 'src/edge/worker.ts'), 'utf8');
+    const remoteBefore = readFileSync(resolve(ROOT, 'src/mcp/remote.ts'), 'utf8');
     const gradleBefore = readFileSync(resolve(ROOT, 'android/app/build.gradle'), 'utf8');
+    const deployDocBefore = readFileSync(resolve(ROOT, 'docs/deploy-cloudflare-free.md'), 'utf8');
     const readmeBefore = readFileSync(resolve(ROOT, 'README.md'), 'utf8');
 
-    const output = runBump(['3.0.0', '8', '--dry-run']);
+    const output = runBump(['3.0.1', '9', '--dry-run']);
 
     expect(output).toContain('[dry-run]');
     expect(output).toContain('package.json');
     expect(output).toContain('src/edge/worker.ts');
     expect(output).toContain('EDGE_VERSION');
+    expect(output).toContain('src/mcp/remote.ts');
+    expect(output).toContain('REMOTE_SERVER_INFO.version');
     expect(output).toContain('android/app/build.gradle');
     expect(output).toContain('versionCode');
-    expect(output).toContain('3.0.0');
+    expect(output).toContain('docs/deploy-cloudflare-free.md');
+    expect(output).toContain('3.0.1');
     expect(output).toContain('README.md');
 
     expect(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).toBe(pkgBefore);
     expect(readFileSync(resolve(ROOT, 'src/edge/worker.ts'), 'utf8')).toBe(workerBefore);
+    expect(readFileSync(resolve(ROOT, 'src/mcp/remote.ts'), 'utf8')).toBe(remoteBefore);
     expect(readFileSync(resolve(ROOT, 'android/app/build.gradle'), 'utf8')).toBe(gradleBefore);
+    expect(readFileSync(resolve(ROOT, 'docs/deploy-cloudflare-free.md'), 'utf8')).toBe(deployDocBefore);
     expect(readFileSync(resolve(ROOT, 'README.md'), 'utf8')).toBe(readmeBefore);
   });
 
@@ -68,6 +75,10 @@ describe('wrangler.template.toml', () => {
     expect(toml).toContain('wrangler secret put ORBITDESK_MASTER_KEY');
     expect(toml).toContain('wrangler secret put GOOGLE_CLIENT_ID');
     expect(toml).toContain('wrangler secret put GOOGLE_CLIENT_SECRET');
+    expect(toml).toContain('# ANDROID_PACKAGE_NAME = "com.orbitdesk.app"');
+    expect(toml).toContain('# ANDROID_APP_CERT_SHA256 =');
+    expect(toml).toContain('wrangler secret put ZOHO_CLIENT_ID');
+    expect(toml).toContain('wrangler secret put ZOHO_CLIENT_SECRET');
 
     // No real UUID database IDs anywhere
     expect(toml).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);

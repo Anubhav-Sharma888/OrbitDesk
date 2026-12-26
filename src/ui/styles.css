@@ -1316,7 +1316,13 @@ a:hover { text-decoration: underline; }
 }
 .field textarea { resize: vertical; line-height: 1.55; }
 .field input::placeholder, .field textarea::placeholder { color: var(--subtle); }
-.field select { cursor: pointer; }
+.field select {
+  cursor: pointer;
+  padding-right: 32px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
 .form-stack { display: flex; flex-direction: column; gap: 13px; }
 .form-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .due-editor { display: flex; flex-direction: column; gap: 12px; }
@@ -1485,6 +1491,7 @@ a:hover { text-decoration: underline; }
   min-width: 0;
   display: flex;
   align-items: center;
+  overflow: hidden;
 }
 .account-access-scroll {
   display: flex;
@@ -1492,7 +1499,7 @@ a:hover { text-decoration: underline; }
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 2px 20px 2px 0;
+  padding: 2px 24px 2px 0;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -1503,9 +1510,10 @@ a:hover { text-decoration: underline; }
   top: 0;
   right: 0;
   bottom: 0;
-  width: 24px;
+  width: 28px;
+  z-index: 2;
   pointer-events: none;
-  box-shadow: inset -18px 0 12px -10px var(--bg);
+  box-shadow: inset -22px 0 14px -8px var(--bg);
 }
 .account-access-pinned {
   display: inline-flex;
@@ -2913,10 +2921,14 @@ a:hover { text-decoration: underline; }
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--border);
   padding-bottom: 10px;
+  max-width: 100%;
 }
+.settings-subtabs::-webkit-scrollbar { display: none; }
 .settings-subtab {
   min-height: 40px;
   padding: 7px 14px;
@@ -2926,6 +2938,8 @@ a:hover { text-decoration: underline; }
   color: var(--muted);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
 }
 .settings-subtab:hover {
@@ -3209,6 +3223,7 @@ a:hover { text-decoration: underline; }
 }
 @media (max-width: 640px) {
   .tz-input-row { flex-direction: column; align-items: stretch; }
+  .tz-input-row .field { flex: 0 0 auto; }
   .tz-device-btn { width: 100%; }
   .spend-alert-actions { width: 100%; }
   .spend-alert-actions .button { flex: 1; }
@@ -3313,12 +3328,21 @@ a:hover { text-decoration: underline; }
 .haven-rail {
   display: none;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
-  padding: 18px 14px calc(18px + env(safe-area-inset-bottom));
+  padding: 16px 14px calc(14px + env(safe-area-inset-bottom));
   min-width: 0;
+  overflow: hidden;
+}
+.haven-rail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
 }
 .haven-rail-brand {
   display: flex;
@@ -3559,7 +3583,8 @@ a:hover { text-decoration: underline; }
 }
 
 .haven-rail-footer {
-  margin-top: auto;
+  flex: 0 0 auto;
+  margin-top: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3838,6 +3863,16 @@ a:hover { text-decoration: underline; }
 .haven-signin-dot.dot-sage { background: var(--success); }
 
 /* Mobile Floating Rounded-Pill Bottom Navigation (< 1024px) */
+.haven-mobile-nav-skirt {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(40px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg);
+  z-index: 44;
+  pointer-events: none;
+}
 .haven-mobile-nav {
   position: fixed;
   left: 50%;
@@ -3862,6 +3897,7 @@ a:hover { text-decoration: underline; }
   flex: 1 1 0;
   min-width: 0;
   min-height: 50px;
+  margin: 0;
   border: 0;
   border-radius: var(--r-pill);
   background: transparent;
@@ -3932,16 +3968,33 @@ a:hover { text-decoration: underline; }
   .view-root {
     padding-bottom: calc(88px + env(safe-area-inset-bottom));
   }
-  .haven-layout:has(.main-chat) {
-    height: 100dvh;
-    max-height: 100dvh;
-    overflow: hidden;
-  }
-  .haven-layout:has(.main-chat) .haven-main-col,
   .shell:has(.main-chat) {
     height: 100dvh;
     max-height: 100dvh;
     min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  #offline-banner-slot {
+    flex: 0 0 auto;
+  }
+  .shell:has(#offline-banner-slot:not([hidden])) .app-topbar {
+    padding-top: 0;
+    min-height: 56px;
+  }
+  .haven-layout:has(.main-chat) {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    max-height: none;
+    overflow: hidden;
+  }
+  .haven-layout:has(.main-chat) .haven-main-col {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    max-height: none;
     overflow: hidden;
   }
   .main-chat,
@@ -4016,8 +4069,12 @@ a:hover { text-decoration: underline; }
     right: 0;
     bottom: 2px;
     width: 28px;
+    z-index: 2;
     pointer-events: none;
     box-shadow: inset -20px 0 14px -10px var(--bg);
+  }
+  .shell.is-chat .agent-status-pill.is-demo {
+    display: none;
   }
   .starter-chips {
     flex-wrap: nowrap;
@@ -4065,7 +4122,7 @@ a:hover { text-decoration: underline; }
     gap: 8px;
   }
   .haven-signin-art {
-    height: 100px;
+    height: 82px;
     margin-bottom: 0;
   }
   .haven-signin-center {
@@ -4110,16 +4167,56 @@ a:hover { text-decoration: underline; }
 @media (max-width: 420px) {
   .haven-mobile-nav {
     width: calc(100vw - 14px);
-    padding: 4px;
-    gap: 1px;
+    padding: 4px 5px;
+    gap: 2px;
   }
   .haven-mobile-nav-item {
     padding: 5px 2px;
     font-size: 11px;
     gap: 2px;
   }
-  .haven-mobile-nav-item.active {
-    padding: 5px 3px;
+  .settings-subtab {
+    padding: 6px 11px;
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 400px) {
+  .app-topbar {
+    gap: 4px;
+    padding-left: max(8px, env(safe-area-inset-left));
+    padding-right: max(8px, env(safe-area-inset-right));
+  }
+  .app-topbar-left {
+    gap: 4px;
+  }
+  .app-topbar-right {
+    gap: 4px;
+  }
+  .topbar-brand {
+    gap: 5px;
+    padding: 4px;
+    min-width: 0;
+  }
+  .topbar-orb {
+    width: 24px;
+    height: 24px;
+  }
+  .topbar-brand-name {
+    font-size: 14px;
+    letter-spacing: -0.25px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar-icon-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .topbar-new-btn {
+    min-height: 38px;
+    padding: 6px 9px;
+    font-size: 12px;
+    gap: 3px;
   }
 }
 
@@ -4136,7 +4233,8 @@ a:hover { text-decoration: underline; }
     top: 0;
     height: 100dvh;
   }
-  .haven-mobile-nav {
+  .haven-mobile-nav,
+  .haven-mobile-nav-skirt {
     display: none;
   }
   .haven-main-col {
@@ -4392,7 +4490,7 @@ a:hover { text-decoration: underline; }
   justify-content: center;
   gap: 8px;
   min-height: 32px;
-  padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left));
+  padding: calc(8px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left));
   background: var(--warn-bg);
   color: var(--warn-fg);
   border-bottom: 1px solid var(--warn-line);
@@ -4418,8 +4516,8 @@ a:hover { text-decoration: underline; }
 }
 
 .voice-mic-btn {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: var(--r-pill);
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -4608,6 +4706,50 @@ a:hover { text-decoration: underline; }
   gap: 10px;
   flex-wrap: wrap;
   padding-top: 2px;
+}
+.auth-legal-links {
+  justify-content: center;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+}
+.self-host-details {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.self-host-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--subtle);
+  list-style: none;
+  user-select: none;
+}
+.self-host-summary::-webkit-details-marker {
+  display: none;
+}
+.self-host-summary:hover {
+  color: var(--text);
+}
+.self-host-copy {
+  margin: 4px 0 0;
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.vault-intro-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .setup-legal-link {
   display: inline-flex;
