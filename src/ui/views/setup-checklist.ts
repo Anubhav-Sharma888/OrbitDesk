@@ -18,6 +18,7 @@ export interface SetupChecklistContext {
   privacyPath?: string;
   termsPath?: string;
   onTogglePush?: (enable: boolean) => void | Promise<unknown>;
+  onSendTestPush?: () => void | Promise<unknown>;
   onDeleteAllData?: () => void | Promise<unknown>;
 }
 
@@ -314,6 +315,22 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
   });
   pushWrap.append(pushCopy, pushInput);
   section.append(pushWrap);
+
+  if (ctx.pushEnabled && ctx.onSendTestPush) {
+    const testRow = el('div', 'setup-push-test-row');
+    const testBtn = el('button', 'button secondary', 'Send test alert');
+    testBtn.type = 'button';
+    testBtn.dataset.testid = 'send-test-push-btn';
+    testBtn.disabled = Boolean(ctx.pushBusy);
+    testBtn.addEventListener('click', () => {
+      void ctx.onSendTestPush?.();
+    });
+    testRow.append(
+      el('span', 'small muted', 'Verify browser push delivery right now.'),
+      testBtn
+    );
+    section.append(testRow);
+  }
 
   // .edu / Google Workspace admin_policy_enforced collapsible troubleshooting tip card
   const adminCard = el('details', 'admin-policy-card');

@@ -95,6 +95,9 @@ export interface EdgeEnv {
  MAX_BETA_TENANTS?: string;
  ANDROID_APP_CERT_SHA256?: string;
  ANDROID_PACKAGE_NAME?: string;
+ VAPID_PUBLIC_KEY?: string;
+ VAPID_PRIVATE_KEY?: string;
+ VAPID_SUBJECT?: string;
 }
 
 export interface TenantContext {

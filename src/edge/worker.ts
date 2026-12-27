@@ -150,13 +150,15 @@ import {
   removePushSubscription,
   savePushSubscription,
 } from './push.js';
+import { getVapidConfig, sendPushToTenant } from './push-send.js';
+import { checkRateLimit } from './oauth/crypto.js';
 import type { EdgeEnv, GoogleGrantRecord, TenantContext } from './types.js';
 
 export { buildQuarantineDigestRequest };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '3.1.0';
+const EDGE_VERSION = '3.2.0';
 const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB
 const ACCOUNT_DELETE_REVOKE_TIMEOUT_MS = 4000;
 const MAX_CRON_TENANTS = 25;
@@ -380,7 +382,9 @@ function resolveEffectiveProvider(
 function scrubKey(text: string, env: EdgeEnv, tenantAiKeys?: TenantAiKeyMap): string {
   const secretKeys = new Set<string>([
     env.GOOGLE_CLIENT_SECRET,
+    env.ZOHO_CLIENT_SECRET,
     env.ORBITDESK_MASTER_KEY,
+    env.VAPID_PRIVATE_KEY,
   ].filter((v): v is string => typeof v === 'string' && v.length >= 6));
   for (const id of PROVIDER_IDS) {
     for (const k of resolveEnvProviderKey(env, id).apiKeys) {
@@ -4471,9 +4475,12 @@ async function handlePushStatusRoute(
   }
   const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
   const subs = listPushSubscriptions(store);
+  const vapid = getVapidConfig(env);
   return jsonResp({
     ok: true,
     value: {
+      vapidConfigured: Boolean(vapid),
+      ...(vapid ? { vapidPublicKey: vapid.publicKey } : {}),
       hasPushSubscription: subs.length > 0,
       pushSubscriptionCount: subs.length,
       subscriptions: subs.map(s => ({
@@ -4482,6 +4489,82 @@ async function handlePushStatusRoute(
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
       })),
+    },
+  });
+}
+
+async function handlePushTestRoute(
+  request: Request,
+  env: EdgeEnv,
+  options: EdgeWorkerOptions
+): Promise<Response> {
+  const nowFn = options.now ?? Date.now;
+  const nowMs = nowFn();
+  const clock = nowClock(nowFn);
+  const auth = await resolveSessionAuth(request, env, nowMs);
+  if (!auth) {
+    return jsonResp(
+      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to send a test push.' } },
+      401
+    );
+  }
+  if (!isFirstPartyHumanAuth(auth)) {
+    return jsonResp(
+      { ok: false, error: { code: 'MCP_TOKEN_FORBIDDEN', message: 'Dynamic MCP/Bearer tokens cannot trigger push notifications.' } },
+      403
+    );
+  }
+  if (auth.source === 'cookie' && !isSameOriginPost(request, env)) {
+    return jsonResp(
+      { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site push test requests are blocked.' } },
+      403
+    );
+  }
+  const rl = await checkRateLimit(env, `push:test:${auth.tenant.tenantId}`, 10, 3600_000, nowMs);
+  if (!rl.allowed) {
+    return jsonResp(
+      { ok: false, error: { code: 'RATE_LIMITED', message: 'Too many test push notifications. Try again later.' } },
+      429,
+      { 'Retry-After': String(rl.retryAfterSeconds) }
+    );
+  }
+
+  const vapid = getVapidConfig(env);
+  if (!vapid) {
+    return jsonResp(
+      {
+        ok: false,
+        error: {
+          code: 'SETUP_REQUIRED',
+          message: 'Web Push VAPID keys are not configured on this server yet. Run `node scripts/generate-vapid.mjs` and upload VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY.',
+        },
+      },
+      400
+    );
+  }
+
+  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
+  const summary = await sendPushToTenant(
+    store,
+    clock,
+    env,
+    {
+      title: 'OrbitDesk Push Active',
+      body: 'Browser push alerts are configured and working on this device.',
+      url: '/',
+      tag: 'orbitdesk-push-test',
+      urgency: 'normal',
+    },
+    { fetchImpl: options.fetchImpl, now: nowFn }
+  );
+  if (store.isDirty()) await store.flush();
+  const remaining = listPushSubscriptions(store);
+  return jsonResp({
+    ok: true,
+    value: {
+      ...summary,
+      hasPushSubscription: remaining.length > 0,
+      pushSubscriptionCount: remaining.length,
     },
   });
 }
@@ -4662,7 +4745,7 @@ export async function handleEdgeRequest(
     return handleAccountDeleteRoute(request, env, options);
   }
 
-  // Web Push VAPID device subscription CRUD (strictly first-party human auth + SSRF-guarded)
+  // Web Push VAPID device subscription CRUD & delivery test (strictly first-party human auth + SSRF-guarded)
   if (path === '/api/push/status' && method === 'GET') {
     return handlePushStatusRoute(request, env, options);
   }
@@ -4671,6 +4754,9 @@ export async function handleEdgeRequest(
   }
   if (path === '/api/push/subscribe' && method === 'DELETE') {
     return handlePushUnsubscribeRoute(request, env, options);
+  }
+  if (path === '/api/push/test' && method === 'POST') {
+    return handlePushTestRoute(request, env, options);
   }
 
   return jsonResp({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
@@ -4825,10 +4911,11 @@ export async function handleEdgeScheduled(
               true,
               routine.allowCalendarWrite === true
             );
+            const summaryPreview = scrubKey(agentRes.assistantMessage.text, env, tenantAiKeys).slice(0, 280);
             recordRoutineOutcome(store, clock, routine.id, {
               dateKey,
               status: 'success',
-              summary: scrubKey(agentRes.assistantMessage.text, env, tenantAiKeys).slice(0, 280),
+              summary: summaryPreview,
               conversationId,
             });
             addActivity(store, clock, ids, {
@@ -4836,6 +4923,24 @@ export async function handleEdgeScheduled(
               status: 'success',
               message: `Ran scheduled routine "${routine.title}".`,
             });
+            if (getVapidConfig(env) && cronSubrequestsUsed < MAX_CRON_SUBREQUESTS - 1) {
+              await sendPushToTenant(
+                store,
+                clock,
+                env,
+                {
+                  title: `Routine: ${routine.title}`,
+                  body: summaryPreview || 'Scheduled task finished cleanly.',
+                  url: '/',
+                  tag: `routine-${routine.id}`,
+                },
+                {
+                  fetchImpl: cronBudgetedFetch,
+                  now: options.now,
+                  maxDevices: Math.max(1, MAX_CRON_SUBREQUESTS - cronSubrequestsUsed),
+                }
+              );
+            }
           } catch (err) {
             const errMsg = scrubKey(err instanceof Error ? err.message : 'Scheduled routine failed.', env, tenantAiKeys).slice(0, 280);
             recordRoutineOutcome(store, clock, routine.id, {
@@ -4855,6 +4960,52 @@ export async function handleEdgeScheduled(
       } else {
         const result = await syncTenantAsync(env, row.tenant_id, store, clock, ids, cronBudgetedOptions);
         warnings.push(...result.warnings);
+        if (getVapidConfig(env) && cronSubrequestsUsed < MAX_CRON_SUBREQUESTS - 1) {
+          const todayKey = localDateKeyAndClock(clock.now(), settings.timeZone).dateKey;
+          const digestMeta = store.get<{ lastSentDateKey?: string }>('ai_usage_meta', 'push_daily_digest');
+          if (digestMeta?.data?.lastSentDateKey !== todayKey) {
+            const pendingDrafts = store
+              .list<ReplyDraft>('drafts')
+              .filter(r => r.data.status === 'draft').length;
+            const dueToday = store
+              .list<Task>('tasks')
+              .filter(
+                r =>
+                  r.data.status === 'open' &&
+                  r.data.officialDue?.kind === 'date' &&
+                  r.data.officialDue.date <= todayKey
+              ).length;
+            if (pendingDrafts > 0 || dueToday > 0) {
+              const parts: string[] = [];
+              if (dueToday > 0) parts.push(`${dueToday} deadline${dueToday === 1 ? '' : 's'} due`);
+              if (pendingDrafts > 0) parts.push(`${pendingDrafts} draft${pendingDrafts === 1 ? '' : 's'} awaiting approval`);
+              const pushRes = await sendPushToTenant(
+                store,
+                clock,
+                env,
+                {
+                  title: 'OrbitDesk Daily Heads-Up',
+                  body: `${parts.join(' · ')}. Open OrbitDesk to review.`,
+                  url: '/',
+                  tag: `daily-digest-${todayKey}`,
+                },
+                {
+                  fetchImpl: cronBudgetedFetch,
+                  now: options.now,
+                  maxDevices: Math.max(1, MAX_CRON_SUBREQUESTS - cronSubrequestsUsed),
+                }
+              );
+              if (pushRes.delivered > 0) {
+                store.put(
+                  'ai_usage_meta',
+                  'push_daily_digest',
+                  { lastSentDateKey: todayKey },
+                  digestMeta?.version ?? null
+                );
+              }
+            }
+          }
+        }
       }
 
       if (store.isDirty()) await store.flush();

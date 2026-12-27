@@ -779,6 +779,25 @@
 .setup-push-toggle {
   margin: 0;
 }
+.setup-push-test-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-low);
+}
+@media (max-width: 420px) {
+  .swr-sync-badge {
+    padding: 4px 7px;
+  }
+  .swr-sync-label {
+    display: none;
+  }
+}
 
 .admin-policy-card {
   border: 1px solid var(--warn-line);

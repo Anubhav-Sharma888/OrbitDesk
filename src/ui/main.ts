@@ -953,6 +953,46 @@ async function handleTogglePush(enable: boolean) {
   }
 }
 
+async function handleSendTestPush(): Promise<void> {
+  const s = state;
+  if (!s || s.app.mode === 'demo') {
+    showToast('Test push alerts are available on live OrbitDesk deployments.');
+    return;
+  }
+  pushBusy = true;
+  render();
+  try {
+    const res = await fetch('/api/push/test', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: buildEdgeAuthHeaders({ 'content-type': 'application/json' }),
+    });
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      value?: { delivered?: number; attempted?: number; removedGone?: number };
+      error?: { message?: string };
+    } | null;
+    if (!res.ok || !data?.ok) {
+      showToast(data?.error?.message || `Test push failed (HTTP ${res.status}).`);
+      return;
+    }
+    const delivered = data.value?.delivered ?? 0;
+    const attempted = data.value?.attempted ?? 0;
+    if (delivered > 0) {
+      showToast(`Test notification sent to ${delivered} device${delivered === 1 ? '' : 's'}.`);
+    } else if (attempted === 0) {
+      showToast('No subscribed push devices found. Toggle Push Notifications off and back on.');
+    } else {
+      showToast('Push service rejected the test notification. Try re-enabling Push Notifications.');
+    }
+  } catch (err) {
+    showToast(err instanceof Error && err.message ? err.message : 'Could not send test notification.');
+  } finally {
+    pushBusy = false;
+    render();
+  }
+}
+
 async function handleDeleteAllData(): Promise<void> {
   const s = state;
   if (!s || s.app.mode === 'demo') {
@@ -3086,11 +3126,12 @@ function render() {
 
   const topRight = el('div', 'app-topbar-right');
   if (swrSyncing) {
-    const syncingBadge = el('span', 'badge');
+    const syncingBadge = el('span', 'badge swr-sync-badge');
     syncingBadge.dataset.testid = 'swr-syncing-indicator';
     syncingBadge.setAttribute('role', 'status');
     syncingBadge.setAttribute('aria-live', 'polite');
-    add(syncingBadge, el('span', 'sync-dot amber'), el('span', '', 'Syncing…'));
+    syncingBadge.setAttribute('aria-label', 'Syncing workspace');
+    add(syncingBadge, el('span', 'sync-dot amber'), el('span', 'swr-sync-label', 'Syncing…'));
     topRight.append(syncingBadge);
   }
   const newChatBtn = button('', createQuickConversation, 'topbar-new-btn', 'New chat');
@@ -8158,6 +8199,7 @@ function settings(host: HTMLElement) {
     privacyPath: '/privacy',
     termsPath: '/terms',
     onTogglePush: handleTogglePush,
+    onSendTestPush: handleSendTestPush,
     onDeleteAllData: handleDeleteAllData,
   });
   panelHost.append(checklistCard);

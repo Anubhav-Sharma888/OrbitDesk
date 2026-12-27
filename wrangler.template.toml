@@ -53,6 +53,11 @@ OWNER_EMAIL = "REPLACE_WITH_YOUR_EMAIL@example.com"
 #   npx wrangler secret put ZOHO_CLIENT_ID
 #   npx wrangler secret put ZOHO_CLIENT_SECRET
 #
+# Optional Web Push VAPID keys (free browser/PWA alerts; generate via `node scripts/generate-vapid.mjs`):
+#   npx wrangler secret put VAPID_PUBLIC_KEY        # 65-byte uncompressed P-256 public key (base64url)
+#   npx wrangler secret put VAPID_PRIVATE_KEY       # 32-byte P-256 private scalar (base64url)
+#   npx wrangler secret put VAPID_SUBJECT           # e.g. "mailto:you@example.com"
+#
 # Optional server-level BYOK AI keys (per-user keys can also be saved in Settings -> Encrypted Vault):
 #   npx wrangler secret put GEMINI_API_KEY
 #   npx wrangler secret put GEMINI_API_KEYS         # comma-separated pool for 429/503 failover

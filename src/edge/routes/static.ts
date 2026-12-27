@@ -9,7 +9,7 @@ import type { EdgeEnv } from '../types.js';
 const BOOT_JS =
   "(function(){try{var t=localStorage.getItem('orbitdesk_theme');var mode=(t==='dark'||t==='light')?t:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=mode;var m=document.querySelector('meta[name=\"theme-color\"]');if(m)m.setAttribute('content',mode==='dark'?'#0F1616':'#F3F6F5');if(window.OrbitDeskNative&&typeof window.OrbitDeskNative.setThemeMode==='function'){window.OrbitDeskNative.setThemeMode(mode);}}catch(e){document.documentElement.dataset.theme='light';}})();";
 
-const SW_JS = buildOfflineSafeServiceWorker('orbitdesk-shell-v4');
+const SW_JS = buildOfflineSafeServiceWorker('orbitdesk-shell-v5');
 
 const DEFAULT_FALLBACK_HTML =
   '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OrbitDesk Edge</title><body style="background:#0a0d16;color:#f5f7ff;font-family:system-ui,sans-serif;padding:40px"><h1>OrbitDesk Edge</h1><p>Build with <code>npm run build:edge</code> to embed the v3 Living Orbit UI.</p><p><a href="/oauth/login" style="color:#10e8b8">Sign in with Google</a></p></body></html>';

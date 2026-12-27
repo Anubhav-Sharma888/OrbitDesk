@@ -368,17 +368,18 @@ export function buildAssetLinksJson(
   ];
 }
 
-export function buildOfflineSafeServiceWorker(cacheVersion = 'orbitdesk-shell-v4'): string {
+export function buildOfflineSafeServiceWorker(cacheVersion = 'orbitdesk-shell-v5'): string {
   const safeVersion =
     typeof cacheVersion === 'string' && /^[-A-Za-z0-9._]{1,80}$/.test(cacheVersion.trim())
       ? cacheVersion.trim()
-      : 'orbitdesk-shell-v4';
+      : 'orbitdesk-shell-v5';
   const precacheList = ['/', '/boot.js', '/icon.svg', '/manifest.webmanifest'];
   return [
     `const CACHE=${JSON.stringify(safeVersion)};`,
     `const SHELL_PATHS=new Set(${JSON.stringify(precacheList)});`,
     `const PRECACHE_URLS=${JSON.stringify(precacheList)};`,
     'function isBypassPath(p){return p.startsWith("/api/")||p==="/api"||p.startsWith("/oauth/")||p==="/oauth"||p==="/mcp"||p.startsWith("/mcp/");}',
+    'function safeTargetUrl(raw){if(typeof raw==="string"&&raw.startsWith("/")&&!raw.startsWith("//"))return raw;return "/";}',
     'self.addEventListener("install",e=>{',
     '  e.waitUntil(caches.open(CACHE).then(c=>Promise.all(PRECACHE_URLS.map(u=>fetch(u,{credentials:"same-origin"}).then(r=>{if(r&&r.ok)return c.put(u,r.clone());}).catch(()=>undefined)))).then(()=>self.skipWaiting()));',
     '});',
@@ -406,6 +407,23 @@ export function buildOfflineSafeServiceWorker(cacheVersion = 'orbitdesk-shell-v4
     '    if(isNav)return new Response("OrbitDesk is offline. Reconnect to load your workspace.",{status:503,headers:{"content-type":"text/plain; charset=utf-8"}});',
     '    return new Response("",{status:503,statusText:"Offline"});',
     '  })));',
+    '});',
+    'self.addEventListener("push",e=>{',
+    '  let data={title:"OrbitDesk",body:"You have a new workspace update.",url:"/",tag:"orbitdesk-alert"};',
+    '  try{if(e.data){const parsed=e.data.json();if(parsed&&typeof parsed==="object"){if(typeof parsed.title==="string"&&parsed.title.trim())data.title=parsed.title.trim().slice(0,120);if(typeof parsed.body==="string")data.body=parsed.body.trim().slice(0,400);data.url=safeTargetUrl(parsed.url);if(typeof parsed.tag==="string"&&parsed.tag.trim())data.tag=parsed.tag.trim().slice(0,80);}}}catch{try{if(e.data){const txt=e.data.text();if(txt)data.body=String(txt).slice(0,400);}}catch{}}',
+    '  if(self.registration&&typeof self.registration.showNotification==="function"){',
+    '    e.waitUntil(self.registration.showNotification(data.title,{body:data.body,icon:"/icon.svg",badge:"/icon.svg",tag:data.tag,data:{url:data.url}}));',
+    '  }',
+    '});',
+    'self.addEventListener("notificationclick",e=>{',
+    '  if(e.notification&&typeof e.notification.close==="function")e.notification.close();',
+    '  const targetPath=safeTargetUrl(e.notification&&e.notification.data&&e.notification.data.url);',
+    '  const targetUrl=new URL(targetPath,self.location.origin).href;',
+    '  e.waitUntil(self.clients.matchAll({type:"window",includeUncontrolled:true}).then(list=>{',
+    '    for(const client of list){if(client&&typeof client.focus==="function"){if(typeof client.navigate==="function"&&client.url!==targetUrl)client.navigate(targetUrl).catch(()=>{});return client.focus();}}',
+    '    if(typeof self.clients.openWindow==="function")return self.clients.openWindow(targetUrl);',
+    '    return undefined;',
+    '  }));',
     '});',
   ].join('\n');
 }

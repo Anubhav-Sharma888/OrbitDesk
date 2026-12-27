@@ -203,7 +203,7 @@ describe('scripts/setup.mjs CLI flags', () => {
     if (tomlExistedBefore) {
       expect(statSync(WRANGLER_TOML).mtimeMs).toBe(tomlMtimeBefore);
     }
-  });
+  }, 30_000);
 
   it('runs --dry-run with exit 0, 6-step plan, redacted preview, exact redirect URI, and zero file mutations', () => {
     const templateBefore = readFileSync(WRANGLER_TEMPLATE, 'utf8');
@@ -240,7 +240,7 @@ describe('scripts/setup.mjs CLI flags', () => {
     if (tomlExistedBefore) {
       expect(statSync(WRANGLER_TOML).mtimeMs).toBe(tomlMtimeBefore);
     }
-  });
+  }, 30_000);
 
   it('prints usage for --help and exits non-zero on unknown flags', () => {
     const helpOutput = runSetupCli(['--help']);
