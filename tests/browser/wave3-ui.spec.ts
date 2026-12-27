@@ -409,17 +409,18 @@ test('v301MobileOfflineNoFootnoteClipHitBoxesMic44AndDemoDedupe', async ({ page,
   expect(navOverlaps).toEqual([]);
   await expect(page.locator('.haven-mobile-nav-skirt')).toBeAttached();
 
-  // Offline banner does not clip chat footnote behind floating pill dock
+  // Offline banner does not clip composer behind floating pill dock (redundant .chat-hint removed in v4.0)
   await page.evaluate(() => {
     window.dispatchEvent(new Event('offline'));
   });
   await expect(page.getByTestId('offline-banner')).toBeVisible();
+  await expect(page.locator('.chat-hint')).toHaveCount(0);
   const clipCheck = await page.evaluate(() => {
-    const hint = document.querySelector('.chat-hint')?.getBoundingClientRect();
+    const compose = document.querySelector('.chat-compose')?.getBoundingClientRect();
     const nav = document.querySelector('.haven-mobile-nav')?.getBoundingClientRect();
-    return { hintBottom: hint?.bottom ?? 9999, navTop: nav?.top ?? 0 };
+    return { composeBottom: compose?.bottom ?? 9999, navTop: nav?.top ?? 0 };
   });
-  expect(clipCheck.hintBottom).toBeLessThanOrEqual(clipCheck.navTop + 1);
+  expect(clipCheck.composeBottom).toBeLessThanOrEqual(clipCheck.navTop + 1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

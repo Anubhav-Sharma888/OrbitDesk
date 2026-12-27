@@ -112,13 +112,12 @@ async function openChatByTitle(page: import('@playwright/test').Page, title = 'W
 }
 
 async function openAccountsView(page: import('@playwright/test').Page) {
-  const railBtn = page.locator('.haven-rail').getByRole('button', { name: 'Accounts & Apps', exact: true });
+  const railBtn = page.locator('.haven-rail').getByRole('button', { name: 'Accounts', exact: true });
   if (await railBtn.isVisible()) {
     await railBtn.click();
     return;
   }
-  await page.getByRole('button', { name: 'Open menu', exact: true }).click();
-  await page.getByTestId('chat-drawer').getByRole('button', { name: 'Accounts & Apps', exact: true }).click();
+  await page.locator('.haven-mobile-nav').getByRole('button', { name: 'Accounts', exact: true }).click();
 }
 
 test('confirmAgentActionCardsApproveDismissAndCalendarOptIn', async ({ page, context }) => {

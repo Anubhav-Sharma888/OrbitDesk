@@ -1,7 +1,11 @@
-/* OrbitDesk — Haven v3.0 Design System
+/* OrbitDesk — Haven v4.0 Design System
    Morning Mist (#F3F6F5) in light mode + Deep Fjord (#0F1616) in dark mode.
    Zero CSS gradients, zero neon glows. Calm diffuse whisper shadows & semantic pastels.
    Plus Jakarta Sans (display/headlines) + DM Sans (UI/body) + JetBrains Mono (metadata & timestamps). */
+
+:root {
+  font-size: 16px;
+}
 
 :root,
 [data-theme="light"] {
@@ -12,6 +16,15 @@
   --font-headline: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+
+  /* 7-Step Rem Type Scale (:root = 16px; body = var(--text-base) = 14px) */
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+  --text-display: clamp(1.625rem, 4.2vw, 2.375rem);
 
   /* Deterministic Account Pigments */
   --acct-0: #466AE0;
@@ -93,9 +106,10 @@
   --text: #142624;
   --muted: #4C6360;
   --subtle: #516764;
-  --outline: #8EA19E;
-  --border: #DCE5E2;
+  --outline: #829692;
+  --border: #D1DDD9;
   --border-strong: #C4D2CE;
+  --input-border: #829692;
 
   --hero-bg: #FFFFFF;
   --ai-card-bg: #FFFFFF;
@@ -122,7 +136,6 @@
   font-family: var(--font-body);
   font-synthesis: none;
   line-height: 1.5;
-  font-size: 14px;
   background: var(--bg);
   color: var(--text);
 }
@@ -208,9 +221,10 @@
   --text: #E8F1EF;
   --muted: #9BB2AE;
   --subtle: #829A96;
-  --outline: #556C69;
-  --border: #263534;
+  --outline: #5C7471;
+  --border: #2B3D3C;
   --border-strong: #384B4A;
+  --input-border: #5C7471;
 
   --hero-bg: #172121;
   --ai-card-bg: #172121;
@@ -218,9 +232,9 @@
   --canvas-glow: none;
 
   --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.24);
-  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.26), 0 1px 2px rgba(0, 0, 0, 0.18);
+  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.26), 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(232, 241, 239, 0.07);
   --shadow-hero: 0 6px 24px rgba(0, 0, 0, 0.32);
-  --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.62);
-  --shadow-dock: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(232, 241, 239, 0.07);
+  --shadow-dock: 0 10px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(232, 241, 239, 0.07);
   --shadow-primary: 0 2px 8px rgba(0, 0, 0, 0.32);
 }

@@ -25,6 +25,7 @@ export interface OrbitDeskNativeBridge {
 export interface AgentStreamHandlers {
   onTrace?: (trace: AgentToolTrace | Record<string, unknown>) => void;
   onDelta?: (delta: string, raw?: Record<string, unknown>) => void;
+  onRoundReset?: (info: { round: number }) => void;
   onPendingAction?: (action: AgentPendingAction | Record<string, unknown>) => void;
   onUsage?: (usage: AiUsage | Record<string, unknown>) => void;
   onDone?: (data: Record<string, unknown>) => void;
@@ -283,18 +284,25 @@ export async function streamAgent(
 
   const bridge = getNativeBridge();
   const initialToken = bridge?.getSessionToken?.() || '';
-  let response = await sendFetch(initialToken);
-
-  if (response.status === 401 && typeof bridge?.refreshSession === 'function') {
-    let refreshedToken = '';
-    try {
-      refreshedToken = bridge.refreshSession() || '';
-    } catch {
-      refreshedToken = '';
+  let response: Response;
+  try {
+    response = await sendFetch(initialToken);
+    if (response.status === 401 && typeof bridge?.refreshSession === 'function') {
+      let refreshedToken = '';
+      try {
+        refreshedToken = bridge.refreshSession() || '';
+      } catch {
+        refreshedToken = '';
+      }
+      if (refreshedToken) {
+        response = await sendFetch(refreshedToken);
+      }
     }
-    if (refreshedToken) {
-      response = await sendFetch(refreshedToken);
+  } catch (err) {
+    if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      return { ok: false, error: { code: 'ABORTED', message: 'Stopped generating.' } };
     }
+    throw err;
   }
 
   if (response.status === 404 || response.status === 405) {
@@ -364,6 +372,18 @@ export async function streamAgent(
         handlers.onDelta?.(text, rawObj);
         break;
       }
+      case 'round_reset': {
+        accumulatedDelta = '';
+        const roundVal =
+          parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as Record<string, unknown>).round === 'number'
+            ? ((parsed as Record<string, unknown>).round as number)
+            : 1;
+        handlers.onRoundReset?.({ round: roundVal });
+        break;
+      }
       case 'pending_action': {
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const action = parsed as Record<string, unknown>;
@@ -421,6 +441,16 @@ export async function streamAgent(
       const trailing = parseSseBlock(buffer.trim());
       if (trailing) processFrame(trailing);
     }
+  } catch (err) {
+    if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      return { ok: false, error: { code: 'ABORTED', message: 'Stopped generating.' } };
+    }
+    throw err;
   } finally {
     reader.releaseLock();
   }

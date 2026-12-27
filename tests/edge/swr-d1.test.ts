@@ -3,8 +3,10 @@ import { resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EdgeD1Store } from '../../src/edge/d1-store.js';
-import type { D1Database, D1PreparedStatement, D1Result } from '../../src/edge/types.js';
-import { AppError, type Clock, type UiState } from '../../src/shared/contracts.js';
+import { SESSION_COOKIE_NAME, createSessionToken } from '../../src/edge/oauth21.js';
+import { ALL_STATE_KINDS, handleEdgeRequest } from '../../src/edge/worker.js';
+import type { D1Database, D1PreparedStatement, D1Result, EdgeEnv } from '../../src/edge/types.js';
+import { AppError, type Clock, type ConnectionView, type UiState } from '../../src/shared/contracts.js';
 import {
   UI_CACHE_KEY_PREFIX,
   UI_CACHE_MAX_ACTIVITY_ENTRIES,
@@ -257,6 +259,307 @@ describe('EdgeD1Store selective loading (real node:sqlite + 0001_init.sql)', () 
     await expect(empty.ensureKinds(['drafts'])).rejects.toMatchObject({ code: 'STORAGE_CORRUPT' });
     // Failed ensureKinds must not mark 'drafts' as loaded.
     expect(empty.metrics().loadedKinds).toEqual([]);
+  });
+
+  it('RPC state-wipe regression: ai.key.save, ai.usage.budget.save, routine.save, conversation.create, and message.append preserve ALL seeded state kinds', async () => {
+    const db = createRealSqliteD1();
+    const baseUrl = 'https://orbitdesk.example.workers.dev';
+    const ownerEmail = 'student@bmu.edu.in';
+    const tenantId = 'tenant-state-preserve';
+    const env: EdgeEnv = {
+      DB: db,
+      ORBITDESK_MODE: 'self_hosted',
+      ORBITDESK_BASE_URL: baseUrl,
+      ORBITDESK_MASTER_KEY: 'state-preserve-regression-master-key-32b!',
+      OWNER_EMAIL: ownerEmail,
+      GOOGLE_CLIENT_ID: 'gcid',
+      GOOGLE_CLIENT_SECRET: 'gsec',
+    };
+
+    await db
+      .prepare(
+        'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .bind(tenantId, ownerEmail, 'Seeded Student', fixedClock.iso(), fixedClock.iso(), fixedClock.iso())
+      .run();
+    const session = await createSessionToken(env, tenantId, undefined, fixedClock.now());
+    const cookie = `${SESSION_COOKIE_NAME}=${session.token}`;
+
+    // Seed every user-visible RecordKind in D1 before invoking selective RPC commands.
+    const seed = await EdgeD1Store.load(db, tenantId, fixedClock);
+    seed.put(
+      'settings',
+      'owner',
+      {
+        timeZone: 'Asia/Kolkata',
+        automationEnabled: false,
+        aiEnabled: true,
+        aiConsent: true,
+        accountDefaults: {},
+        retentionDays: 90,
+        aiProvider: 'gemini',
+        aiBillingTier: 'free',
+      },
+      null
+    );
+    seed.put<ConnectionView>(
+      'edge_connections',
+      'acct-1',
+      {
+        id: 'acct-1',
+        provider: 'google',
+        email: ownerEmail,
+        label: 'University',
+        status: 'active',
+        paused: false,
+        backgroundReady: true,
+        capabilities: ['mail.read', 'calendar.read', 'classroom.read'],
+      },
+      null
+    );
+    seed.put(
+      'calendars',
+      'cal:acct-1:primary',
+      {
+        connectionId: 'acct-1',
+        id: 'primary',
+        summary: 'Primary Calendar',
+        accessRole: 'owner',
+        writable: true,
+      },
+      null
+    );
+    seed.put(
+      'tasks',
+      'task-1',
+      {
+        id: 'task-1',
+        version: 1,
+        title: 'Submit Lab 5',
+        notes: 'Check rubric before uploading',
+        status: 'open',
+        kind: 'classroom',
+        officialDue: { kind: 'date', date: '2026-12-30' },
+        sourceRefs: [],
+        confidence: 'clear',
+        createdAt: fixedClock.iso(),
+        updatedAt: fixedClock.iso(),
+      },
+      null
+    );
+    seed.put(
+      'conversations',
+      'conv-1',
+      {
+        id: 'conv-1',
+        title: 'Existing Chat',
+        version: 1,
+        createdAt: fixedClock.iso(),
+        updatedAt: fixedClock.iso(),
+      },
+      null
+    );
+    seed.put(
+      'messages',
+      'msg-1',
+      {
+        id: 'msg-1',
+        conversationId: 'conv-1',
+        role: 'user',
+        text: 'What is due this week?',
+        version: 1,
+        createdAt: fixedClock.iso(),
+      },
+      null
+    );
+    seed.put(
+      'drafts',
+      'draft-1',
+      {
+        id: 'draft-1',
+        version: 1,
+        connectionId: 'acct-1',
+        sourceId: 'src-1',
+        threadId: 'th-1',
+        messageId: 'm-hdr-1',
+        references: '',
+        subject: 'Re: Lab 5 Question',
+        to: ['prof@bmu.edu.in'],
+        body: 'Hello Professor, thank you for the clarification.',
+        userContent: 'Thank you for clarifying.',
+        status: 'draft',
+        rephrased: false,
+        createdAt: fixedClock.iso(),
+        updatedAt: fixedClock.iso(),
+      },
+      null
+    );
+    seed.put(
+      'routes',
+      'route-1',
+      {
+        id: 'route-1',
+        version: 1,
+        label: 'University Assignments',
+        sourceConnectionIds: ['acct-1'],
+        priority: 10,
+        enabled: true,
+        conditions: { keyword: 'lab' },
+        decision: { mode: 'review', destinations: [{ connectionId: 'acct-1', calendarId: 'primary' }] },
+      },
+      null
+    );
+    seed.put('activity', 'act-1', { kind: 'sync.now', message: 'Initial sync complete', status: 'success', at: fixedClock.iso() }, null);
+    seed.put(
+      'sources',
+      'src-1',
+      {
+        id: 'src-1',
+        connectionId: 'acct-1',
+        type: 'gmail',
+        title: 'Lab 5 Instructions',
+        text: 'Submit Lab 5 by Dec 30.',
+        updatedAt: fixedClock.iso(),
+      },
+      null
+    );
+    seed.put(
+      'category_rules',
+      'cat-1',
+      { id: 'cat-1', phrase: 'lab 5', category: 'assignment', createdAt: fixedClock.iso() },
+      null
+    );
+    seed.put(
+      'routines',
+      'rt-existing',
+      {
+        id: 'rt-existing',
+        version: 1,
+        title: 'Existing Morning Brief',
+        prompt: 'Summarize inbox',
+        enabled: true,
+        frequency: 'daily',
+        timeOfDay: '08:00',
+        timeZone: 'Asia/Kolkata',
+        createdAt: fixedClock.iso(),
+        updatedAt: fixedClock.iso(),
+      },
+      null
+    );
+    await seed.flush();
+
+    // Ensure ALL_STATE_KINDS covers every core UiState record kind.
+    for (const requiredKind of [
+      'settings',
+      'edge_connections',
+      'calendars',
+      'tasks',
+      'conversations',
+      'messages',
+      'drafts',
+      'routes',
+      'activity',
+      'sources',
+      'category_rules',
+      'routines',
+      'ai_usage_daily',
+      'ai_usage_monthly',
+      'ai_usage_weekly',
+      'ai_usage_budget',
+      'ai_usage_meta',
+    ]) {
+      expect(ALL_STATE_KINDS).toContain(requiredKind);
+    }
+
+    const callRpc = async (type: string, requestId: string, payload: Record<string, unknown>) => {
+      const res = await handleEdgeRequest(
+        new Request(`${baseUrl}/api/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: baseUrl },
+          body: JSON.stringify({ type, requestId, payload }),
+        }),
+        env,
+        undefined,
+        { now: fixedClock.now }
+      );
+      expect(res.status).toBe(200);
+      return (await res.json()) as { ok: boolean; value?: unknown; state?: UiState; error?: { code: string; message: string } };
+    };
+
+    const assertSeededStateIntact = (state: UiState | undefined, label: string) => {
+      expect(state, `${label}: response.state must be defined`).toBeDefined();
+      expect(state!.accounts.map(a => a.id), `${label}: accounts preserved`).toContain('acct-1');
+      expect(state!.calendars.map(c => c.id), `${label}: calendars preserved`).toContain('primary');
+      expect(state!.tasks.map(t => t.id), `${label}: tasks preserved`).toContain('task-1');
+      expect(state!.drafts.map(d => d.id), `${label}: drafts preserved`).toContain('draft-1');
+      expect(state!.conversations.map(c => c.id), `${label}: conversations preserved`).toContain('conv-1');
+      expect(state!.messages.map(m => m.id), `${label}: messages preserved`).toContain('msg-1');
+      expect(state!.routes.map(r => r.id), `${label}: routes preserved`).toContain('route-1');
+      expect(state!.sources.map(s => s.id), `${label}: sources preserved`).toContain('src-1');
+      expect(state!.categoryRules?.map(r => r.id), `${label}: categoryRules preserved`).toContain('cat-1');
+      expect(state!.routines?.map(r => r.id), `${label}: routines preserved`).toContain('rt-existing');
+      expect(state!.activity.length, `${label}: activity preserved`).toBeGreaterThanOrEqual(1);
+    };
+
+    // 1. ai.key.save
+    const keySave = await callRpc('ai.key.save', 'reg-key-save', {
+      provider: 'gemini',
+      apiKeys: [['AI', 'za', 'RegressionKeyPreserve12345'].join('')],
+      tier: 'free',
+      freePlanConfirmed: true,
+    });
+    expect(keySave.ok).toBe(true);
+    assertSeededStateIntact(keySave.state, 'ai.key.save');
+    expect(keySave.state!.aiKeyMeta?.find(m => m.provider === 'gemini')?.configured).toBe(true);
+
+    // 2. ai.usage.budget.save
+    const budgetSave = await callRpc('ai.usage.budget.save', 'reg-budget-save', {
+      dailyRequestLimit: 250,
+      monthlyTokenLimit: 500_000,
+    });
+    expect(budgetSave.ok).toBe(true);
+    assertSeededStateIntact(budgetSave.state, 'ai.usage.budget.save');
+    expect(budgetSave.state!.aiUsage?.dailyRequestLimit).toBe(250);
+
+    // 3. routine.save
+    const routineSave = await callRpc('routine.save', 'reg-routine-save', {
+      title: 'Evening Digest',
+      prompt: 'List tomorrow deadlines',
+      frequency: 'daily',
+      timeOfDay: '19:30',
+      enabled: true,
+    });
+    expect(routineSave.ok).toBe(true);
+    assertSeededStateIntact(routineSave.state, 'routine.save');
+    expect(routineSave.state!.routines?.some(r => r.title === 'Evening Digest')).toBe(true);
+
+    // 4. conversation.create
+    const convCreate = await callRpc('conversation.create', 'reg-conv-create', {
+      title: 'Brand New Thread',
+    });
+    expect(convCreate.ok).toBe(true);
+    assertSeededStateIntact(convCreate.state, 'conversation.create');
+    expect(convCreate.state!.conversations.some(c => c.title === 'Brand New Thread')).toBe(true);
+
+    // 5. message.append
+    const msgAppend = await callRpc('message.append', 'reg-msg-append', {
+      conversationId: 'conv-1',
+      text: 'Follow-up question',
+    });
+    expect(msgAppend.ok).toBe(true);
+    assertSeededStateIntact(msgAppend.state, 'message.append');
+    expect(msgAppend.state!.messages.some(m => m.text === 'Follow-up question')).toBe(true);
+
+    // 6. Lightweight read-only RPCs (routine.list, ai.usage.get) omit partial state rather than emitting wiped arrays.
+    const routineList = await callRpc('routine.list', 'reg-routine-list', {});
+    expect(routineList.ok).toBe(true);
+    expect(Array.isArray(routineList.value)).toBe(true);
+    expect(routineList.state).toBeUndefined();
+
+    const usageGet = await callRpc('ai.usage.get', 'reg-usage-get', {});
+    expect(usageGet.ok).toBe(true);
+    expect((usageGet.value as { dailyRequestLimit?: number }).dailyRequestLimit).toBe(250);
+    expect(usageGet.state).toBeUndefined();
   });
 });
 

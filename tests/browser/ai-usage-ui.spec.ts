@@ -233,8 +233,9 @@ test('collapsedTraceGroupExpandsCleanlyAndShowsAgentTokenMeta', async ({ page, c
   await page.goto('/');
   await openSeededChat(page);
 
-  // Exact provider, model, mode, and token count in assistant message badge
-  await expect(page.locator('.agent-meta-badge')).toContainText('Gemini · gemini-3.1-flash-lite · Live · 1,240 tok');
+  // Active provider/model/tier shown in header and compact token count in quiet message footer
+  await expect(page.getByTestId('agent-status-pill')).toContainText('Gemini · gemini-3.1-flash-lite · Free tier');
+  await expect(page.locator('.message.assistant .message-footer')).toContainText('1.2k tok');
 
   // Single collapsed disclosure pill for all 4 ok actions
   const group = page.locator('.trace-group').first();
@@ -263,16 +264,15 @@ test('usageRingChatSettingsCardBudgetSaveAndScreenshots', async ({ page, context
   const rpc = new UsageMockRpc({ warn: false, allOkTraces: false });
   await rpc.attach(context);
 
-  // Mobile Light (390x844)
+  // Mobile Light (390x844): compact 1-row agent pill
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await openSeededChat(page);
 
-  const chatPill = page.getByTestId('chat-usage-pill');
-  await expect(chatPill).toBeVisible();
-  await expect(chatPill).toContainText('42 / 1,500 req');
-  await expect(chatPill).toHaveAttribute('data-warn', 'false');
-  await expect(chatPill.locator('svg.usage-ring-svg')).toBeVisible();
+  const mobileCompactPill = page.getByTestId('agent-compact-pill');
+  await expect(mobileCompactPill).toBeVisible();
+  await expect(mobileCompactPill).toContainText('Gemini 3.1');
+  await expect(mobileCompactPill).not.toHaveClass(/is-warn/);
   const group = page.locator('.trace-group').first();
   await expect(group).toHaveClass(/has-issue/);
   await expect(group.locator('.trace-group-summary')).toContainText('4 actions');
@@ -281,15 +281,20 @@ test('usageRingChatSettingsCardBudgetSaveAndScreenshots', async ({ page, context
   await page.screenshot({ path: join(ARTIFACT_DIR, 'ai-usage-mobile-light.png'), fullPage: true });
 
   // Mobile Dark (390x844)
-  await page.getByTestId('theme-toggle').click();
+  await page.locator('.app-topbar').getByTestId('theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: join(ARTIFACT_DIR, 'ai-usage-mobile-dark.png'), fullPage: true });
 
-  // Desktop Light (1280x800) -> jump via Chat usage pill to Settings #ai-usage-card
-  await page.getByTestId('theme-toggle').click();
+  // Desktop Light (1280x800) -> full chat usage ring pill jumps to Settings #ai-usage-card
+  await page.locator('.app-topbar').getByTestId('theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.setViewportSize({ width: 1280, height: 800 });
+  const chatPill = page.getByTestId('chat-usage-pill');
+  await expect(chatPill).toBeVisible();
+  await expect(chatPill).toContainText('42 / 1,500 req');
+  await expect(chatPill).toHaveAttribute('data-warn', 'false');
+  await expect(chatPill.locator('svg.usage-ring-svg')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await chatPill.click();
@@ -339,13 +344,20 @@ test('highUsageTriggersVermilionWarningInLightAndDarkWithoutOverflow', async ({ 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
 
+  const compactPill = page.getByTestId('agent-compact-pill');
+  await expect(compactPill).toBeVisible();
+  await expect(compactPill).toHaveClass(/is-warn/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  // Desktop ring stroke uses Haven Coral (#C64B55) in Light & Dark
+  await page.setViewportSize({ width: 1280, height: 800 });
   const chatPill = page.getByTestId('chat-usage-pill');
   await expect(chatPill).toHaveAttribute('data-warn', 'true');
   const lightStroke = await chatPill.locator('.usage-ring-arc').evaluate(el => getComputedStyle(el).stroke);
   expect(lightStroke).toBe('rgb(198, 75, 85)'); // #C64B55 (Haven Coral)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  await page.getByTestId('theme-toggle').click();
+  await page.locator('.haven-rail').getByTestId('theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   const darkStroke = await chatPill.locator('.usage-ring-arc').evaluate(el => getComputedStyle(el).stroke);
   expect(darkStroke).toBe('rgb(198, 75, 85)'); // #C64B55 (Haven Coral)

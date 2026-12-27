@@ -336,7 +336,7 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
   });
 
   await page.goto('/');
-  await expect(page.getByTestId('account-access-bar')).toBeVisible();
+  await expect(page.getByTestId('compose-accounts-trigger')).toBeVisible();
   expect(await page.evaluate(() => (window as any).__refreshCalls)).toBe(1);
   expect(authHeaders).toEqual(['Bearer expired-token', 'Bearer fresh-30d-token']);
 
@@ -414,9 +414,10 @@ test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix'
   await page.goto('/');
   await openSeededChat(page);
 
-  // Weekly spend shown on Chat usage pill for BYOK payg
-  const pill = page.getByTestId('chat-usage-pill');
-  await expect(pill).toContainText('₹142 / ₹200 wk');
+  // Compact mobile header pill reflects weekly spend percentage & opens Usage & Caps
+  const pill = page.getByTestId('agent-compact-pill');
+  await expect(pill).toBeVisible();
+  await expect(pill).toContainText('71%');
 
   // Dismissible Spend Milestone Alert Banner
   const banner = page.getByTestId('spend-milestone-banner');
@@ -434,10 +435,14 @@ test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix'
   await expect(page.locator('.calendar-action-card')).toContainText('Jan 1 (All day)');
   await expect(page.locator('.calendar-action-card')).not.toContainText('5:30 AM');
 
-  // Composer draft preserved across account chip toggle and theme toggle
+  // Composer draft preserved across account toggle in mobile Accounts sheet and theme toggle
   const composer = page.getByLabel('Ask OrbitDesk');
   await composer.fill('Keep this unsent draft safely');
-  await page.getByTestId('account-access-bar').locator('button.access-chip').first().click();
+  await page.getByTestId('compose-accounts-trigger').click();
+  const accountsSheet = page.getByTestId('accounts-popover');
+  await expect(accountsSheet).toBeVisible();
+  await accountsSheet.locator('input[type="checkbox"]:not(:disabled)').first().click();
+  await accountsSheet.getByRole('button', { name: 'Close Accounts for this chat', exact: true }).click();
   await expect(composer).toHaveValue('Keep this unsent draft safely');
   await page.locator('.app-topbar').getByTestId('theme-toggle').click();
   await expect(composer).toHaveValue('Keep this unsent draft safely');
@@ -511,11 +516,11 @@ test('scheduledTasksAll6SchedulesCalendarOptInScheduleFromChatAndUsbFixes', asyn
   await expect(chatSchedDlg.getByLabel('Prompt')).toHaveValue('Check my inbox for exam updates every morning.');
   await chatSchedDlg.getByRole('button', { name: 'Close dialog', exact: true }).click();
 
-  // 2. #Routines hash alias works and opens Scheduled Tasks
+  // 2. #Routines hash alias works and opens Schedule view
   await page.evaluate(() => {
     location.hash = 'Routines';
   });
-  await expect(page.getByRole('heading', { name: 'Scheduled Tasks', exact: true })).toBeVisible();
+  await expect(page.locator('.app-topbar-title')).toHaveText('Schedule');
   await expect(page.getByTestId('routine-templates')).toBeVisible();
   const existingRow = page.locator('[data-routine-id="routine-existing"]');
   await expect(existingRow).toContainText('Next run in');
@@ -551,11 +556,12 @@ test('scheduledTasksAll6SchedulesCalendarOptInScheduleFromChatAndUsbFixes', asyn
       allowCalendarWrite: true,
     });
 
-  // 4. USB QA Fixes: #Replies select not blank, #Activity clean Warning badge, 9-App Picker close button on top row on 369px
+  // 4. USB QA Fixes: #Replies select not blank (after opening collapsible + New draft), #Activity clean Warning badge, 9-App Picker close button on top row on 369px
   await page.setViewportSize({ width: 369, height: 732 });
   await page.evaluate(() => {
     location.hash = 'Replies';
   });
+  await page.getByRole('button', { name: 'Create new draft', exact: true }).click();
   const replySelect = page.getByLabel('Message to reply to');
   expect(await replySelect.evaluate(el => (el as HTMLSelectElement).selectedIndex)).toBe(0);
 

@@ -108,12 +108,12 @@ test('opensDirectlyToChatFirstScreen', async ({ page, context }) => {
   await expect(page.getByTestId('account-access-bar')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Summarize my Classroom & Gmail', exact: true })).toBeVisible();
 
-  // No drawer open on launch
+  // No drawer open on launch; unified Haven v4 nav labels only
   await expect(page.getByTestId('chat-drawer')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Routing', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Activity', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Accounts', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Accounts & Apps', exact: true })).toHaveCount(0);
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -223,7 +223,7 @@ test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context 
   await expect(barAfter.getByRole('button', { name: /bmu\.edu\.in/i })).toHaveAttribute('aria-pressed', 'false');
 
   await page.getByRole('button', { name: 'Show starter prompts', exact: true }).click();
-  await page.getByRole('button', { name: 'Summarize my Classroom & Gmail', exact: true }).click();
+  await page.getByTestId('prompts-popover').getByRole('option', { name: 'Summarize my Classroom & Gmail', exact: true }).click();
   await expect
     .poll(() => rpc.commands.filter(c => c.type === 'agent.run').length)
     .toBe(2);
@@ -233,9 +233,10 @@ test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context 
     allowedConnectionIds: ['personal'],
   });
 
-  // + Add chip navigates to Accounts & Apps
+  // + Add chip navigates to Accounts
   await page.getByTestId('account-access-bar').getByRole('button', { name: '+ Add', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Accounts & Apps', exact: true })).toBeVisible();
+  await expect(page.locator('.app-topbar-title')).toHaveText('Accounts');
+  await expect(page.locator('.app-topbar').getByRole('button', { name: 'Connect account', exact: true })).toBeVisible();
 });
 
 test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
@@ -455,7 +456,7 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
   await page.getByRole('button', { name: 'Approve & Send', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
-  await expect(page.getByTestId('account-access-bar')).toBeAttached();
+  await expect(page.getByTestId('compose-accounts-trigger')).toBeAttached();
   await expect(dialog).toContainText('Full draft body line 2');
   const sendBtn = dialog.getByRole('button', { name: 'Send this exact reply', exact: true });
   await expect(sendBtn).toBeDisabled();
@@ -492,41 +493,33 @@ test('drawerListsPrimaryLinksAndCollapsedLegacyViews', async ({ page, context })
 
   const drawer = page.getByTestId('chat-drawer');
   await expect(drawer).toBeVisible();
+  await expect(page.locator('body')).toHaveClass(/drawer-open/);
   await expect(drawer.getByRole('button', { name: '+ New chat', exact: true })).toBeVisible();
+  await expect(drawer.getByTestId('drawer-search-input')).toBeVisible();
   await expect(drawer.getByRole('button', { name: 'Weekly planning', exact: true })).toBeVisible();
 
-  // Top-level unified entries
-  await expect(drawer.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
-  await expect(drawer.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
-  await expect(drawer.getByRole('button', { name: 'Accounts & Apps', exact: true })).toBeVisible();
-  const draftsBtn = drawer.getByRole('button', { name: 'Inbox & Drafts', exact: true });
-  await expect(draftsBtn).toBeVisible();
-  await expect(draftsBtn).toContainText('1');
+  // Primary 5 destinations live in bottom dock — ZERO duplication inside drawer
+  for (const dockOnly of ['Today', 'Ask AI', 'Drafts', 'Schedule', 'Accounts']) {
+    await expect(drawer.getByRole('button', { name: dockOnly, exact: true })).toHaveCount(0);
+  }
+
+  // Secondary views + slim footer live cleanly inside drawer
+  await expect(drawer.getByRole('button', { name: 'Task Triage', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Routing Rules', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Activity Log', exact: true })).toBeVisible();
   await expect(drawer.getByRole('button', { name: 'Usage & Caps', exact: true })).toBeVisible();
   await expect(drawer.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
-
-  // Legacy views sit inside a collapsed <details> element
-  const legacyGroup = drawer.locator('details', { hasText: 'Workspace Views' });
-  await expect(legacyGroup).toBeVisible();
-  expect(await legacyGroup.getAttribute('open')).toBeNull();
-  for (const label of ['Tasks', 'Routing', 'Activity']) {
-    await expect(legacyGroup.getByRole('button', { name: label, exact: true })).toBeHidden();
-  }
-
-  // Expanding reveals them
-  await legacyGroup.locator('summary').click();
-  for (const label of ['Tasks', 'Routing', 'Activity']) {
-    await expect(legacyGroup.getByRole('button', { name: label, exact: true })).toBeVisible();
-  }
+  await expect(drawer.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
 
   // Shift+Tab from first focusable wraps inside drawer
   await drawer.getByRole('button', { name: 'Close menu', exact: true }).focus();
   await page.keyboard.press('Shift+Tab');
   expect(await page.evaluate(() => Boolean(document.getElementById('chat-drawer')?.contains(document.activeElement)))).toBe(true);
 
-  // Escape closes drawer and restores focus to Open menu
+  // Escape closes drawer, releases scroll-lock, and restores focus to Open menu
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('chat-drawer')).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveClass(/drawer-open/);
   await expect(menuBtn).toBeFocused();
 });
 

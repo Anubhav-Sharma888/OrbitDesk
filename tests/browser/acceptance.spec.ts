@@ -57,22 +57,21 @@ class DemoRpc {
   });}
 }
 async function open(page:Page,view:string){
- const railLabels:Record<string,string>={Dashboard:'Today',Chat:'Assistant',Replies:'Inbox & Drafts',Routines:'Scheduled Tasks',Accounts:'Accounts & Apps',Settings:'Settings',Tasks:'Task triage',Routing:'Routing rules',Activity:'Activity log'};
+ const railLabels:Record<string,string>={Dashboard:'Today',Chat:'Ask AI',Replies:'Drafts',Routines:'Schedule',Accounts:'Accounts',Settings:'Settings',Tasks:'Task Triage',Routing:'Routing Rules',Activity:'Activity Log'};
  const rail=page.locator('.haven-rail');
  if(await rail.isVisible()){await rail.getByRole('button',{name:railLabels[view]??view,exact:true}).click();return;}
- if(view==='Chat'){await page.getByRole('button',{name:'OrbitDesk',exact:true}).click();return;}
- const drawerLabels:Record<string,string>={Dashboard:'Today',Chat:'Assistant',Replies:'Inbox & Drafts',Routines:'Scheduled Tasks',Accounts:'Accounts & Apps',Settings:'Settings'};
- const legacyViews=new Set(['Tasks','Routing','Activity']);
+ const dockLabels:Record<string,string>={Dashboard:'Today',Chat:'Ask AI',Replies:'Drafts',Routines:'Schedule',Accounts:'Accounts'};
+ if(dockLabels[view]){await page.locator('.haven-mobile-nav').getByRole('button',{name:new RegExp(`^${dockLabels[view]}(\\s*\\(|$)`) }).click();return;}
+ const drawerLabels:Record<string,string>={Tasks:'Task Triage',Routing:'Routing Rules',Activity:'Activity Log',Settings:'Settings'};
  await page.getByRole('button',{name:'Open menu',exact:true}).click();
  const drawer=page.getByTestId('chat-drawer');
- if(legacyViews.has(view)){await drawer.locator('details',{hasText:'Workspace Views'}).locator('summary').click();}
  await drawer.getByRole('button',{name:drawerLabels[view]??view,exact:true}).click();
 }
 
 test('phoneConversationContinuesOnLaptop',async({browser})=>{
  const rpc=new DemoRpc(); const phone=await browser.newContext({viewport:{width:390,height:844}});const laptop=await browser.newContext();await rpc.attach(phone);await rpc.attach(laptop);
  const p=await phone.newPage();await p.goto('/');await open(p,'Chat');await p.getByLabel('Ask OrbitDesk').fill('Keep time for circuits after lunch');await p.getByRole('button',{name:'Save message',exact:true}).click();await expect(p.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();
- const q=await laptop.newPage();await q.goto('/');await q.locator('.haven-rail-chats').getByRole('button',{name:/Keep time for circuits after lunch/i}).click();await expect(q.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();await phone.close();await laptop.close();
+ const q=await laptop.newPage();await q.goto('/');await q.locator('.haven-rail-chats .haven-rail-chat-item',{hasText:'Keep time for circuits after lunch'}).click();await expect(q.getByRole('article').getByText('Keep time for circuits after lunch',{exact:true})).toBeVisible();await phone.close();await laptop.close();
 });
 test('staleDraftShowsConflict',async({page,context})=>{
  const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Replies');await page.getByLabel('Your reply content').fill('The prototype is ready.');await page.getByLabel('Draft body').fill('The prototype is ready.');rpc.state.drafts[0].version=2;await rpc.patch({drafts:rpc.state.drafts});
@@ -200,7 +199,7 @@ test('selectiveAppPermissionPickerPresetsEduAccount',async({page,context})=>{
  await expect(page.getByText('Gmail: Read & Reply',{exact:true})).toBeVisible();
  await expect(page.getByText('Calendar: Read & Write',{exact:true})).toBeVisible();
  await expect(page.getByText('Classroom: Read-only',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Connect Google account',exact:true}).click();
+ await page.locator('.app-topbar').getByRole('button',{name:'Connect account',exact:true}).click();
  const dialog=page.getByRole('dialog');
  await dialog.getByLabel('Google account email').fill('anubhav.26ece@bmu.edu.in');
  await dialog.getByRole('button',{name:'Student / Edu',exact:true}).click();

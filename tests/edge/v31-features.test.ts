@@ -234,6 +234,185 @@ describe('v3.1.0 features (P1 true upstream streaming, P3 selective D1 loading, 
     // Verify no duplicate chunking occurred (only the 2 real upstream delta events).
     const deltaMatches = receivedSoFar.match(/event: delta\n/g) ?? [];
     expect(deltaMatches).toHaveLength(2);
+    // Single-round responses MUST NOT emit round_reset.
+    expect(receivedSoFar).not.toContain('event: round_reset');
+  });
+
+  it('P8: emits event: round_reset after multi-round tool execution so round-0 preamble does not contaminate final streamed deltas', async () => {
+    const { env, cookie, tenantId } = await setupEnv();
+    const store = await EdgeD1Store.load(env.DB, tenantId, clock);
+    store.put<ConnectionView>(
+      'edge_connections',
+      'g_rr',
+      {
+        id: 'g_rr',
+        provider: 'google',
+        email: OWNER,
+        label: 'Primary Google',
+        status: 'active',
+        paused: false,
+        backgroundReady: true,
+        capabilities: ['mail.read'],
+      },
+      null
+    );
+    store.put(
+      'conversations',
+      'conv_multi_round',
+      {
+        id: 'conv_multi_round',
+        title: 'Multi-Round Stream',
+        allowedConnectionIds: ['g_rr'],
+        version: 1,
+        createdAt: clock.iso(),
+        updatedAt: clock.iso(),
+      },
+      null
+    );
+    await store.flush();
+
+    const encoder = new TextEncoder();
+    let llmCall = 0;
+    const mockFetch: typeof fetch = async () => {
+      llmCall++;
+      if (llmCall === 1) {
+        // Round 0: model streams preamble chatter AND emits a tool call.
+        const round0Stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  candidates: [{ content: { parts: [{ text: 'Let me check your connected accounts...' }] } }],
+                })}\n\n`
+              )
+            );
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  candidates: [
+                    {
+                      content: {
+                        parts: [{ functionCall: { name: 'list_accounts', args: {} } }],
+                      },
+                      finishReason: 'STOP',
+                    },
+                  ],
+                  usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 15, totalTokenCount: 65 },
+                })}\n\n`
+              )
+            );
+            controller.close();
+          },
+        });
+        return new Response(round0Stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+
+      // Round 1: model streams the clean final user-facing answer.
+      const round1Stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                candidates: [{ content: { parts: [{ text: 'You have 1 active account: ' }] } }],
+              })}\n\n`
+            )
+          );
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                candidates: [{ content: { parts: [{ text: `${OWNER}.` }] }, finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 12, totalTokenCount: 92 },
+              })}\n\n`
+            )
+          );
+          controller.close();
+        },
+      });
+      return new Response(round1Stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    };
+
+    const res = await handleEdgeRequest(
+      new Request(`${BASE_URL}/api/agent/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Cookie: cookie,
+          Origin: BASE_URL,
+        },
+        body: JSON.stringify({
+          type: 'agent.run',
+          requestId: 'p8-multi-round-1',
+          payload: { conversationId: 'conv_multi_round', text: 'Which accounts are connected?' },
+        }),
+      }),
+      env,
+      undefined,
+      { fetchImpl: mockFetch, now: () => FIXED_NOW }
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+
+    const rawSse = await res.text();
+    const frames = rawSse
+      .trim()
+      .split(/\n\n+/)
+      .map(block => {
+        let event = 'message';
+        const dataLines: string[] = [];
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        return { event, data: JSON.parse(dataLines.join('\n')) as Record<string, unknown> };
+      });
+
+    expect(llmCall).toBe(2);
+
+    const preambleIdx = frames.findIndex(
+      f => f.event === 'delta' && f.data.text === 'Let me check your connected accounts...'
+    );
+    const traceIdx = frames.findIndex(f => f.event === 'trace' && f.data.tool === 'list_accounts');
+    const resetIdx = frames.findIndex(f => f.event === 'round_reset');
+    const finalDelta1Idx = frames.findIndex(
+      f => f.event === 'delta' && f.data.text === 'You have 1 active account: '
+    );
+    const finalDelta2Idx = frames.findIndex(f => f.event === 'delta' && f.data.text === `${OWNER}.`);
+    const doneIdx = frames.findIndex(f => f.event === 'done');
+
+    // Exact SSE frame ordering: round-0 preamble -> tool trace -> round_reset -> round-1 deltas -> done.
+    expect(preambleIdx).toBeGreaterThanOrEqual(0);
+    expect(traceIdx).toBeGreaterThan(preambleIdx);
+    expect(resetIdx).toBeGreaterThan(traceIdx);
+    expect(frames[resetIdx].data).toEqual({ round: 1 });
+    expect(finalDelta1Idx).toBeGreaterThan(resetIdx);
+    expect(finalDelta2Idx).toBeGreaterThan(finalDelta1Idx);
+    expect(doneIdx).toBeGreaterThan(finalDelta2Idx);
+
+    // Simulate client streaming buffer: append on delta, clear on round_reset.
+    let clientStreamBuffer = '';
+    for (const frame of frames) {
+      if (frame.event === 'delta' && typeof frame.data.text === 'string') {
+        clientStreamBuffer += frame.data.text;
+      } else if (frame.event === 'round_reset') {
+        clientStreamBuffer = '';
+      }
+    }
+
+    const doneValue = (frames[doneIdx].data.value as { assistantMessage?: { text?: string } }) ?? {};
+    expect(clientStreamBuffer).toBe(`You have 1 active account: ${OWNER}.`);
+    expect(clientStreamBuffer).not.toContain('Let me check your connected accounts...');
+    expect(clientStreamBuffer).toBe(doneValue.assistantMessage?.text);
+    // Existing usage & done events remain intact.
+    expect(frames.some(f => f.event === 'usage')).toBe(true);
+    expect(frames[doneIdx].data.ok).toBe(true);
   });
 
   it('P3: uses selective EdgeD1Store.loadKinds on /api/push/status and routine.list instead of full tenant scan', async () => {
@@ -319,10 +498,12 @@ describe('v3.1.0 features (P1 true upstream streaming, P3 selective D1 loading, 
     const routineJson = (await routineRes.json()) as {
       ok: boolean;
       value: Array<{ id: string; title: string }>;
+      state?: unknown;
     };
     expect(routineJson.ok).toBe(true);
     expect(routineJson.value).toHaveLength(1);
     expect(routineJson.value[0].title).toBe('Morning Brief');
+    expect(routineJson.state).toBeUndefined();
 
     const routineRecordQueries = spyDb!.queries.filter(q => /FROM records\b/i.test(q.sql));
     expect(routineRecordQueries).toHaveLength(1);
@@ -665,7 +846,7 @@ describe('v3.1.0 features (P1 true upstream streaming, P3 selective D1 loading, 
     const { env } = await setupEnv();
     const health = await handleEdgeRequest(new Request(`${BASE_URL}/api/health`), env);
     expect(health.status).toBe(200);
-    expect(((await health.json()) as { version: string }).version).toBe('3.2.1');
+    expect(((await health.json()) as { version: string }).version).toBe('4.0.0');
     expect(health.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
 
     const root = await handleEdgeRequest(new Request(`${BASE_URL}/`), env);

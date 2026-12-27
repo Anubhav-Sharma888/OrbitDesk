@@ -183,38 +183,39 @@ class AgentMockRpc {
 async function openView(page: Page, view: string) {
   const railLabels: Record<string, string> = {
     Dashboard: 'Today',
-    Chat: 'Assistant',
-    Replies: 'Inbox & Drafts',
-    Routines: 'Scheduled Tasks',
-    Accounts: 'Accounts & Apps',
+    Chat: 'Ask AI',
+    Replies: 'Drafts',
+    Routines: 'Schedule',
+    Accounts: 'Accounts',
     Settings: 'Settings',
-    Tasks: 'Task triage',
-    Routing: 'Routing rules',
-    Activity: 'Activity log',
+    Tasks: 'Task Triage',
+    Routing: 'Routing Rules',
+    Activity: 'Activity Log',
   };
   const rail = page.locator('.haven-rail');
   if (await rail.isVisible()) {
     await rail.getByRole('button', { name: railLabels[view] ?? view, exact: true }).click();
     return;
   }
-  if (view === 'Chat') {
-    await page.getByRole('button', { name: 'OrbitDesk', exact: true }).click();
+  const dockLabels: Record<string, string> = {
+    Dashboard: 'Today',
+    Chat: 'Ask AI',
+    Replies: 'Drafts',
+    Routines: 'Schedule',
+    Accounts: 'Accounts',
+  };
+  if (dockLabels[view]) {
+    await page.locator('.haven-mobile-nav').getByRole('button', { name: new RegExp(`^${dockLabels[view]}(\\s*\\(|$)`) }).click();
     return;
   }
   const drawerLabels: Record<string, string> = {
-    Dashboard: 'Today',
-    Chat: 'Assistant',
-    Replies: 'Inbox & Drafts',
-    Routines: 'Scheduled Tasks',
-    Accounts: 'Accounts & Apps',
+    Tasks: 'Task Triage',
+    Routing: 'Routing Rules',
+    Activity: 'Activity Log',
     Settings: 'Settings',
   };
-  const legacyViews = new Set(['Tasks', 'Routing', 'Activity']);
   await page.getByRole('button', { name: 'Open menu', exact: true }).click();
   const drawer = page.getByTestId('chat-drawer');
-  if (legacyViews.has(view)) {
-    await drawer.locator('details', { hasText: 'Workspace Views' }).locator('summary').click();
-  }
   await drawer.getByRole('button', { name: drawerLabels[view] ?? view, exact: true }).click();
 }
 
@@ -330,6 +331,10 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
   const card = page.locator('#ai-provider-card');
   await expect(card).toBeVisible();
   await expect(card.getByText('Gemini: Configured', { exact: true })).toBeVisible();
+  const otherProvidersToggle = card.locator('.provider-pills-summary');
+  await expect(otherProvidersToggle).toBeVisible();
+  await expect(card.getByText('Groq: Not configured', { exact: true })).toHaveCount(0);
+  await otherProvidersToggle.click();
   await expect(card.getByText('Groq: Not configured', { exact: true })).toBeVisible();
   await expect(card.getByText('Managed Pay-As-You-Go (Coming soon)', { exact: true })).toBeVisible();
 
@@ -407,10 +412,14 @@ test('mobileUniversalByokSettingsAndChatHeaderRenderWithoutOverflow', async ({ p
   };
   await rpc.attach(context);
 
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
   await openView(page, 'Chat');
   await expect(page.getByTestId('agent-status-pill')).toContainText('Claude · claude-sonnet-5-5 · BYOK pay-as-you-go');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('agent-compact-pill')).toContainText('Claude 5.5');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await openView(page, 'Settings');
   await expect(page.locator('#ai-provider-card')).toBeVisible();

@@ -42,7 +42,14 @@ export type IconName =
   | 'external'
   | 'clock'
   | 'logout'
-  | 'server';
+  | 'server'
+  | 'arrowUp'
+  | 'arrowDown'
+  | 'stop'
+  | 'edit'
+  | 'trash'
+  | 'alert'
+  | 'search';
 
 interface PathSpec {
   d: string;
@@ -199,6 +206,30 @@ const ICON_PATHS: Record<IconName, PathSpec[]> = {
     { d: 'M4.5 11H15.5C16.2 11 16.8 11.6 16.8 12.3V15.5C16.8 16.2 16.2 16.8 15.5 16.8H4.5C3.8 16.8 3.2 16.2 3.2 15.5V12.3C3.2 11.6 3.8 11 4.5 11Z' },
     { d: 'M6.2 6.1H6.3M6.2 13.9H6.3', strokeWidth: '2.2', linecap: 'round' },
   ],
+  arrowUp: [
+    { d: 'M10 15.6V4.4M5.4 9L10 4.4L14.6 9', strokeWidth: '1.9', linecap: 'round', linejoin: 'round' },
+  ],
+  arrowDown: [
+    { d: 'M10 4.4V15.6M5.4 11L10 15.6L14.6 11', strokeWidth: '1.8', linecap: 'round', linejoin: 'round' },
+  ],
+  stop: [
+    { d: 'M6.6 5.6H13.4C13.95 5.6 14.4 6.05 14.4 6.6V13.4C14.4 13.95 13.95 14.4 13.4 14.4H6.6C6.05 14.4 5.6 13.95 5.6 13.4V6.6C5.6 6.05 6.05 5.6 6.6 5.6Z', fill: true },
+  ],
+  edit: [
+    { d: 'M13.6 3.7L16.3 6.4L7.4 15.3L4.2 16L4.9 12.8L13.6 3.7Z', linecap: 'round', linejoin: 'round' },
+  ],
+  trash: [
+    { d: 'M4.2 5.8H15.8M7.8 3.3H12.2M6 5.8V15.2C6 16 6.6 16.6 7.4 16.6H12.6C13.4 16.6 14 16 14 15.2V5.8M8.5 9V13.6M11.5 9V13.6', linecap: 'round', linejoin: 'round' },
+  ],
+  alert: [
+    { d: 'M10 2.8A7.2 7.2 0 1 0 10 17.2A7.2 7.2 0 1 0 10 2.8Z' },
+    { d: 'M10 6.5V10.6', strokeWidth: '1.8', linecap: 'round' },
+    { d: 'M10 13.5H10.05', strokeWidth: '2.2', linecap: 'round' },
+  ],
+  search: [
+    { d: 'M8.8 3.6A5.2 5.2 0 1 0 8.8 14A5.2 5.2 0 1 0 8.8 3.6Z' },
+    { d: 'M12.6 12.6L16.4 16.4', strokeWidth: '1.8', linecap: 'round' },
+  ],
 };
 
 function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string>): SVGElementTagNameMap[K] {
@@ -312,9 +343,10 @@ export function googleMark(size = 18): SVGSVGElement {
 
 export function momentumRing(percent: number, size = 84): SVGSVGElement {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const visualPct = clamped === 0 ? 0 : clamped < 5 ? 5 : clamped;
   const r = 34;
   const c = 2 * Math.PI * r;
-  const offset = c * (1 - clamped / 100);
+  const offset = c * (1 - visualPct / 100);
   const svg = svgEl('svg', {
     width: String(size),
     height: String(size),
@@ -324,7 +356,7 @@ export function momentumRing(percent: number, size = 84): SVGSVGElement {
     class: 'momentum-ring-svg',
   });
   svg.appendChild(svgEl('circle', { cx: '42', cy: '42', r: String(r), stroke: 'var(--border)', 'stroke-width': '6' }));
-  svg.appendChild(svgEl('circle', {
+  const arcAttrs: Record<string, string> = {
     cx: '42',
     cy: '42',
     r: String(r),
@@ -335,6 +367,8 @@ export function momentumRing(percent: number, size = 84): SVGSVGElement {
     'stroke-dashoffset': String(offset),
     transform: 'rotate(-90 42 42)',
     class: 'momentum-arc',
-  }));
+  };
+  if (clamped === 0) arcAttrs['stroke-opacity'] = '0';
+  svg.appendChild(svgEl('circle', arcAttrs));
   return svg;
 }

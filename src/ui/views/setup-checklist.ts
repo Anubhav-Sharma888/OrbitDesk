@@ -70,7 +70,7 @@ function openDeleteConfirmationModal(
   const warning = el(
     'p',
     'muted',
-    'This permanently deletes your tasks, drafts, chats, routines, encrypted API keys, OAuth tokens, and session records from this server. Connected Google or Zoho accounts are not deleted at the provider.'
+    'This permanently deletes your tasks, drafts, chats, routines, encrypted API keys, account sign-in connections, and session records from this server. Connected Google or Zoho accounts are not deleted at the provider.'
   );
 
   const form = el('form', 'danger-delete-form');
@@ -182,7 +182,7 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'server',
       label: 'Server Connected',
       detail: ctx.serverConnected
-        ? 'Live OrbitDesk edge endpoint reachable.'
+        ? 'Connected to your OrbitDesk workspace server.'
         : 'Server unreachable or running in offline mode.',
       done: ctx.serverConnected,
       iconName: 'server',
@@ -191,9 +191,9 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'storage',
       label: 'Encrypted Storage Ready',
       detail: ctx.encryptedStorageReady
-        ? 'Encrypted database and key vault initialized.'
+        ? 'Private encrypted workspace storage is ready.'
         : 'Storage or encryption key still needs setup.',
-      techDetail: 'Self-hosting: Cloudflare D1 database with AES-256-GCM per-account key encryption.',
+      techDetail: 'Self-hosting: Managed encrypted workspace database with AES-256-GCM per-account key protection.',
       done: ctx.encryptedStorageReady,
       iconName: 'shield',
     },
@@ -211,17 +211,17 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'ai',
       label: 'AI Key Configured',
       detail: ctx.aiKeyConfigured
-        ? 'Your AI provider key is ready for live assistant calls.'
+        ? 'Your AI provider key is saved and ready for live answers.'
         : 'Add your own AI provider key in AI settings.',
-      techDetail: 'Self-hosting: Bring-your-own-key (BYOK) secrets stored in your encrypted vault or server environment.',
+      techDetail: 'Self-hosting: Personal AI provider keys are stored encrypted in your private vault or server settings.',
       done: ctx.aiKeyConfigured,
       iconName: 'key',
     },
     {
       id: 'cron',
-      label: 'Scheduled Cron',
+      label: 'Background Schedule',
       detail: ctx.scheduledCronActive
-        ? '10-minute background schedule active for enabled routines.'
+        ? 'Background routines check automatically every 10 minutes.'
         : 'Background automation is currently paused.',
       done: ctx.scheduledCronActive,
       iconName: 'clock',
@@ -230,10 +230,10 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'push',
       label: 'Push Alerts',
       detail: ctx.pushEnabled
-        ? 'Web Push alerts enabled on this device (free).'
+        ? 'Browser alerts enabled on this device (free).'
         : ctx.pushSupported === false
-          ? 'Web Push is unavailable in this browser.'
-          : 'Optional Web Push alerts (free) are currently off.',
+          ? 'Browser alerts are unavailable in this browser.'
+          : 'Optional browser alerts (free) are currently off.',
       done: ctx.pushEnabled,
       iconName: 'bell',
       optional: true,
@@ -298,8 +298,8 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
     'span',
     'toggle-card-sub',
     ctx.pushSupported === false
-      ? 'This browser does not support Web Push subscriptions.'
-      : 'Receive free browser alerts for urgent deadlines and completed routines. No paid relay required.'
+      ? 'This browser does not support browser push notifications.'
+      : 'Receive free browser alerts for urgent deadlines and completed routines.'
   );
   pushSub.id = pushDescId;
   pushCopy.append(pushTitle, pushSub);
@@ -347,14 +347,14 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
     el(
       'p',
       'small muted',
-      'Some campus and company Google Workspace admins block unverified third-party apps (error admin_policy_enforced). Fix it with either option:'
+      'Some university or company Google Workspace admins restrict third-party apps (showing an admin policy block). You can resolve this in two ways:'
     )
   );
   const tips = el('ol', 'admin-policy-steps');
   const tipItems = [
     'Ask your Workspace Admin to open Security → Access and data control → API controls → Manage Third-Party App Access → Configure new app.',
-    'Search your OAuth Client ID and set access to Trusted for the required Gmail, Calendar, and Classroom read-only scopes.',
-    'Or connect a personal @gmail.com account first if your institution restricts external OAuth apps.',
+    'Search this app’s Client ID and set access to Trusted for Gmail, Calendar, and Classroom permissions.',
+    'Or connect a personal @gmail.com account first if your organization restricts external apps.',
   ];
   for (const tip of tipItems) {
     tips.append(el('li', 'small', tip));
@@ -398,7 +398,7 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
     el(
       'p',
       'small muted',
-      'Permanently erase all tasks, drafts, chats, routines, encrypted AI provider keys, and OAuth tokens stored on this OrbitDesk instance.'
+      'Permanently erase all tasks, drafts, chats, routines, encrypted AI keys, and connected account credentials stored on this server.'
     )
   );
 

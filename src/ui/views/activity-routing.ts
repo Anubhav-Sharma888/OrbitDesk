@@ -160,7 +160,7 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
   const grid = el('div', 'routing-grid');
   const list = panel(
     'Routing rules',
-    'Item overrides → highest priority matching rule → account default. No destination is chosen silently.'
+    'Item overrides take precedence, followed by the highest-priority matching rule and your account default. Nothing is routed silently.'
   );
   list.append(
     actionButton(
@@ -186,7 +186,7 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
     rList.append(b);
   });
   if (!s.routes.length) {
-    rList.append(el('p', 'small muted', 'No saved rules. Start with one explicit destination.'));
+    rList.append(el('p', 'small muted', 'No routing rules saved yet. Pick a calendar destination to create your first rule.'));
   }
   list.append(rList);
 
@@ -202,14 +202,14 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
     rule?.enabled ?? true
   );
   const sources = el('fieldset', 'source-options');
-  sources.append(el('legend', '', 'Source accounts (none means any authorized account)'));
+  sources.append(el('legend', '', 'Source accounts (leave unchecked to match any connected account)'));
   const sourceChecks = s.accounts.map(a => ({
     id: a.id,
     ...check(a.email, rule?.sourceConnectionIds.includes(a.id) || false),
   }));
   sourceChecks.forEach(c => sources.append(c.wrap));
   const sender = field('Sender contains', 'text', rule?.conditions.sender || '');
-  const course = field('Classroom course ID', 'text', rule?.conditions.courseId || '');
+  const course = field('Classroom course', 'text', rule?.conditions.courseId || '', false, 'Course name or ID');
   const keyword = field('Title or content keyword', 'text', rule?.conditions.keyword || '');
   const mode = select(
     'Routing action',
@@ -223,7 +223,7 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
   const destination = select(
     'Destination calendar',
     [
-      { value: '', text: 'Choose an explicit destination' },
+      { value: '', text: 'Choose a destination calendar' },
       ...s.calendars.map(c => ({
         value: `${c.connectionId}|${c.id}`,
         text: `${c.summary} · ${c.writable ? 'writable' : 'read only'}`,
@@ -246,7 +246,7 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
     ),
   }));
   const advanced = el('details');
-  advanced.append(el('summary', '', 'Additional explicit destinations (optional)'));
+  advanced.append(el('summary', '', 'Additional calendars (optional)'));
   extraChecks.forEach(c => extra.append(c.wrap));
   advanced.append(extra);
 
@@ -319,17 +319,31 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
             }
             const output = el('div', 'route-preview');
             output.dataset.testid = 'route-preview';
+            const destLabel =
+              resultRule.decision.destinations
+                .map(x => calendarName(x.connectionId, x.calendarId))
+                .join(', ') || 'No calendar destination';
+            const previewVal =
+              value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
+            const matchedCount =
+              typeof previewVal?.matched === 'number' ? previewVal.matched : undefined;
+
+            const summaryText =
+              matchedCount !== undefined
+                ? `${destLabel} · ${matchedCount} matching item${matchedCount === 1 ? '' : 's'}`
+                : destLabel;
+
+            const techDetails = el('details', 'confirm-agent-params');
+            techDetails.append(
+              el('summary', 'xs subtle', 'Inspect technical preview (JSON)'),
+              el('pre', 'preview-json', JSON.stringify(value, null, 2))
+            );
+
             add(
               output,
               el('h3', '', 'Preview result'),
-              el(
-                'p',
-                '',
-                resultRule.decision.destinations
-                  .map(x => calendarName(x.connectionId, x.calendarId))
-                  .join(', ') || 'No calendar destination'
-              ),
-              el('pre', 'preview-json', JSON.stringify(value, null, 2))
+              el('p', '', summaryText),
+              techDetails
             );
             queueMicrotask(() =>
               document.querySelector('[data-testid="route-preview"]')?.replaceWith(output)
@@ -359,7 +373,7 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
     el(
       'p',
       'xs subtle',
-      'Preview does not create or change calendar events. Multiple destinations must be selected explicitly.'
+      'Preview never creates or modifies calendar events. Any extra calendars must be selected above.'
     ),
     actions
   );
@@ -371,7 +385,7 @@ export function renderRoutingView(host: HTMLElement, ctx: RoutingViewContext): v
 export function renderActivityView(host: HTMLElement, ctx: ActivityViewContext): void {
   const p = panel(
     'Workspace activity',
-    'A record of imports, changes and actions. Credentials and tokens are never shown.'
+    'A record of syncs, updates, and workspace actions. Passwords and private keys are never shown.'
   );
   if (!ctx.state.activity.length) {
     p.append(empty('A quiet start', 'Workspace activity will appear here as you work.', 'activity'));

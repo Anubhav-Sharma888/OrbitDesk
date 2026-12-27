@@ -4,7 +4,7 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v3.2.1-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.2.1)
+[![Release](https://img.shields.io/badge/release-v4.0.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.0.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v3.0-1A6F67?style=flat-square)](#uiux--screenshots)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
@@ -87,7 +87,7 @@ Also added in `d6c80fd+` under **Routines** in the navigation drawer (`routine.s
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v3.2.1`** uses the **Haven v3.0** design system—zero gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), and restrained coral/teal accents reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
+OrbitDesk **`v4.0.0`** uses the **Haven v3.0** design system—zero gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), and restrained coral/teal accents reserved for unsent drafts, final send approval, and `>= 85%` usage warnings:
 
 - **Typography:** `Plus Jakarta Sans` (display headings & UI) · `DM Sans` (body) · `JetBrains Mono` (eyebrows, timestamps & metadata with `tabular-nums`).
 - **WCAG AA Contrast Tokens:** Accessible light and dark inks tuned for `>= 4.5:1` contrast (see [`DESIGN.md`](DESIGN.md) for the exact token table).
@@ -271,9 +271,9 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v3.2.1`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.2.1) download):**
-   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v3.2.1) (built with R8 minification & resource shrinking on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
-   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 session recovery (`versionName "3.2.1"`, `versionCode 13`), Android App Links support (`/.well-known/assetlinks.json`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
+1. **Android APK ([`v4.0.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.0.0) download):**
+   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.0.0) (built with R8 minification & resource shrinking on GitHub Actions from [`android/`](android/) via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), Chrome Custom Tabs PKCE sign-in (`orbitdesk://auth`), Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 session recovery (`versionName "4.0.0"`, `versionCode 14`), Android App Links support (`/.well-known/assetlinks.json`), and automatic loading of the latest live Worker UI (`usesCleartextTraffic="false"`).
    - **Signed Release Secrets (required for `v*` tag releases):** Configure these 4 repository secrets in GitHub Settings → Secrets and variables → Actions (tagged releases fail loudly if any are missing; `workflow_dispatch` builds an unsigned verification APK when unset):
      - `ANDROID_RELEASE_KEYSTORE_B64` — Base64-encoded release `.jks` keystore (decoded to `$RUNNER_TEMP` and deleted in an `if: always()` step).
      - `ORBITDESK_KEYSTORE_PASSWORD` — Keystore password.

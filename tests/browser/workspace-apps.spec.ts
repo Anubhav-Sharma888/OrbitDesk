@@ -36,38 +36,39 @@ class WorkspaceAppsMockRpc {
 async function openView(page: Page, view: string) {
   const railLabels: Record<string, string> = {
     Dashboard: 'Today',
-    Chat: 'Assistant',
-    Replies: 'Inbox & Drafts',
-    Routines: 'Scheduled Tasks',
-    Accounts: 'Accounts & Apps',
+    Chat: 'Ask AI',
+    Replies: 'Drafts',
+    Routines: 'Schedule',
+    Accounts: 'Accounts',
     Settings: 'Settings',
-    Tasks: 'Task triage',
-    Routing: 'Routing rules',
-    Activity: 'Activity log',
+    Tasks: 'Task Triage',
+    Routing: 'Routing Rules',
+    Activity: 'Activity Log',
   };
   const rail = page.locator('.haven-rail');
   if (await rail.isVisible()) {
     await rail.getByRole('button', { name: railLabels[view] ?? view, exact: true }).click();
     return;
   }
-  if (view === 'Chat') {
-    await page.getByRole('button', { name: 'OrbitDesk', exact: true }).click();
+  const dockLabels: Record<string, string> = {
+    Dashboard: 'Today',
+    Chat: 'Ask AI',
+    Replies: 'Drafts',
+    Routines: 'Schedule',
+    Accounts: 'Accounts',
+  };
+  if (dockLabels[view]) {
+    await page.locator('.haven-mobile-nav').getByRole('button', { name: new RegExp(`^${dockLabels[view]}(\\s*\\(|$)`) }).click();
     return;
   }
   const drawerLabels: Record<string, string> = {
-    Dashboard: 'Today',
-    Chat: 'Assistant',
-    Replies: 'Inbox & Drafts',
-    Routines: 'Scheduled Tasks',
-    Accounts: 'Accounts & Apps',
+    Tasks: 'Task Triage',
+    Routing: 'Routing Rules',
+    Activity: 'Activity Log',
     Settings: 'Settings',
   };
-  const legacyViews = new Set(['Tasks', 'Routing', 'Activity']);
   await page.getByRole('button', { name: 'Open menu', exact: true }).click();
   const drawer = page.getByTestId('chat-drawer');
-  if (legacyViews.has(view)) {
-    await drawer.locator('details', { hasText: 'Workspace Views' }).locator('summary').click();
-  }
   await drawer.getByRole('button', { name: drawerLabels[view] ?? view, exact: true }).click();
 }
 
@@ -106,7 +107,7 @@ test('desktopWorkspacePickerRendersAll9AppsPresetsAndWriteWarning', async ({ pag
     await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
   }
 
-  await page.getByRole('button', { name: 'Connect Google account', exact: true }).click();
+  await page.locator('.app-topbar').getByRole('button', { name: 'Connect account', exact: true }).click();
   const dialog = page.getByRole('dialog');
 
   // Verify read-only apps strictly restrict options to Off + Read only

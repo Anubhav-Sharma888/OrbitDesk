@@ -199,13 +199,13 @@ test('desktopAndMobileRoutinesCreateToggleRunDeleteWithoutOverflow', async ({ pa
   // Desktop 1280x800
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
-  await openDrawerNav(page, 'Scheduled Tasks');
+  await openDrawerNav(page, 'Schedule');
 
-  await expect(page.getByRole('heading', { name: 'Scheduled Tasks', exact: true })).toBeVisible();
+  await expect(page.locator('.app-topbar-title')).toHaveText('Schedule');
   await expect(page.getByTestId('routine-automation-banner')).toBeVisible();
 
-  // Create scheduled task
-  await page.getByRole('button', { name: 'New scheduled task', exact: true }).click();
+  // Create scheduled task via single contextual topbar CTA
+  await page.locator('.app-topbar').getByRole('button', { name: 'New routine', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Task title').fill('Morning inbox brief');
   await dialog.getByLabel('Prompt').fill('Check unread emails and draft replies only.');

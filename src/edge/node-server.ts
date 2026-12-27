@@ -125,6 +125,50 @@ async function writeWebResponse(res: ServerResponse, response: Response): Promis
     res.end();
     return;
   }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/event-stream')) {
+    res.flushHeaders?.();
+    const reader = response.body.getReader();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        void reader.cancel().catch(() => {});
+      }
+    };
+    res.once('close', onClose);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done || res.writableEnded || res.destroyed) break;
+        if (value && value.byteLength > 0) {
+          const ok = res.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+          if (!ok) {
+            await new Promise<void>(resolve => {
+              const finishWait = () => {
+                res.off('drain', finishWait);
+                res.off('close', finishWait);
+                res.off('error', finishWait);
+                resolve();
+              };
+              res.once('drain', finishWait);
+              res.once('close', finishWait);
+              res.once('error', finishWait);
+            });
+          }
+        }
+      }
+    } finally {
+      res.off('close', onClose);
+      try {
+        reader.releaseLock();
+      } catch {
+        // Already released or canceled.
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+    return;
+  }
   const buf = Buffer.from(await response.arrayBuffer());
   res.end(buf);
 }
@@ -138,8 +182,10 @@ const server = createServer(async (req, res) => {
     console.error('Edge dev request failed:', err instanceof Error ? err.message : err);
     if (!res.headersSent) {
       res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Local edge server error.' } }));
+    } else if (!res.writableEnded) {
+      res.end();
     }
-    res.end(JSON.stringify({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Local edge server error.' } }));
   }
 });
 

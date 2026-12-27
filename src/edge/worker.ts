@@ -115,6 +115,11 @@ import {
   saveRoutine,
 } from './routines.js';
 import {
+  AI_USAGE_BUDGET_KIND,
+  AI_USAGE_DAILY_KIND,
+  AI_USAGE_META_KIND,
+  AI_USAGE_MONTHLY_KIND,
+  AI_USAGE_WEEKLY_KIND,
   assertWithinWeeklySpendCap,
   buildAiUsageSummary,
   dismissSpendAlerts,
@@ -158,7 +163,7 @@ export { buildQuarantineDigestRequest };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '3.2.1';
+const EDGE_VERSION = '4.0.0';
 const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB
 const ACCOUNT_DELETE_REVOKE_TIMEOUT_MS = 4000;
 const MAX_CRON_TENANTS = 25;
@@ -845,6 +850,29 @@ function mergeEdgeConnectionsIntoState(
   };
 }
 
+// Every RecordKind read by projectState() (AppService.getUiState + mergeEdgeConnectionsIntoState).
+export const ALL_STATE_KINDS: readonly string[] = [
+  'settings',
+  'connections',
+  'edge_connections',
+  'sync_accounts',
+  'calendars',
+  'tasks',
+  'conversations',
+  'messages',
+  'drafts',
+  'routes',
+  'activity',
+  'sources',
+  'category_rules',
+  ROUTINES_KIND,
+  AI_USAGE_DAILY_KIND,
+  AI_USAGE_MONTHLY_KIND,
+  AI_USAGE_WEEKLY_KIND,
+  AI_USAGE_BUDGET_KIND,
+  AI_USAGE_META_KIND,
+];
+
 function projectState(
   store: EdgeD1Store,
   tenant: TenantContext,
@@ -856,6 +884,18 @@ function projectState(
   const svc = makeAppService(store, tenant, env, clock, ids, tenantAiKeys);
   const resp = svc.handle({ kind: 'user', email: tenant.email }, { type: 'state.get', requestId: `state_${ids.next()}`, payload: {} });
   return resp.ok ? mergeEdgeConnectionsIntoState(resp.state, store, env, clock, tenantAiKeys, tenant.email) : undefined;
+}
+
+async function projectFullState(
+  store: EdgeD1Store,
+  tenant: TenantContext,
+  env: EdgeEnv,
+  clock: Clock,
+  ids: Ids,
+  tenantAiKeys?: TenantAiKeyMap
+): Promise<UiState | undefined> {
+  await store.ensureKinds(ALL_STATE_KINDS);
+  return projectState(store, tenant, env, clock, ids, tenantAiKeys);
 }
 
 function addActivity(store: EdgeD1Store, clock: Clock, ids: Ids, entry: Omit<Activity, 'id' | 'at'>): void {
@@ -1496,7 +1536,11 @@ async function runEdgeAgentCommand(
   readOnlyExternal = false,
   allowCalendarWrite = false,
   onEvent?: (event: string, data: unknown) => void,
-  streamOptions?: { onTextDelta?: (chunk: string) => void; streamEnabled?: boolean }
+  streamOptions?: {
+    onTextDelta?: (chunk: string) => void;
+    onRoundReset?: (nextRound: number) => void;
+    streamEnabled?: boolean;
+  }
 ): Promise<{
   message: ChatMessage;
   assistantMessage: ChatMessage;
@@ -2919,6 +2963,14 @@ async function runEdgeAgentCommand(
         content: JSON.stringify(result),
       });
     }
+
+    // Signal clients to clear any round-N preamble text before streaming the next round's output.
+    const nextRound = round + 1;
+    if (streamOptions?.onRoundReset) {
+      streamOptions.onRoundReset(nextRound);
+    } else {
+      onEvent?.('round_reset', { round: nextRound });
+    }
   }
 
   if (maxRoundsReached && !finalText) {
@@ -3204,6 +3256,10 @@ export function kindsForRpcCommand(cmdType: string): readonly string[] | null {
   }
 }
 
+// Read-only RPCs that return a scoped `value` without `state`, preserving P3
+// selective single-query D1 loading while never emitting partial/wiped UiState.
+const LIGHTWEIGHT_NO_STATE_RPC_COMMANDS = new Set(['routine.list', 'ai.usage.get']);
+
 function isFirstPartyHumanAuth(auth: { source: 'cookie' | 'bearer'; tenant: TenantContext }): boolean {
   return auth.source === 'cookie' || auth.tenant.clientId === ANDROID_CLIENT_ID;
 }
@@ -3290,10 +3346,15 @@ async function handleApiRpc(
   }
 
   const selectiveKinds = kindsForRpcCommand(command.type);
+  const isLightweightNoStateRpc = LIGHTWEIGHT_NO_STATE_RPC_COMMANDS.has(command.type);
   const store = selectiveKinds
-    ? await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, selectiveKinds, clock)
+    ? await EdgeD1Store.loadKinds(
+        env.DB,
+        auth.tenant.tenantId,
+        isLightweightNoStateRpc ? selectiveKinds : [...selectiveKinds, ...ALL_STATE_KINDS],
+        clock
+      )
     : await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
-  const loadMs = store.metrics().loadMs;
   const appStart = performance.now();
 
   let vault: EdgeSecretVault | null = null;
@@ -3303,14 +3364,14 @@ async function handleApiRpc(
     tenantAiKeys = await loadTenantAiKeyMap(vault);
   }
 
-  let rpcResult: RpcResponse;
+  let rpcResult: RpcResponse | { ok: true; value?: unknown };
   try {
     if (command.type === 'sync.now') {
       const value = await syncTenantAsync(env, auth.tenant.tenantId, store, clock, ids, options);
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'ai.key.save') {
       const activeVault = vault ?? createEdgeSecretVault(env, auth.tenant.tenantId, clock);
@@ -3339,7 +3400,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: res,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'ai.key.remove') {
       const rawProvider = typeof command.payload.provider === 'string' ? command.payload.provider.trim().toLowerCase() : '';
@@ -3357,7 +3418,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: { provider: rawProvider, removed: true },
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'ai.usage.get') {
       const settings = readSettingsFromStore(store);
@@ -3371,7 +3432,6 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else if (command.type === 'ai.usage.budget.save') {
       const settings = readSettingsFromStore(store);
@@ -3391,7 +3451,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'ai.usage.week.reset') {
       const settings = readSettingsFromStore(store);
@@ -3411,7 +3471,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'ai.usage.alerts.dismiss') {
       const settings = readSettingsFromStore(store);
@@ -3432,14 +3492,13 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'routine.list') {
       const value = listRoutines(store, clock.now());
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
       };
     } else if (command.type === 'routine.save') {
       const saved = saveRoutine(store, clock, ids, command.payload, readSettingsFromStore(store).timeZone);
@@ -3451,7 +3510,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: saved,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'routine.delete') {
       const id = typeof command.payload.id === 'string' ? command.payload.id.trim() : '';
@@ -3468,7 +3527,7 @@ async function handleApiRpc(
       });
       rpcResult = {
         ok: true,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'routine.runNow') {
       const id = typeof command.payload.id === 'string' ? command.payload.id.trim() : '';
@@ -3519,7 +3578,7 @@ async function handleApiRpc(
         rpcResult = {
           ok: true,
           value: { routine: updated, message: res.assistantMessage },
-          state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
         };
       } catch (err) {
         const errMsg = scrubKey(err instanceof Error ? err.message : 'Routine execution failed.', env, tenantAiKeys).slice(0, 280);
@@ -3542,7 +3601,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'agent.action.confirm') {
       const actionId = typeof command.payload.id === 'string' ? command.payload.id.trim() : '';
@@ -3575,7 +3634,7 @@ async function handleApiRpc(
         rpcResult = {
           ok: true,
           value: { id: actionId, status: 'dismissed', tool: actionRow.data.tool, resultSummary },
-          state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
         };
       } else {
         try {
@@ -3611,7 +3670,7 @@ async function handleApiRpc(
               result: executed.result,
               resultSummary: executed.summary,
             },
-            state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+            state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
           };
         } catch (err) {
           const errMsg = scrubKey(err instanceof Error ? err.message : 'Action execution failed.', env, tenantAiKeys).slice(0, 280);
@@ -3644,7 +3703,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: sendOutcome,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'account.connect' || command.type === 'background.connect') {
       const caps = Array.isArray(command.payload.capabilities)
@@ -3660,7 +3719,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: { authUrl: linked.authUrl, authorizationUrl: linked.authUrl, pendingId: linked.pendingId },
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'draft.rephrase') {
       const settings = readSettingsFromStore(store);
@@ -3706,7 +3765,7 @@ async function handleApiRpc(
       const parsed = proposalSchema.safeParse(rawJson);
       if (!parsed.success) throw new AppError('INVALID_AI_PROPOSAL', 'AI returned an invalid rephrase proposal.');
       addActivity(store, clock, ids, { kind: 'draft.rephrase', status: 'success', message: 'AI rephrase proposed.' });
-      rpcResult = { ok: true, value: parsed.data, state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)! };
+      rpcResult = { ok: true, value: parsed.data, state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))! };
     } else if (command.type === 'task.addToCalendar') {
       const taskId = String(command.payload.id ?? '');
       const dest = command.payload.destination as { connectionId?: string; calendarId?: string } | undefined;
@@ -3771,7 +3830,7 @@ async function handleApiRpc(
       rpcResult = {
         ok: true,
         value: { task: updated, event },
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'account.disconnect') {
       const connId = String(command.payload.id ?? '');
@@ -3837,7 +3896,7 @@ async function handleApiRpc(
       });
       rpcResult = {
         ok: true,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else if (command.type === 'settings.save') {
       const rawSettings = command.payload.settings;
@@ -3854,6 +3913,7 @@ async function handleApiRpc(
       }
       const baseSettings = { ...settingsObj };
       delete baseSettings.strictQuarantineReader;
+      await store.ensureKinds(ALL_STATE_KINDS);
       const svc = makeAppService(store, auth.tenant, env, clock, ids, tenantAiKeys);
       const resp = svc.handle(
         { kind: 'user', email: auth.tenant.email },
@@ -3873,7 +3933,7 @@ async function handleApiRpc(
         rpcResult = {
           ok: true,
           value: savedSettings,
-          state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
         };
       } else {
         rpcResult = {
@@ -3889,9 +3949,10 @@ async function handleApiRpc(
       store.put('edge_connections', connId, { ...row.data, paused }, row.version);
       rpcResult = {
         ok: true,
-        state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys)!,
+        state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
       };
     } else {
+      await store.ensureKinds(ALL_STATE_KINDS);
       const svc = makeAppService(store, auth.tenant, env, clock, ids, tenantAiKeys);
       const resp = svc.handle({ kind: 'user', email: auth.tenant.email }, command);
       rpcResult = resp.ok
@@ -3901,10 +3962,13 @@ async function handleApiRpc(
   } catch (err) {
     const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
     const message = scrubKey(err instanceof Error ? err.message : 'Workspace request failed.', env, tenantAiKeys);
+    const errorState = isLightweightNoStateRpc
+      ? undefined
+      : await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys);
     rpcResult = {
       ok: false,
       error: { code, message },
-      state: projectState(store, auth.tenant, env, clock, ids, tenantAiKeys),
+      ...(errorState ? { state: errorState } : {}),
     };
   }
 
@@ -3916,7 +3980,7 @@ async function handleApiRpc(
   }
 
   return jsonResp(rpcResult, 200, {
-    'server-timing': formatServerTiming(loadMs, appMs, flushMs),
+    'server-timing': formatServerTiming(store.metrics().loadMs, appMs, flushMs),
   });
 }
 
@@ -4285,6 +4349,10 @@ async function handleAgentStream(
             streamedChars += chunk.length;
             send('delta', { text: chunk });
           },
+          onRoundReset: (nextRound: number) => {
+            streamedChars = 0;
+            send('round_reset', { round: nextRound });
+          },
         }
       );
       if (streamedChars === 0) {
@@ -4297,7 +4365,7 @@ async function handleAgentStream(
       if (store.isDirty()) {
         await store.flush();
       }
-      const state = projectState(store, auth.tenant, env, clock, ids, tenantAiKeys);
+      const state = await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys);
       send('done', {
         ok: true,
         value,

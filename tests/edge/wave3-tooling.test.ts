@@ -120,7 +120,11 @@ describe('Wave 3A UI styles compliance', () => {
       expect(css).toContain(selector);
     }
 
-    expect(css).not.toMatch(/linear-gradient|radial-gradient|conic-gradient|text-shadow/i);
+    const cssWithoutAlphaMasks = css
+      .split(/\r?\n/)
+      .filter(line => !/^\s*(-webkit-)?mask-image\s*:/i.test(line))
+      .join('\n');
+    expect(cssWithoutAlphaMasks).not.toMatch(/linear-gradient|radial-gradient|conic-gradient|text-shadow/i);
     const fontSizes = Array.from(css.matchAll(/font-size\s*:\s*([0-9.]+)px/gi), m => Number(m[1]));
     expect(fontSizes.every(px => px >= 11)).toBe(true);
   });

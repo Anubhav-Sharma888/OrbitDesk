@@ -18,7 +18,16 @@ import type {
   Task,
   UiState,
 } from '../shared/contracts';
-import { appendInlineMarkdown, appendMarkdownContent, safeHttpsUrl } from './components/markdown.js';
+import { renderConfirmAgentActionBody } from './components/action-cards.js';
+import { openCommandPalette } from './components/command-palette.js';
+import {
+  closeActiveComposerOverlay,
+  openAccountsPopover,
+  openMobilePulseSheet,
+  openPromptsPopover,
+  renderAccountsPopoverTrigger,
+} from './components/composer-popovers.js';
+import { appendMarkdownContent, safeHttpsUrl } from './components/markdown.js';
 import {
   buildUiCacheScopeKey,
   clearUiStateSnapshot,
@@ -387,7 +396,7 @@ const views: View[] = ['Dashboard', 'Tasks', 'Chat', 'Replies', 'Routines', 'Acc
 const viewIcons: Record<View, IconName> = {
   Dashboard: 'dashboard',
   Tasks: 'tasks',
-  Chat: 'chat',
+  Chat: 'spark',
   Replies: 'replies',
   Routines: 'clock',
   Accounts: 'accounts',
@@ -396,28 +405,27 @@ const viewIcons: Record<View, IconName> = {
   Settings: 'settings',
 };
 const viewEyebrows: Record<View, string> = {
-  Dashboard: 'Your living workspace',
+  Dashboard: 'Your daily briefing',
   Tasks: 'Official deadlines · separate personal plans',
-  Chat: 'AI agent · saved privately across devices',
+  Chat: 'AI assistant · saved privately across devices',
   Replies: 'Your words · explicit exact-version send',
   Routines: 'Background schedule · drafts only · optional Calendar',
   Accounts: 'Explicit grants · safe defaults',
   Routing: 'Overrides → priority rules → account defaults',
-  Activity: 'Immutable workspace log · no credentials shown',
+  Activity: 'Workspace log · no credentials shown',
   Settings: 'AI keys · spending caps · workspace · session',
 };
 const viewHeadings: Record<View, string> = {
   Dashboard: 'Today',
-  Tasks: 'Tasks & Triage',
-  Chat: 'Assistant',
-  Replies: 'Inbox & Drafts',
-  Routines: 'Scheduled Tasks',
-  Accounts: 'Accounts & Apps',
-  Routing: 'Routing',
-  Activity: 'Activity',
+  Tasks: 'Task Triage',
+  Chat: 'Ask AI',
+  Replies: 'Drafts',
+  Routines: 'Schedule',
+  Accounts: 'Accounts',
+  Routing: 'Routing Rules',
+  Activity: 'Activity Log',
   Settings: 'Settings',
 };
-const legacyDrawerViews: View[] = ['Tasks', 'Routing', 'Activity'];
 
 function parseHashView(rawHash: string): View {
   const clean = rawHash.replace(/^#/, '');
@@ -457,9 +465,13 @@ let preferNewChat = true;
 let signInLoginHint = '';
 const PENDING_NEW_CHAT_KEY = '__new_chat__';
 let selectedDraft = '';
+let mobileDraftOpen = false;
+let createDraftFormOpen = false;
+let showAllProviderPills = false;
 let selectedRule = '';
 let importPreview = '';
 let drawerOpen = false;
+let drawerSearchQuery = '';
 let starterPromptsOpen = false;
 let chatAccountOverrides: Record<string, string[]> = {};
 const composerDrafts = new Map<string, string>();
@@ -470,7 +482,91 @@ let agentStreamActive = false;
 let agentStreamText = '';
 let agentStreamTraces: ToolTraceLike[] = [];
 let agentStreamActions: AgentPendingAction[] = [];
+let agentStreamUsage: AgentUsageMetaLike | null = null;
+let agentStreamAbortController: AbortController | null = null;
+let lastRenderedChatId = '';
+let pendingScrollToBottom = false;
+let activeApprovalObserver: IntersectionObserver | null = null;
 let selectedZohoRegion = 'zoho.in';
+
+const CHAT_META_STORAGE_KEY_PREFIX = 'orbitdesk_chat_meta_v1:';
+let localChatTitleOverrides: Record<string, string> = {};
+let hiddenChatIds = new Set<string>();
+let loadedChatMetaOwner = '';
+
+function loadLocalChatMeta(owner: string): void {
+  const key = owner.trim().toLowerCase();
+  if (!key || loadedChatMetaOwner === key) return;
+  loadedChatMetaOwner = key;
+  localChatTitleOverrides = {};
+  hiddenChatIds = new Set<string>();
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(`${CHAT_META_STORAGE_KEY_PREFIX}${key}`);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { titles?: Record<string, string>; hidden?: string[] };
+    if (parsed.titles && typeof parsed.titles === 'object') {
+      localChatTitleOverrides = { ...parsed.titles };
+    }
+    if (Array.isArray(parsed.hidden)) {
+      hiddenChatIds = new Set(parsed.hidden.filter((x): x is string => typeof x === 'string'));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function saveLocalChatMeta(owner?: string): void {
+  const key = (owner || state?.app.owner || '').trim().toLowerCase();
+  if (!key) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      `${CHAT_META_STORAGE_KEY_PREFIX}${key}`,
+      JSON.stringify({
+        titles: localChatTitleOverrides,
+        hidden: Array.from(hiddenChatIds),
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearLocalChatMeta(): void {
+  const key = (loadedChatMetaOwner || state?.app.owner || '').trim().toLowerCase();
+  loadedChatMetaOwner = '';
+  localChatTitleOverrides = {};
+  hiddenChatIds = new Set<string>();
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (key) localStorage.removeItem(`${CHAT_META_STORAGE_KEY_PREFIX}${key}`);
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CHAT_META_STORAGE_KEY_PREFIX)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getChatDisplayTitle(conv: Conversation): string {
+  return localChatTitleOverrides[conv.id]?.trim() || conv.title || 'Untitled chat';
+}
+
+function visibleConversations(s: UiState): Conversation[] {
+  loadLocalChatMeta(s.app.owner);
+  return sortConversationsNewestFirst(s.conversations).filter(c => !hiddenChatIds.has(c.id));
+}
+
+function timeOfDayGreeting(hour = new Date().getHours()): string {
+  if (hour >= 5 && hour < 12) return 'Good morning.';
+  if (hour >= 12 && hour < 17) return 'Good afternoon.';
+  if (hour >= 17) return 'Good evening.';
+  return 'Working late.';
+}
 const confirmedAgentActions = new Map<
   string,
   { status: 'pending' | 'approved' | 'dismissed' | 'failed'; allowCalendarWrite?: boolean; note?: string; error?: string }
@@ -591,16 +687,21 @@ function micIconSvg(size = 16): SVGSVGElement {
 
 function syncVoiceMicButtonVisual() {
   const btn = document.querySelector<HTMLButtonElement>('.voice-mic-btn');
-  if (!btn) return;
-  btn.classList.toggle('is-listening', voiceListening);
-  btn.setAttribute('aria-pressed', String(voiceListening));
-  btn.setAttribute(
-    'aria-label',
-    voiceListening ? 'Stop voice dictation' : 'Dictate message with voice'
-  );
-  btn.title = voiceListening
-    ? 'Listening · tap to stop (auto-off after 10s silence)'
-    : 'Dictate message with voice (tap to start/stop)';
+  if (btn) {
+    btn.classList.toggle('is-listening', voiceListening);
+    btn.setAttribute('aria-pressed', String(voiceListening));
+    btn.setAttribute(
+      'aria-label',
+      voiceListening ? 'Stop voice dictation' : 'Dictate message with voice'
+    );
+    btn.title = voiceListening
+      ? 'Listening · tap to stop (auto-off after 10s silence)'
+      : 'Dictate message with voice (tap to start/stop)';
+  }
+  const pill = document.querySelector<HTMLElement>('.voice-listening-pill');
+  if (pill) {
+    pill.hidden = !voiceListening;
+  }
 }
 
 function stopVoiceDictation(noticeMessage?: string) {
@@ -664,6 +765,7 @@ function launchVoiceRecognitionInstance(SpeechRec: SpeechRecognitionCtor) {
       liveTa.value = appendFormattedTranscript(liveTa.value, formatted);
       composerDrafts.set(voiceSessionChatId, liveTa.value);
       autoGrowComposer(liveTa);
+      syncComposerSendButtonInDom();
     };
     rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
       const code = event?.error || '';
@@ -739,17 +841,50 @@ function buildOfflineBannerElement(): HTMLElement | null {
   return bar;
 }
 
+function syncComposerSendButtonInDom() {
+  const sendBtn = document.querySelector<HTMLButtonElement>('.compose-send-btn');
+  const offlinePill = document.querySelector<HTMLElement>('.compose-offline-pill');
+  const online = isBrowserOnline();
+  if (offlinePill) {
+    offlinePill.hidden = online;
+  }
+  const topbarSub = document.querySelector<HTMLElement>('.app-topbar-subtitle');
+  if (topbarSub && topbarSub.dataset.offlineSub === 'true') {
+    topbarSub.hidden = online;
+  }
+  if (!sendBtn) return;
+  if (sendBtn.classList.contains('is-stop')) {
+    sendBtn.disabled = false;
+    return;
+  }
+  const ta = document.querySelector<HTMLTextAreaElement>('[data-focus-key="chat-composer-textarea"]');
+  const hasText = Boolean(ta?.value.trim());
+  const unavailable = sendBtn.dataset.agentUnavailable === 'true';
+  sendBtn.disabled = !hasText || unavailable || !online;
+  sendBtn.classList.toggle('is-empty', !hasText);
+  sendBtn.classList.toggle('is-offline', !online);
+  sendBtn.title = !online
+    ? 'Offline — reconnect to ask AI'
+    : unavailable
+      ? 'Configure or enable your AI provider first'
+      : !hasText
+        ? 'Type a message to send'
+        : 'Send message (Ctrl/⌘+Enter)';
+}
+
 function updateOfflineBannerSlot() {
   const slot = document.getElementById('offline-banner-slot');
-  if (!slot) return;
-  const banner = buildOfflineBannerElement();
-  if (banner) {
-    slot.replaceChildren(banner);
-    slot.hidden = false;
-  } else {
-    slot.replaceChildren();
-    slot.hidden = true;
+  if (slot) {
+    const banner = buildOfflineBannerElement();
+    if (banner) {
+      slot.replaceChildren(banner);
+      slot.hidden = false;
+    } else {
+      slot.replaceChildren();
+      slot.hidden = true;
+    }
   }
+  syncComposerSendButtonInDom();
 }
 
 function isPushSupported(): boolean {
@@ -848,7 +983,7 @@ async function handleTogglePush(enable: boolean) {
   }
   if (!isEdgeMode()) {
     persistPushEnabled(false);
-    showToast('Web Push notifications are only available on the Edge web server.');
+    showToast('Web Push notifications are only available on the hosted web server.', 'error');
     render();
     return;
   }
@@ -913,7 +1048,7 @@ async function handleTogglePush(enable: boolean) {
     }
     if (!reg || !reg.pushManager) {
       persistPushEnabled(false);
-      showToast('Web Push service worker is not active yet. Reload over HTTPS once configured.');
+      showToast('Push notification support is not active yet. Reload over HTTPS once configured.', 'error');
       return;
     }
 
@@ -941,7 +1076,7 @@ async function handleTogglePush(enable: boolean) {
 
     if (!sub) {
       persistPushEnabled(false);
-      showToast('Browser notifications are allowed, but Web Push VAPID is not configured on this server yet.');
+      showToast('Browser notifications are allowed, but push alerts are not configured on this server yet.', 'error');
       return;
     }
 
@@ -1045,6 +1180,7 @@ async function handleDeleteAllData(): Promise<void> {
     stateEpoch += 1;
     swrSyncing = false;
     clearSwrBootCache();
+    clearLocalChatMeta();
     const nativeBridge = getNativeBridge();
     if (nativeBridge?.clearSession) {
       try {
@@ -1063,6 +1199,7 @@ async function handleDeleteAllData(): Promise<void> {
     settingsAiDraft = null;
     composerDrafts.clear();
     drawerOpen = false;
+    document.body.classList.toggle('drawer-open', false);
     closeOpenDialogs();
     render();
     showToast('All OrbitDesk data has been permanently deleted from this server.');
@@ -1246,6 +1383,8 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
   const onBreakpointChange = () => {
     if (state) render();
   };
+  window.matchMedia('(min-width: 641px)').addEventListener?.('change', onBreakpointChange);
+  window.matchMedia('(max-width: 860px)').addEventListener?.('change', onBreakpointChange);
   window.matchMedia('(min-width: 1024px)').addEventListener?.('change', onBreakpointChange);
   window.matchMedia('(min-width: 1280px)').addEventListener?.('change', onBreakpointChange);
 }
@@ -1571,7 +1710,25 @@ function formatEventWindow(start: string, end: string, timeZone: string): string
   return cleanEnd ? `${fmt(cleanStart)} – ${fmt(cleanEnd)} (${tz})` : `${fmt(cleanStart)} (${tz})`;
 }
 
-function showToast(message: string) {
+function inferToastTone(message: string): 'success' | 'error' | 'info' {
+  if (
+    /\b(fail|failed|failure|error|blocked|expired|denied|reject|rejected|could not|unable|unavailable|invalid|missing|conflict|disabled in demo)\b/i.test(
+      message
+    )
+  ) {
+    return 'error';
+  }
+  if (
+    /\b(saved|sent|enabled|connected|copied|done|approved|deleted|created|updated|completed|restored|dismissed|reset|cleared|renamed|removed)\b/i.test(
+      message
+    )
+  ) {
+    return 'success';
+  }
+  return 'info';
+}
+
+function showToast(message: string, tone?: 'success' | 'error' | 'info', glyph?: IconName) {
   let region = document.getElementById('toast-region');
   if (!region) {
     region = el('div', 'toast-region');
@@ -1581,12 +1738,20 @@ function showToast(message: string) {
   while (region.children.length >= 3) {
     region.firstElementChild?.remove();
   }
-  const toast = el('div', 'toast');
-  toast.setAttribute('role', 'status');
-  toast.setAttribute('aria-live', 'polite');
+  const resolvedTone = tone ?? inferToastTone(message);
+  const resolvedGlyph: IconName =
+    glyph ?? (resolvedTone === 'error' ? 'alert' : resolvedTone === 'success' ? 'check' : 'spark');
+  const toast = el('div', `toast is-${resolvedTone}`);
+  if (resolvedTone === 'error') {
+    toast.setAttribute('role', 'alert');
+    toast.setAttribute('aria-live', 'assertive');
+  } else {
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+  }
   const copy = el('span', 'toast-text', message);
-  const dismiss = iconBtn('close', () => toast.remove(), 'Dismiss notification', 'toast-close', 13);
-  add(toast, icon('calendar', 14), copy, dismiss);
+  const dismiss = iconBtn('close', () => toast.remove(), 'Dismiss notification', 'toast-close', 13, true);
+  add(toast, icon(resolvedGlyph, 14), copy, dismiss);
   region.append(toast);
   window.setTimeout(() => {
     if (toast.isConnected) toast.remove();
@@ -1642,6 +1807,7 @@ function openExternalAuthUrl(url: string) {
 }
 
 function closeOpenDialogs() {
+  closeActiveComposerOverlay();
   document.querySelectorAll('dialog[open]').forEach(dlg => {
     try {
       (dlg as HTMLDialogElement).close();
@@ -1649,6 +1815,24 @@ function closeOpenDialogs() {
       dlg.remove();
     }
   });
+}
+
+function applyIncomingState(incoming: UiState | undefined): void {
+  if (!incoming || typeof incoming !== 'object') return;
+  if (
+    state &&
+    (!incoming.app ||
+      !incoming.settings ||
+      !Array.isArray(incoming.accounts) ||
+      !Array.isArray(incoming.tasks) ||
+      !Array.isArray(incoming.conversations) ||
+      !Array.isArray(incoming.messages) ||
+      !Array.isArray(incoming.drafts))
+  ) {
+    state = { ...state, ...incoming };
+    return;
+  }
+  state = incoming;
 }
 
 function getConnectedServerHost(): string {
@@ -1735,9 +1919,9 @@ async function refreshStateInBackground(bootEpoch: number): Promise<void> {
       return;
     }
     if (response.state) {
-      state = response.state;
+      applyIncomingState(response.state);
       sessionExpired = false;
-      persistLiveStateSnapshot(response.state);
+      persistLiveStateSnapshot(state);
     }
     render();
   } catch {
@@ -1769,8 +1953,10 @@ async function signOutWorkspace() {
   stateEpoch += 1;
   swrSyncing = false;
   clearSwrBootCache();
+  clearLocalChatMeta();
   const nativeBridge = getNativeBridge();
   drawerOpen = false;
+  document.body.classList.toggle('drawer-open', false);
   closeOpenDialogs();
   let rpcOk = false;
   try {
@@ -1867,7 +2053,7 @@ async function perform(
   document.body.classList.add('working');
   try {
     const response = await call(type, payload);
-    if (response.state) state = response.state;
+    if (response.state) applyIncomingState(response.state);
     if (!response.ok) {
       const errCode = response.error.code || '';
       const errMsg = response.error.message;
@@ -1884,7 +2070,7 @@ async function perform(
       return;
     }
     sessionExpired = false;
-    if (response.state) persistLiveStateSnapshot(response.state);
+    if (response.state) persistLiveStateSnapshot(state);
     notice = message;
     success?.(response.value);
   } catch (error) {
@@ -1911,7 +2097,9 @@ function showError(message: string) {
 }
 
 function openDrawer() {
+  closeActiveComposerOverlay();
   drawerOpen = true;
+  document.body.classList.toggle('drawer-open', true);
   render();
   queueMicrotask(() => {
     document.querySelector<HTMLElement>('#chat-drawer [aria-label="Close menu"]')?.focus();
@@ -1920,6 +2108,8 @@ function openDrawer() {
 
 function closeDrawer(restoreFocus = false) {
   drawerOpen = false;
+  drawerSearchQuery = '';
+  document.body.classList.toggle('drawer-open', false);
   render();
   if (restoreFocus) {
     queueMicrotask(() => {
@@ -1935,9 +2125,97 @@ function navigate(next: View, resetTask = true) {
   problem = '';
   notice = '';
   drawerOpen = false;
+  drawerSearchQuery = '';
+  document.body.classList.toggle('drawer-open', false);
+  if (next !== 'Replies') {
+    mobileDraftOpen = false;
+    createDraftFormOpen = false;
+  }
   if (resetTask) selectedTask = '';
   render();
   window.scrollTo({ top: 0 });
+}
+
+function renameChatDialog(conv: Conversation) {
+  const currentTitle = getChatDisplayTitle(conv);
+  const d = modal('Rename chat');
+  const form = el('form', 'form-stack');
+  const titleField = field('Chat title', 'text', currentTitle, true, 'e.g. Midterm study plan');
+  titleField.input.maxLength = 120;
+  const actions = el('div', 'modal-actions');
+  add(
+    actions,
+    button('Cancel', () => d.close(), 'button secondary', undefined, true),
+    formSubmit(form, 'Save title', () => {
+      const nextTitle = titleField.input.value.trim();
+      if (!nextTitle) {
+        showToast('Enter a chat title.', 'error');
+        return;
+      }
+      localChatTitleOverrides[conv.id] = nextTitle;
+      saveLocalChatMeta();
+      d.close();
+      void call('conversation.rename', { id: conv.id, title: nextTitle })
+        .then(res => {
+          if (res.ok && res.state) {
+            applyIncomingState(res.state);
+            persistLiveStateSnapshot(state);
+          }
+        })
+        .catch(() => {});
+      showToast('Chat renamed.', 'success');
+      render();
+    })
+  );
+  add(form, titleField.wrap, actions);
+  d.append(form);
+  titleField.input.focus();
+  titleField.input.select();
+}
+
+function deleteChatDialog(conv: Conversation) {
+  const displayTitle = getChatDisplayTitle(conv);
+  const d = modal('Delete this chat?');
+  const acts = el('div', 'modal-actions');
+  add(
+    acts,
+    button('Cancel', () => d.close(), 'button secondary', undefined, true),
+    button(
+      'Delete chat',
+      () => {
+        hiddenChatIds.add(conv.id);
+        delete localChatTitleOverrides[conv.id];
+        composerDrafts.delete(conv.id);
+        delete chatAccountOverrides[conv.id];
+        saveLocalChatMeta();
+        if (selectedChat === conv.id) {
+          selectedChat = '';
+          preferNewChat = true;
+        }
+        d.close();
+        void call('conversation.delete', { id: conv.id })
+          .then(res => {
+            if (res.ok && res.state) {
+              applyIncomingState(res.state);
+              persistLiveStateSnapshot(state);
+              render();
+            }
+          })
+          .catch(() => {});
+        showToast('Chat deleted.', 'success');
+        render();
+      },
+      'button danger',
+      undefined,
+      true
+    )
+  );
+  add(
+    d,
+    el('p', '', displayTitle),
+    el('p', 'muted', 'This thread will be removed from your recent chats list.'),
+    acts
+  );
 }
 
 function sortConversationsNewestFirst(list: Conversation[]): Conversation[] {
@@ -2340,12 +2618,30 @@ function formatTokensCompact(value: number): string {
   return `${m.toFixed(digits)}M`;
 }
 
+function shortModelLabel(s: UiState): string {
+  const ai = getAiStatus(s);
+  const cfg = getAiSettings(s);
+  if (s.app.mode === 'demo') return 'Demo';
+  if (!isAiLiveConfigured(s)) return 'Setup AI';
+  const provider = ai?.provider || cfg.aiProvider || 'gemini';
+  const model = (ai?.model || cfg.aiModel || getCatalogEntry(provider, ai).defaultModel || '').trim();
+  if (!model) return providerLabel(provider);
+  const cleaned = model.includes('/') ? model.slice(model.lastIndexOf('/') + 1) : model;
+  const compact = cleaned
+    .replace(/^gemini-([0-9.]+)-.*$/i, 'Gemini $1')
+    .replace(/^gpt-([0-9.]+).*$/i, 'GPT-$1')
+    .replace(/^claude-[a-z]+-([0-9]+)-([0-9]+)$/i, 'Claude $1.$2')
+    .replace(/:free$/i, '');
+  return compact.length > 16 ? `${compact.slice(0, 15)}…` : compact;
+}
+
 function createUsageRingSvg(pct: number, size: number, strokeWidth: number, warn: boolean): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const clamped = clampedPct(pct);
+  const visualPct = clamped === 0 ? 0 : clamped < 5 ? 5 : clamped;
   const r = (size - strokeWidth) / 2;
   const c = 2 * Math.PI * r;
-  const offset = c * (1 - clamped / 100);
+  const offset = c * (1 - visualPct / 100);
   const center = size / 2;
 
   const svg = document.createElementNS(ns, 'svg');
@@ -2374,6 +2670,9 @@ function createUsageRingSvg(pct: number, size: number, strokeWidth: number, warn
   arc.setAttribute('stroke-linecap', 'round');
   arc.setAttribute('stroke-dasharray', c.toFixed(3));
   arc.setAttribute('stroke-dashoffset', offset.toFixed(3));
+  if (clamped === 0) {
+    arc.setAttribute('stroke-opacity', '0');
+  }
   arc.setAttribute('transform', `rotate(-90 ${center} ${center})`);
   arc.setAttribute('class', 'usage-ring-arc');
   svg.append(arc);
@@ -2519,6 +2818,109 @@ function shortDueLabel(due?: Due): string {
   return dateLabel(due.at);
 }
 
+function triggerCommandPalette(): void {
+  if (!state) return;
+  const s = state;
+  closeActiveComposerOverlay();
+  openCommandPalette({
+    state: {
+      ...s,
+      conversations: visibleConversations(s).map(c => ({ ...c, title: getChatDisplayTitle(c) })),
+    },
+    activeView: view === 'Settings' && settingsTab === 'usage' ? 'Settings:usage' : view,
+    isDark: getTheme() === 'dark',
+    onNavigate: target => navigate(target as View),
+    onSelectChat: id => {
+      selectedChat = id;
+      preferNewChat = false;
+      starterPromptsOpen = false;
+      pendingScrollToBottom = true;
+      navigate('Chat');
+    },
+    onNewChat: createQuickConversation,
+    onToggleTheme: () => {
+      applyTheme(getTheme() === 'dark' ? 'light' : 'dark');
+      render();
+    },
+    onOpenDraft: draftId => {
+      selectedDraft = draftId;
+      mobileDraftOpen = true;
+      navigate('Replies');
+    },
+    onRunRoutine: routineId => {
+      const r = getRoutinesList(s).find(item => item.id === routineId);
+      if (!r) {
+        navigate('Routines');
+        return;
+      }
+      navigate('Routines');
+      perform(
+        'routine.runNow',
+        { id: r.id },
+        value => {
+          const val = value as { routine?: ScheduledRoutine; message?: ChatMessage } | undefined;
+          const convId = val?.routine?.conversationId || val?.message?.conversationId;
+          if (convId) {
+            selectedChat = convId;
+            preferNewChat = false;
+            noticeAction = {
+              label: 'Open in Ask AI',
+              run: () => {
+                selectedChat = convId;
+                preferNewChat = false;
+                navigate('Chat');
+              },
+            };
+          }
+        },
+        `Ran "${r.title}". Review results in Ask AI.`
+      );
+    },
+    onOpenSettingsTab: tab => {
+      settingsTab = (tab as SettingsTab) || 'usage';
+      if (settingsTab === 'usage') focusAiUsage = true;
+      navigate('Settings');
+    },
+  });
+}
+
+function openMobilePulseForState(s: UiState): void {
+  openMobilePulseSheet({
+    state: s,
+    onOpenDraft: draftId => {
+      selectedDraft = draftId;
+      mobileDraftOpen = true;
+      navigate('Replies');
+    },
+    onApproveDraft: draft => {
+      const latest = state?.drafts.find(d => d.id === draft.id);
+      if (!latest) return;
+      if (latest.importedUnreviewed) {
+        showToast('Review this imported draft in Drafts before sending.', 'error');
+        return;
+      }
+      if (!latest.userContent.trim() || !latest.body.trim()) {
+        showToast('Add reply content in Drafts before sending.', 'error');
+        return;
+      }
+      confirmReply(latest);
+    },
+    onOpenTask: taskId => {
+      selectedTask = taskId;
+      navigate('Tasks');
+    },
+    onNavigate: target => navigate(target as View),
+    onDismissSpendAlert: alertId => {
+      void perform(
+        'ai.usage.alerts.dismiss',
+        alertId ? { alertId } : {},
+        undefined,
+        'Spend alert dismissed.'
+      );
+    },
+  });
+}
+
 function buildHavenLeftRail(
   s: UiState,
   reviewCount: number,
@@ -2542,7 +2944,7 @@ function buildHavenLeftRail(
   );
   add(brandLockup, brandBadge, brandCopy);
 
-  // Primary navigation (distinct labels keep exact Dashboard/Routing/Activity/Accounts free for drawer tests)
+  // Unified primary navigation (matches Mobile Bottom Dock labels & icons 1:1)
   const primarySection = el('div', 'haven-rail-section');
   const nav = el('nav', 'haven-rail-nav');
   nav.setAttribute('aria-label', 'Primary navigation');
@@ -2572,46 +2974,68 @@ function buildHavenLeftRail(
   add(
     nav,
     mkItem('Today', 'dashboard', view === 'Dashboard', () => navigate('Dashboard')),
-    mkItem('Assistant', 'spark', view === 'Chat', () => navigate('Chat')),
-    mkItem('Inbox & Drafts', 'replies', view === 'Replies', () => navigate('Replies'), draftCount, 'coral'),
-    mkItem('Scheduled Tasks', 'clock', view === 'Routines', () => navigate('Routines'), enabledRoutineCount, 'teal'),
-    mkItem('Usage & Caps', 'activity', view === 'Settings' && settingsTab === 'usage', jumpToUsageSettings),
-    mkItem('Accounts & Apps', 'accounts', view === 'Accounts', () => navigate('Accounts'))
+    mkItem('Ask AI', 'spark', view === 'Chat', () => navigate('Chat')),
+    mkItem('Drafts', 'replies', view === 'Replies', () => navigate('Replies'), draftCount, 'coral'),
+    mkItem('Schedule', 'clock', view === 'Routines', () => navigate('Routines'), enabledRoutineCount, 'teal'),
+    mkItem('Accounts', 'accounts', view === 'Accounts', () => navigate('Accounts'))
   );
   primarySection.append(nav);
 
-  // Subtle secondary workspace links
+  // Secondary workspace views (matches Mobile Drawer secondary views 1:1)
   const secondarySection = el('div', 'haven-rail-section');
   const secondaryNav = el('nav', 'haven-rail-nav');
   secondaryNav.setAttribute('aria-label', 'Workspace tools');
   add(
     secondaryNav,
-    mkItem('Task triage', 'tasks', view === 'Tasks', () => navigate('Tasks'), reviewCount, 'amber', true),
-    mkItem('Routing rules', 'routing', view === 'Routing', () => navigate('Routing'), 0, 'teal', true),
-    mkItem('Activity log', 'calendar', view === 'Activity', () => navigate('Activity'), 0, 'teal', true)
+    mkItem('Task Triage', 'tasks', view === 'Tasks', () => navigate('Tasks'), reviewCount, 'amber', true),
+    mkItem('Routing Rules', 'routing', view === 'Routing', () => navigate('Routing'), 0, 'teal', true),
+    mkItem('Activity Log', 'activity', view === 'Activity', () => navigate('Activity'), 0, 'teal', true),
+    mkItem('Usage & Caps', 'shield', view === 'Settings' && settingsTab === 'usage', jumpToUsageSettings, 0, 'teal', true)
   );
   add(secondarySection, el('p', 'eyebrow', 'More'), secondaryNav);
 
-  // Compact Recent chats section (top 8 newest-first)
-  const recentChats = sortConversationsNewestFirst(s.conversations).slice(0, 8);
+  // Compact Recent chats section (top 8 newest-first, with inline hover Rename/Delete)
+  const recentChats = visibleConversations(s).slice(0, 8);
   const chatsSection = el('div', 'haven-rail-section');
   const chatsList = el('div', 'haven-rail-chats');
   if (recentChats.length) {
     recentChats.forEach(c => {
-      chatsList.append(
-        button(
-          c.title,
-          () => {
-            selectedChat = c.id;
-            preferNewChat = false;
-            starterPromptsOpen = false;
-            navigate('Chat');
-          },
-          `haven-rail-chat-item ${view === 'Chat' && c.id === selectedChat ? 'active' : ''}`,
-          undefined,
-          true
-        )
+      const displayTitle = getChatDisplayTitle(c);
+      const isCurrent = view === 'Chat' && c.id === selectedChat;
+      const row = el('div', `chat-thread-row ${isCurrent ? 'active' : ''}`.trim());
+      const selectBtn = button(
+        displayTitle,
+        () => {
+          selectedChat = c.id;
+          preferNewChat = false;
+          starterPromptsOpen = false;
+          pendingScrollToBottom = true;
+          navigate('Chat');
+        },
+        `haven-rail-chat-item ${isCurrent ? 'active' : ''}`,
+        undefined,
+        true
       );
+      const rowActions = el('div', 'chat-row-actions');
+      const renameBtn = iconBtn(
+        'edit',
+        () => renameChatDialog(c),
+        `Rename ${displayTitle}`,
+        'chat-row-action-btn',
+        13,
+        true
+      );
+      const deleteBtn = iconBtn(
+        'trash',
+        () => deleteChatDialog(c),
+        `Delete ${displayTitle}`,
+        'chat-row-action-btn is-danger',
+        13,
+        true
+      );
+      add(rowActions, renameBtn, deleteBtn);
+      add(row, selectBtn, rowActions);
+      chatsList.append(row);
     });
   } else {
     chatsList.append(el('p', 'xs subtle', 'No chats yet.'));
@@ -2696,63 +3120,33 @@ function buildHavenLeftRail(
   );
   add(spendAnchor, ringWrap, spendCopy);
 
-  // Footer: owner + Settings + Switch server (Android) + Sign out
+  // Slim 56px horizontal rail footer (prevents clipping Usage & Caps and Accounts at 1440x900)
   const footer = el('div', 'haven-rail-footer');
-  const ownerRow = el('div', 'sidebar-owner-row');
-  const ownerMeta = el('div', 'owner-meta');
-  const ownerStatus = el('span', 'owner-status');
-  add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
-  add(ownerMeta, el('span', 'owner-copy', s.app.owner), ownerStatus);
-  add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
+  const ownerRow = el('div', 'haven-rail-owner');
+  const ownerEmail = el('span', 'haven-rail-owner-email', s.app.owner);
+  ownerEmail.title = s.app.owner;
+  add(ownerRow, el('div', 'owner-avatar', initial), ownerEmail);
 
   const footActions = el('div', 'haven-rail-footer-actions');
-  const railThemeIsDark = getTheme() === 'dark';
-  const railThemeBtn = button(
-    '',
-    () => {
-      applyTheme(railThemeIsDark ? 'light' : 'dark');
-      render();
-    },
-    'sidebar-theme-btn theme-toggle',
-    railThemeIsDark ? 'Switch to light theme' : 'Switch to dark theme',
-    true
-  );
-  railThemeBtn.dataset.testid = 'theme-toggle';
-  add(railThemeBtn, icon(railThemeIsDark ? 'sun' : 'moon', 14), el('span', '', railThemeIsDark ? 'Light mode' : 'Dark mode'));
-  footActions.append(railThemeBtn);
-
-  const railSettingsBtn = button(
-    '',
-    () => navigate('Settings'),
-    'sidebar-theme-btn',
-    'Settings',
-    true
-  );
-  add(railSettingsBtn, icon('settings', 14), el('span', '', 'Settings'));
-  footActions.append(railSettingsBtn);
+  const railThemeBtn = themeToggleBtn('haven-rail-icon-btn theme-toggle');
+  const railSettingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'haven-rail-icon-btn', 16, true);
+  footActions.append(railThemeBtn, railSettingsBtn);
 
   if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
-    const railSwitchBtn = button(
-      '',
-      () => openSwitchServerDialog(),
-      'sidebar-theme-btn',
-      'Switch server',
-      true
-    );
-    add(railSwitchBtn, icon('server', 14), el('span', '', 'Switch server'));
+    const railSwitchBtn = iconBtn('server', () => openSwitchServerDialog(), 'Switch server', 'haven-rail-icon-btn', 16, true);
     footActions.append(railSwitchBtn);
   }
 
-  const railSignOutBtn = button(
-    '',
+  const railSignOutBtn = iconBtn(
+    'logout',
     () => {
       void signOutWorkspace();
     },
-    'sidebar-theme-btn drawer-signout-btn',
     'Sign out',
+    'haven-rail-icon-btn is-danger',
+    16,
     true
   );
-  add(railSignOutBtn, icon('logout', 14), el('span', '', 'Sign out'));
   footActions.append(railSignOutBtn);
 
   add(footer, ownerRow, footActions);
@@ -2844,43 +3238,68 @@ function buildHavenPulseRail(s: UiState): HTMLElement {
     unsentDrafts.find(d => !d.importedUnreviewed && d.userContent.trim() && d.body.trim()) ||
     unsentDrafts[0];
   if (featuredDraft) {
+    // Deduplicate simultaneous Approve & Send buttons when the active chat already shows this draft card
+    const activeThreadDraftIds = new Set<string>();
+    if (view === 'Chat') {
+      if (selectedChat) {
+        (s.messages as MessageWithAgent[])
+          .filter(m => m.conversationId === selectedChat)
+          .forEach(m => {
+            (m.pendingActions ?? []).forEach(act => {
+              if (act.kind === 'confirm_send_draft') activeThreadDraftIds.add(act.draftId);
+            });
+          });
+      }
+      agentStreamActions.forEach(act => {
+        if (act.kind === 'confirm_send_draft') activeThreadDraftIds.add(act.draftId);
+      });
+    }
+    const isReviewingInChat = activeThreadDraftIds.has(featuredDraft.id);
     const canApprove = !featuredDraft.importedUnreviewed && Boolean(featuredDraft.userContent.trim()) && Boolean(featuredDraft.body.trim());
     const approvalCard = el('section', 'haven-pulse-card is-approval');
     const aHead = el('div', 'haven-pulse-card-head');
-    add(aHead, badge('Approval needed', 'coral'), el('span', 'xs subtle', `v${featuredDraft.version}`));
+    add(
+      aHead,
+      badge(isReviewingInChat ? 'Reviewing in chat' : 'Approval needed', isReviewingInChat ? 'teal' : 'coral'),
+      el('span', 'xs subtle', `v${featuredDraft.version}`)
+    );
     const snippet = (featuredDraft.body || featuredDraft.userContent || 'Empty draft — review before sending.').trim();
     const preview = snippet.length > 120 ? `${snippet.slice(0, 117)}…` : snippet;
     const acts = el('div', 'haven-pulse-actions');
-    const approveBtn = button(
-      'Approve & send',
-      () => {
-        const latest = state?.drafts.find(d => d.id === featuredDraft.id);
-        if (!latest) return;
-        if (latest.importedUnreviewed) {
-          showError('Review this imported draft in Pending Drafts before sending.');
-          return;
-        }
-        if (!latest.userContent.trim() || !latest.body.trim()) {
-          showError('Add reply content in Pending Drafts before sending.');
-          return;
-        }
-        confirmReply(latest);
-      },
-      'button accent-send compact',
-      'Approve & send'
-    );
-    approveBtn.disabled = !canApprove;
+    if (!isReviewingInChat) {
+      const approveBtn = button(
+        'Approve & Send',
+        () => {
+          const latest = state?.drafts.find(d => d.id === featuredDraft.id);
+          if (!latest) return;
+          if (latest.importedUnreviewed) {
+            showError('Review this imported draft in Drafts before sending.');
+            return;
+          }
+          if (!latest.userContent.trim() || !latest.body.trim()) {
+            showError('Add reply content in Drafts before sending.');
+            return;
+          }
+          confirmReply(latest);
+        },
+        'button accent-send compact',
+        'Approve & Send'
+      );
+      approveBtn.disabled = !canApprove;
+      acts.append(approveBtn);
+    }
     const editBtn = button(
-      'Edit',
+      isReviewingInChat ? 'Edit in Drafts' : 'Edit',
       () => {
         selectedDraft = featuredDraft.id;
+        mobileDraftOpen = true;
         navigate('Replies');
       },
       'button secondary compact',
-      'Edit draft in Replies',
+      'Edit draft in Drafts',
       true
     );
-    add(acts, approveBtn, editBtn);
+    acts.append(editBtn);
     add(
       approvalCard,
       aHead,
@@ -2963,7 +3382,42 @@ function buildHavenMobileNav(draftCount: number): HTMLElement {
   return nav;
 }
 
+function buildBootSkeleton(): HTMLElement {
+  const wrap = el('div', 'main');
+  wrap.setAttribute('aria-busy', 'true');
+  wrap.setAttribute('aria-label', 'Loading OrbitDesk workspace');
+  const stack = el('div', 'skeleton-stack');
+  stack.dataset.testid = 'boot-skeleton';
+  for (let i = 0; i < 3; i += 1) {
+    const card = el('div', 'skeleton-card');
+    if (i === 0) {
+      add(
+        card,
+        el('div', 'skeleton-line is-title'),
+        el('div', 'skeleton-line is-med'),
+        el('div', 'skeleton-line is-pill')
+      );
+    } else {
+      add(
+        card,
+        el('div', 'skeleton-line is-short'),
+        el('div', 'skeleton-line is-long'),
+        el('div', 'skeleton-line is-med')
+      );
+    }
+    stack.append(card);
+  }
+  wrap.append(stack);
+  return wrap;
+}
+
 function render() {
+  if (activeApprovalObserver) {
+    activeApprovalObserver.disconnect();
+    activeApprovalObserver = null;
+  }
+  document.body.classList.toggle('drawer-open', Boolean(state && drawerOpen));
+
   if (!state) {
     if (problemCode === 'UNAUTHENTICATED') {
       const nativeBridge = getNativeBridge();
@@ -3080,10 +3534,8 @@ function render() {
       return;
     }
 
-    root.replaceChildren(
-      empty(problem ? 'Workspace unavailable' : 'Opening your orbit', problem || 'Loading saved tasks and conversations…', 'sync')
-    );
     if (problem) {
+      root.replaceChildren(empty('Workspace unavailable', problem, 'alert'));
       const wrap = el('div', 'empty');
       wrap.style.paddingTop = '0';
       const tryActs = el('div', 'form-actions');
@@ -3095,11 +3547,15 @@ function render() {
       }
       wrap.append(tryActs);
       root.append(wrap);
+      return;
     }
+
+    root.replaceChildren(buildBootSkeleton());
     return;
   }
 
   const s = state;
+  loadLocalChatMeta(s.app.owner);
   const nativeBridge = getNativeBridge();
   const reviewCount = s.tasks.filter(isReviewTask).length;
   const draftCount = s.drafts.filter(d => d.status === 'draft').length;
@@ -3110,7 +3566,18 @@ function render() {
   const isDesktop = isViewportMin(1024);
   const showPulseRail = isViewportMin(1280) && (view === 'Chat' || view === 'Dashboard');
 
-  // Capture focused element + caret selection across render()
+  // Preserve active scroll offsets & focused element + caret selection across render()
+  const savedAccountScrollLeft = root.querySelector<HTMLElement>('.account-access-scroll')?.scrollLeft ?? 0;
+  const savedStarterScrollLeft = root.querySelector<HTMLElement>('.starter-chips')?.scrollLeft ?? 0;
+  const savedRailScrollTop = root.querySelector<HTMLElement>('.haven-rail-scroll')?.scrollTop ?? 0;
+  const savedPulseScrollTop = root.querySelector<HTMLElement>('.haven-pulse-rail')?.scrollTop ?? 0;
+  const prevChatScroller = root.querySelector<HTMLElement>('.chat-messages');
+  const savedChatScrollTop = prevChatScroller?.scrollTop ?? 0;
+  const prevChatWasNearBottom = prevChatScroller
+    ? prevChatScroller.scrollHeight - prevChatScroller.scrollTop - prevChatScroller.clientHeight < 64
+    : true;
+  const sameChatAsLast = isChatView && lastRenderedChatId === selectedChat;
+
   const prevActive = document.activeElement as HTMLElement | null;
   let savedFocusKey = '';
   let savedSelStart: number | null = null;
@@ -3132,7 +3599,7 @@ function render() {
   const layout = el('div', showPulseRail ? 'haven-layout has-pulse-rail' : 'haven-layout');
   const center = el('div', 'haven-main-col');
 
-  // Slim unified top bar: mobile full controls; desktop deduped to contextual actions only
+  // Slim unified topbar: mobile controls; desktop contextual 56px bar with ⌘K + single primary CTA
   const topbar = el('header', 'app-topbar');
   const topLeft = el('div', 'app-topbar-left');
   const menuBtn = iconBtn('menu', openDrawer, 'Open menu', 'topbar-icon-btn topbar-menu-btn', 18, true);
@@ -3142,12 +3609,16 @@ function render() {
   const orb = el('span', 'topbar-orb');
   orb.append(orbitMark(18));
   add(brandBtn, orb, el('span', 'topbar-brand-name', 'OrbitDesk'));
+  const activeHeading = view === 'Settings' && settingsTab === 'usage' ? 'Usage & Caps' : viewHeadings[view];
   const desktopContextLabel = el(
-    'span',
-    'app-topbar-desktop-label',
-    view === 'Settings' && settingsTab === 'usage' ? 'Usage & Caps' : viewHeadings[view]
+    isDesktop ? 'h1' : 'span',
+    'app-topbar-desktop-label app-topbar-title',
+    activeHeading
   );
-  add(topLeft, menuBtn, brandBtn, desktopContextLabel);
+  const offlineSub = el('span', 'app-topbar-subtitle', 'Cached');
+  offlineSub.dataset.offlineSub = 'true';
+  offlineSub.hidden = isBrowserOnline();
+  add(topLeft, menuBtn, brandBtn, desktopContextLabel, isDesktop ? offlineSub : false);
 
   const topRight = el('div', 'app-topbar-right');
   if (swrSyncing) {
@@ -3156,34 +3627,83 @@ function render() {
     syncingBadge.setAttribute('role', 'status');
     syncingBadge.setAttribute('aria-live', 'polite');
     syncingBadge.setAttribute('aria-label', 'Syncing workspace');
-    add(syncingBadge, el('span', 'sync-dot amber'), el('span', 'swr-sync-label', 'Syncing…'));
+    add(syncingBadge, el('span', 'swr-sync-dot'), el('span', 'swr-sync-label', 'Syncing…'));
     topRight.append(syncingBadge);
   }
-  const newChatBtn = button('', createQuickConversation, 'topbar-new-btn', 'New chat');
-  add(newChatBtn, icon('plus', 14), el('span', 'topbar-new-label', 'New'));
   if (!isDesktop) {
+    const newChatBtn = button('', createQuickConversation, 'topbar-new-btn', 'New chat');
+    add(newChatBtn, icon('plus', 14), el('span', 'topbar-new-label', 'New'));
     const topbarThemeBtn = themeToggleBtn('topbar-icon-btn theme-toggle topbar-theme-btn');
     const settingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'topbar-icon-btn topbar-settings-btn', 16, true);
     add(topRight, newChatBtn, topbarThemeBtn, settingsBtn);
   } else {
-    topRight.append(newChatBtn);
+    if (view !== 'Chat' && view !== 'Settings') {
+      topRight.append(iconBtn('sync', triggerSync, 'Sync now', 'topbar-icon-btn', 15));
+    }
+    const cmdkBtn = button(
+      '',
+      triggerCommandPalette,
+      'cmdk-trigger',
+      'Open command palette (⌘K)',
+      true
+    );
+    cmdkBtn.dataset.testid = 'cmdk-trigger';
+    add(cmdkBtn, icon('search', 14), el('span', '', 'Search…'), el('kbd', 'cmdk-trigger-kbd', '⌘K'));
+    topRight.append(cmdkBtn);
+
+    // Single view-appropriate primary CTA on desktop
+    if (view === 'Chat') {
+      const cta = button('', createQuickConversation, 'button primary app-topbar-cta', 'New chat');
+      add(cta, icon('plus', 14), el('span', '', 'New chat'));
+      topRight.append(cta);
+    } else if (view === 'Dashboard' || view === 'Tasks') {
+      const cta = button('', () => taskDialog(), 'button primary app-topbar-cta', 'Quick task');
+      add(cta, icon('plus', 14), el('span', '', 'Quick task'));
+      topRight.append(cta);
+    } else if (view === 'Routines') {
+      const cta = button('', () => routineDialog(), 'button primary app-topbar-cta', 'New routine');
+      add(cta, icon('plus', 14), el('span', '', 'New routine'));
+      topRight.append(cta);
+    } else if (view === 'Accounts') {
+      const cta = button('', () => connectDialog(), 'button primary app-topbar-cta', 'Connect account');
+      add(cta, icon('plus', 14), el('span', '', 'Connect account'));
+      topRight.append(cta);
+    } else if (view === 'Replies') {
+      const hasGmailSources = s.sources.some(x => x.type === 'gmail');
+      const cta = button(
+        '',
+        () => {
+          if (hasGmailSources) {
+            createDraftFormOpen = !createDraftFormOpen;
+            mobileDraftOpen = false;
+            render();
+          } else {
+            composerDrafts.set(PENDING_NEW_CHAT_KEY, 'Draft a reply to my latest email');
+            createQuickConversation();
+          }
+        },
+        'button primary app-topbar-cta',
+        hasGmailSources ? 'New draft' : 'Draft with Ask AI'
+      );
+      add(cta, icon(hasGmailSources ? 'plus' : 'spark', 14), el('span', '', hasGmailSources ? 'New draft' : 'Draft with Ask AI'));
+      topRight.append(cta);
+    }
   }
   add(topbar, topLeft, topRight);
 
   // Main workspace area
   const main = el('main', isChatView ? 'main main-chat' : 'main');
 
-  if (!isChatView) {
-    const viewHead = el('header', 'view-header');
+  if (!isChatView && !(view === 'Replies' && mobileDraftOpen)) {
+    const viewHead = el('header', 'view-header is-topbar-deduped');
     const viewHeadTitle = el('div', 'view-header-title');
-    const headingText = view === 'Settings' && settingsTab === 'usage' ? 'Usage & Caps' : viewHeadings[view];
-    add(viewHeadTitle, el('p', 'eyebrow', viewEyebrows[view]), el('h1', '', headingText));
+    add(viewHeadTitle, el('p', 'eyebrow', viewEyebrows[view]), el('h1', '', activeHeading));
     const actions = el('div', 'top-actions');
     if (view !== 'Settings') {
       const pill = el('span', 'sync-pill');
       add(pill, el('span', `sync-dot ${syncInfo.warn ? 'amber' : ''}`), el('span', '', syncInfo.text));
       add(actions, pill, button('Sync now', triggerSync, 'button secondary'));
-      if (view !== 'Tasks' && view !== 'Routines') {
+      if (view === 'Dashboard') {
         const quickAdd = button('', () => taskDialog(), 'button primary', 'Quick task');
         quickAdd.append(icon('plus', 15), el('span', '', 'Quick task'));
         actions.append(quickAdd);
@@ -3272,7 +3792,7 @@ function render() {
   if (mobileNavSkirt) mobileNavSkirt.setAttribute('aria-hidden', 'true');
   add(shell, offlineSlot, layout, mobileNavSkirt, !isDesktop ? buildHavenMobileNav(draftCount) : false);
 
-  // Slide-out navigation drawer (mobile & full menu access; zero duplicate IDs)
+  // Slide-out navigation drawer (mobile & secondary tools; no bottom-dock duplication)
   if (drawerOpen) {
     const backdrop = el('div', 'drawer-backdrop');
     backdrop.addEventListener('click', e => {
@@ -3301,131 +3821,184 @@ function render() {
       'button primary full drawer-new-btn'
     );
 
+    // Live Recent Chats search
+    const searchWrap = el('div', 'drawer-search-wrap');
+    const searchGlyph = el('span', 'drawer-search-icon');
+    searchGlyph.setAttribute('aria-hidden', 'true');
+    searchGlyph.append(icon('search', 14));
+    const searchInput = el('input', 'drawer-search-input');
+    searchInput.type = 'search';
+    searchInput.autocomplete = 'off';
+    searchInput.placeholder = 'Search recent chats…';
+    searchInput.value = drawerSearchQuery;
+    searchInput.dataset.testid = 'drawer-search-input';
+    searchInput.setAttribute('aria-label', 'Search recent chats');
+    const searchClear = iconBtn(
+      'close',
+      () => {
+        drawerSearchQuery = '';
+        searchInput.value = '';
+        searchClear.hidden = true;
+        populateDrawerChats('');
+        searchInput.focus();
+      },
+      'Clear chat search',
+      'drawer-search-clear',
+      12,
+      true
+    );
+    searchClear.hidden = !drawerSearchQuery;
+    add(searchWrap, searchGlyph, searchInput, searchClear);
+
+    const drawerBody = el('div', 'drawer-body');
+
     const convSection = el('div', 'drawer-section');
-    convSection.append(el('p', 'eyebrow drawer-eyebrow', 'Conversations'));
+    convSection.append(el('p', 'eyebrow drawer-eyebrow', 'Recent chats'));
     const convList = el('div', 'drawer-conv-list');
-    sortConversationsNewestFirst(s.conversations).forEach(c => {
-      convList.append(
-        button(
-          c.title,
+    const allVisibleChats = visibleConversations(s);
+
+    const populateDrawerChats = (query: string) => {
+      convList.replaceChildren();
+      const q = query.trim().toLowerCase();
+      const filtered = q
+        ? allVisibleChats.filter(c => getChatDisplayTitle(c).toLowerCase().includes(q))
+        : allVisibleChats;
+      filtered.forEach(c => {
+        const displayTitle = getChatDisplayTitle(c);
+        const isCurrent = isChatView && c.id === selectedChat;
+        const row = el('div', 'drawer-conv-row');
+        const itemBtn = button(
+          displayTitle,
           () => {
             selectedChat = c.id;
             preferNewChat = false;
             starterPromptsOpen = false;
+            pendingScrollToBottom = true;
             navigate('Chat');
           },
-          `drawer-conv-item ${isChatView && c.id === selectedChat ? 'active' : ''}`,
+          `drawer-conv-item ${isCurrent ? 'active' : ''}`,
           undefined,
           true
-        )
-      );
+        );
+        const actions = el('div', 'chat-row-actions');
+        add(
+          actions,
+          iconBtn('edit', () => renameChatDialog(c), `Rename ${displayTitle}`, 'chat-row-action-btn', 13, true),
+          iconBtn('trash', () => deleteChatDialog(c), `Delete ${displayTitle}`, 'chat-row-action-btn is-danger', 13, true)
+        );
+        add(row, itemBtn, actions);
+        convList.append(row);
+      });
+      if (!filtered.length) {
+        convList.append(el('p', 'xs subtle', q ? 'No matching chats.' : 'No chats yet.'));
+      }
+    };
+
+    populateDrawerChats(drawerSearchQuery);
+    searchInput.addEventListener('input', () => {
+      drawerSearchQuery = searchInput.value;
+      searchClear.hidden = !drawerSearchQuery;
+      populateDrawerChats(drawerSearchQuery);
     });
-    if (!s.conversations.length) {
-      convList.append(el('p', 'xs subtle', 'No chats yet.'));
-    }
     convSection.append(convList);
 
-    const primaryNav = el('nav', 'drawer-nav');
-    primaryNav.setAttribute('aria-label', 'Drawer navigation');
-    const mkDrawerNavBtn = (target: View, label: string, count = 0, tone = 'purple') => {
-      const b = button('', () => navigate(target), `nav-item ${view === target ? 'active' : ''}`, label, true);
-      b.append(icon(viewIcons[target], 18), el('span', 'nav-label', label));
+    // Secondary Views (no duplication of the 5 bottom-dock tabs)
+    const secondaryNav = el('nav', 'drawer-nav');
+    secondaryNav.setAttribute('aria-label', 'Secondary views');
+    secondaryNav.append(el('p', 'eyebrow drawer-eyebrow', 'More views'));
+    const mkDrawerNavBtn = (label: string, glyph: IconName, active: boolean, onClick: () => void, count = 0, tone = 'amber') => {
+      const b = button('', onClick, `nav-item ${active ? 'active' : ''}`, label, true);
+      b.append(icon(glyph, 17), el('span', 'nav-label', label));
       if (count > 0) {
         const c = badge(String(count), tone);
         c.setAttribute('aria-hidden', 'true');
         b.append(c);
       }
-      if (view === target) b.setAttribute('aria-current', 'page');
+      if (active) b.setAttribute('aria-current', 'page');
       return b;
     };
     add(
-      primaryNav,
-      mkDrawerNavBtn('Dashboard', 'Today'),
-      mkDrawerNavBtn('Chat', 'Assistant'),
-      mkDrawerNavBtn('Replies', 'Inbox & Drafts', draftCount, 'coral'),
-      mkDrawerNavBtn('Routines', 'Scheduled Tasks', enabledRoutineCount, 'teal'),
-      mkDrawerNavBtn('Accounts', 'Accounts & Apps'),
-      mkDrawerNavBtn('Settings', 'Settings')
-    );
-
-    const usageDrawerBtn = button(
-      '',
-      () => {
+      secondaryNav,
+      mkDrawerNavBtn('Task Triage', 'tasks', view === 'Tasks', () => navigate('Tasks'), reviewCount, 'amber'),
+      mkDrawerNavBtn('Routing Rules', 'routing', view === 'Routing', () => navigate('Routing')),
+      mkDrawerNavBtn('Activity Log', 'activity', view === 'Activity', () => navigate('Activity')),
+      mkDrawerNavBtn('Usage & Caps', 'shield', view === 'Settings' && settingsTab === 'usage', () => {
         closeDrawer(false);
         jumpToUsageSettings();
-      },
-      `nav-item ${view === 'Settings' && settingsTab === 'usage' ? 'active' : ''}`,
-      'Usage & Caps',
-      true
+      })
     );
-    usageDrawerBtn.append(icon('activity', 18), el('span', 'nav-label', 'Usage & Caps'));
-    primaryNav.insertBefore(usageDrawerBtn, primaryNav.lastElementChild);
-
-    const legacyDetails = el('details', 'drawer-legacy');
-    const legacySummary = el('summary', 'drawer-legacy-summary');
-    add(legacySummary, el('span', '', 'Workspace Views'), icon('chevron', 14, 'drawer-legacy-chevron'));
-    const legacyList = el('div', 'drawer-legacy-list');
-    legacyDrawerViews.forEach(v => {
-      legacyList.append(mkDrawerNavBtn(v, v, v === 'Tasks' ? reviewCount : 0, 'amber'));
-    });
-    add(legacyDetails, legacySummary, legacyList);
-
-    const drawerEnd = el('div', 'drawer-end');
-    const ownerRow = el('div', 'sidebar-owner-row');
-    const ownerMeta = el('div', 'owner-meta');
-    const ownerStatus = el('span', 'owner-status');
-    add(ownerStatus, el('span', 'sync-dot'), el('span', '', s.app.mode === 'demo' ? 'Demo mode' : 'Private workspace'));
-    add(ownerMeta, el('div', 'owner-copy', s.app.owner), ownerStatus);
-    add(ownerRow, el('div', 'owner-avatar', initial), ownerMeta);
-
-    const drawerFootActions = el('div', 'drawer-footer-actions');
-    const syncDrawerBtn = button(
-      '',
-      () => {
-        closeDrawer(false);
-        triggerSync();
-      },
-      'sidebar-theme-btn',
-      'Sync now'
-    );
-    add(syncDrawerBtn, icon('sync', 14), el('span', '', 'Sync now'));
-    drawerFootActions.append(syncDrawerBtn);
-
     if (nativeBridge?.isNative?.() && nativeBridge.openServerDialog) {
-      const switchServerBtn = button(
-        '',
-        () => {
+      secondaryNav.append(
+        mkDrawerNavBtn('Switch server', 'server', false, () => {
           closeDrawer(false);
           openSwitchServerDialog();
-        },
-        'sidebar-theme-btn',
-        'Switch server',
-        true
+        })
       );
-      add(switchServerBtn, icon('server', 14), el('span', '', 'Switch server'));
-      drawerFootActions.append(switchServerBtn);
     }
 
-    const signOutDrawerBtn = button(
-      '',
+    add(drawerBody, convSection, secondaryNav);
+
+    // Pinned slim 56px horizontal drawer footer
+    const drawerFoot = el('div', 'drawer-foot');
+    const footOwner = el('div', 'drawer-foot-owner');
+    const footEmail = el('span', 'drawer-foot-email', s.app.owner);
+    footEmail.title = s.app.owner;
+    add(footOwner, el('div', 'owner-avatar', initial), footEmail);
+
+    const footActions = el('div', 'drawer-foot-actions');
+    const drawerThemeBtn = themeToggleBtn('drawer-foot-btn theme-toggle');
+    const drawerSettingsBtn = iconBtn('settings', () => navigate('Settings'), 'Settings', 'drawer-foot-btn', 16, true);
+    const drawerSignOutBtn = iconBtn(
+      'logout',
       () => {
         void signOutWorkspace();
       },
-      'sidebar-theme-btn drawer-signout-btn',
       'Sign out',
+      'drawer-foot-btn drawer-signout-btn',
+      16,
       true
     );
-    add(signOutDrawerBtn, icon('logout', 14), el('span', '', 'Sign out'));
-    drawerFootActions.append(signOutDrawerBtn);
+    add(footActions, drawerThemeBtn, drawerSettingsBtn, drawerSignOutBtn);
+    add(drawerFoot, footOwner, footActions);
 
-    add(drawerEnd, ownerRow, drawerFootActions);
-
-    add(drawer, dHead, newChatDrawerBtn, convSection, primaryNav, legacyDetails, drawerEnd);
+    add(drawer, dHead, newChatDrawerBtn, searchWrap, drawerBody, drawerFoot);
     backdrop.append(drawer);
     shell.append(backdrop);
   }
 
   root.append(shell);
+
+  // Restore scroll offsets cleanly across re-renders
+  const nextAccountScroll = root.querySelector<HTMLElement>('.account-access-scroll');
+  if (nextAccountScroll && savedAccountScrollLeft > 0) {
+    nextAccountScroll.scrollLeft = savedAccountScrollLeft;
+  }
+  const nextStarterScroll = root.querySelector<HTMLElement>('.starter-chips');
+  if (nextStarterScroll && savedStarterScrollLeft > 0) {
+    nextStarterScroll.scrollLeft = savedStarterScrollLeft;
+  }
+  const nextRailScroll = root.querySelector<HTMLElement>('.haven-rail-scroll');
+  if (nextRailScroll && savedRailScrollTop > 0) {
+    nextRailScroll.scrollTop = savedRailScrollTop;
+  }
+  const nextPulseScroll = root.querySelector<HTMLElement>('.haven-pulse-rail');
+  if (nextPulseScroll && savedPulseScrollTop > 0) {
+    nextPulseScroll.scrollTop = savedPulseScrollTop;
+  }
+  if (isChatView) {
+    const nextChatScroller = root.querySelector<HTMLElement>('.chat-messages');
+    const shouldScrollBottom = pendingScrollToBottom || !sameChatAsLast || prevChatWasNearBottom;
+    pendingScrollToBottom = false;
+    lastRenderedChatId = selectedChat;
+    if (nextChatScroller) {
+      queueMicrotask(() => {
+        nextChatScroller.scrollTop = shouldScrollBottom ? nextChatScroller.scrollHeight : savedChatScrollTop;
+      });
+    }
+  } else {
+    lastRenderedChatId = '';
+  }
+
   updateOfflineBannerSlot();
   renderAlerts();
   void syncPushStatusFromEdge(s);
@@ -3459,88 +4032,94 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
   const review = open.filter(isReviewTask);
   const draftsCount = s.drafts.filter(d => d.status === 'draft').length;
   const accountCount = new Set(s.accounts.map(a => a.email.toLowerCase())).size;
-  const classroomCount = open.filter(t => t.kind === 'classroom').length;
   const totalTracked = open.length + completed.length;
   const momentumPct = totalTracked > 0 ? Math.round((completed.length / totalTracked) * 100) : 0;
-
-  // 1. Living Orbit Hero (connected focal core)
-  const hero = el('section', 'living-hero');
-  const copy = el('div', 'hero-copy');
-  const tags = el('div', 'hero-tags');
-  add(
-    tags,
-    badge(`${accountCount} ACCOUNT${accountCount === 1 ? '' : 'S'} ORBITING`, 'teal'),
-    badge(s.settings.automationEnabled ? 'AUTOMATION ACTIVE' : 'AUTOMATION PAUSED', s.settings.automationEnabled ? 'teal' : 'amber')
-  );
-  add(
-    copy,
-    tags,
-    el('h2', '', 'Everything in one living orbit.'),
-    el(
-      'p',
-      'muted',
-      'Gmail deadlines, Classroom coursework, and category reminders converge into one calm focal hub—you stay in control of every calendar write and reply.'
-    )
-  );
-  const ctas = el('div', 'hero-ctas');
-  add(
-    ctas,
-    button(
-      review.length ? `Review ${review.length} flagged item${review.length === 1 ? '' : 's'}` : 'Open all tasks',
-      () => {
-        taskFilter = review.length ? 'review' : 'open';
-        navigate('Tasks');
-      },
-      'button primary'
-    ),
-    button('Manage accounts', () => navigate('Accounts'), 'button secondary')
-  );
-  copy.append(ctas);
-
   const allCaps = new Set<string>(s.accounts.flatMap(a => a.capabilities));
-  const activeAppsCount = [
-    allCaps.has('mail.read') || allCaps.has('mail.send'),
-    allCaps.has('calendar.list') || allCaps.has('calendar.read') || allCaps.has('calendar.write'),
-    allCaps.has('classroom.read'),
-    allCaps.has('tasks.read') || allCaps.has('tasks.write'),
-    allCaps.has('drive.read'),
-    allCaps.has('docs.read') || allCaps.has('docs.write'),
-    allCaps.has('sheets.read') || allCaps.has('sheets.write'),
-    allCaps.has('contacts.read'),
-    allCaps.has('slides.read'),
-  ].filter(Boolean).length;
 
-  // Interactive 3D Orbit Core + clickable satellite nodes
-  const stage = el('div', 'orbit-stage');
-  const coreSphere = el('div', 'orbit-core-sphere');
-  coreSphere.setAttribute('aria-label', `${activeAppsCount} of 9 Google Workspace apps connected`);
-  add(coreSphere, el('span', 'orbit-core-num', `${activeAppsCount}/9`), el('span', 'orbit-core-sub', 'apps'));
-  add(stage, el('div', 'orbit-aura'), el('div', 'orbit-ring r1'), el('div', 'orbit-ring r2'), coreSphere);
-  const mkSat = (label: string, cls: string, onClick: () => void) => {
-    const b = button('', onClick, `sat-node ${cls}`);
-    add(b, el('span', 'sat-dot'), el('span', '', label));
-    return b;
+  // 1. Crisp 88px Executive Briefing Strip (replaces 280px marketing hero so Horizon + Timeline sit above the fold)
+  const strip = el('section', 'briefing-strip');
+  strip.dataset.testid = 'today-briefing-strip';
+
+  const stripMain = el('div', 'briefing-strip-main');
+  const stripHead = el('div', 'briefing-strip-head');
+  const formattedToday = new Intl.DateTimeFormat('en-US', {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+    timeZone: s.settings.timeZone || 'UTC',
+  }).format(new Date());
+  add(
+    stripHead,
+    el('h2', 'briefing-strip-greeting', timeOfDayGreeting()),
+    el('span', 'briefing-strip-date', formattedToday)
+  );
+
+  const metrics = el('div', 'briefing-metrics');
+  const mkMetric = (label: string, tone: string, onClick: () => void) => {
+    const pill = button('', onClick, `briefing-metric-pill ${tone}`, label, true);
+    const dot = el('span', 'briefing-metric-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    add(pill, dot, el('span', '', label));
+    return pill;
   };
   add(
-    stage,
-    mkSat(`Gmail · ${accountCount}`, 's-gmail', () => navigate('Accounts')),
-    mkSat(classroomCount ? `Classroom · ${classroomCount}` : 'Classroom', 's-class', () => navigate('Tasks')),
-    mkSat(`Calendars · ${s.calendars.length}`, 's-cal', () => navigate('Routing')),
-    mkSat(draftsCount ? `Replies · ${draftsCount}` : 'Replies', 's-reply', () => navigate('Replies'))
+    metrics,
+    mkMetric(
+      `${review.length} flagged`,
+      review.length > 0 ? 'tone-amber' : 'tone-teal',
+      () => {
+        taskFilter = 'review';
+        navigate('Tasks');
+      }
+    ),
+    mkMetric(
+      `${draftsCount} draft${draftsCount === 1 ? '' : 's'}`,
+      draftsCount > 0 ? 'tone-coral' : 'tone-teal',
+      () => navigate('Replies')
+    ),
+    mkMetric(
+      `${open.length} open`,
+      'tone-teal',
+      () => {
+        taskFilter = 'open';
+        navigate('Tasks');
+      }
+    ),
+    mkMetric(
+      `${accountCount} account${accountCount === 1 ? '' : 's'}`,
+      'tone-sky',
+      () => navigate('Accounts')
+    )
   );
-  hero.addEventListener('pointermove', e => {
-    const r = hero.getBoundingClientRect();
-    const dx = ((e.clientX - r.left) / r.width - 0.5) * 10;
-    const dy = ((e.clientY - r.top) / r.height - 0.5) * 8;
-    stage.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
-  });
-  hero.addEventListener('pointerleave', () => {
-    stage.style.transform = '';
-  });
-  add(hero, copy, stage);
-  host.append(hero);
+  add(stripMain, stripHead, metrics);
 
-  // 2. Bento Middle Row: Interactive 7-Day Strip + Live Momentum Donut + Live Category Bars
+  const stripActions = el('div', 'briefing-strip-actions');
+  const briefBtn = button(
+    '',
+    () => {
+      const prompt = 'Give me a concise briefing of my urgent emails, pending drafts, and upcoming deadlines today.';
+      const aiReady = s.app.mode === 'demo' || (isAiLiveConfigured(s) && s.settings.aiEnabled && s.settings.aiConsent);
+      selectedChat = '';
+      preferNewChat = true;
+      if (aiReady && isBrowserOnline()) {
+        navigate('Chat');
+        void submitAgentRun(prompt);
+      } else {
+        composerDrafts.set(PENDING_NEW_CHAT_KEY, prompt);
+        navigate('Chat');
+      }
+    },
+    'button primary briefing-ai-btn',
+    'Brief me with AI',
+    true
+  );
+  add(briefBtn, icon('spark', 15), el('span', '', 'Brief me with AI'));
+  stripActions.append(briefBtn);
+
+  add(strip, stripMain, stripActions);
+  host.append(strip);
+
+  // 2. Bento Middle Row: Interactive 7-Day Horizon + Momentum (or 3-step Getting Started when 0 tasks) + Category Bars
   const mid = el('div', 'bento-mid');
 
   const weekCard = el('section', 'bento-card');
@@ -3579,18 +4158,40 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
   });
   add(weekCard, wHead, weekStrip);
 
-  // Momentum Donut Ring Card
+  // Momentum Donut Ring Card — OR crisp 3-step getting-started checklist when 0 tasks exist
   const momCard = el('section', 'bento-card momentum-card');
-  const ringWrap = el('div', 'momentum-ring-wrap');
-  add(ringWrap, momentumRing(momentumPct, 84), el('span', 'momentum-ring-val', `${momentumPct}%`));
-  const momInfo = el('div', 'momentum-info');
-  add(
-    momInfo,
-    el('p', 'eyebrow', 'Orbit momentum'),
-    el('p', 'momentum-big', `${open.length} open · ${completed.length} done`),
-    el('p', 'xs muted', `${review.length} need review · ${draftsCount} reply draft${draftsCount === 1 ? '' : 's'}`)
-  );
-  add(momCard, ringWrap, momInfo);
+  if (totalTracked === 0) {
+    const hasAccount = s.accounts.some(a => a.status === 'active');
+    const hasAi = s.app.mode === 'demo' || isAiLiveConfigured(s);
+    const stepsWrap = el('div', 'momentum-info');
+    stepsWrap.dataset.testid = 'today-getting-started';
+    add(stepsWrap, el('p', 'eyebrow', 'Get started'));
+    const stepsList = el('div', 'list-stack');
+    const mkStartStep = (label: string, done: boolean, onClick: () => void) => {
+      const btn = button('', onClick, 'text-button', label, true);
+      add(btn, icon(done ? 'check' : 'spark', 14), el('span', '', label));
+      return btn;
+    };
+    add(
+      stepsList,
+      mkStartStep(hasAccount ? '1. Account connected' : '1. Connect Google or Zoho account', hasAccount, () => navigate('Accounts')),
+      mkStartStep(hasAi ? '2. AI assistant ready' : '2. Add your AI API key', hasAi, jumpToAiSettings),
+      mkStartStep('3. Ask AI to find deadlines or add a task', false, () => navigate('Chat'))
+    );
+    stepsWrap.append(stepsList);
+    momCard.append(stepsWrap);
+  } else {
+    const ringWrap = el('div', 'momentum-ring-wrap');
+    add(ringWrap, momentumRing(momentumPct, 84), el('span', 'momentum-ring-val', `${momentumPct}%`));
+    const momInfo = el('div', 'momentum-info');
+    add(
+      momInfo,
+      el('p', 'eyebrow', 'Orbit momentum'),
+      el('p', 'momentum-big', `${open.length} open · ${completed.length} done`),
+      el('p', 'xs muted', `${review.length} need review · ${draftsCount} reply draft${draftsCount === 1 ? '' : 's'}`)
+    );
+    add(momCard, ringWrap, momInfo);
+  }
 
   // Live Category Sparkline Card
   const barCard = el('section', 'bento-card');
@@ -3618,39 +4219,7 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
   add(mid, weekCard, momCard, barCard);
   host.append(mid);
 
-  // 2b. 9 Google Workspace Apps Quick-Access Strip (Quiet Studio)
-  const appsCard = el('section', 'bento-card workspace-apps-card');
-  const appsHead = el('div', 'week-head');
-  add(
-    appsHead,
-    el('h2', '', 'Connected Google Workspace · 9 apps'),
-    button('Manage permissions →', () => navigate('Accounts'), 'text-button')
-  );
-  const appsGrid = el('div', 'workspace-apps-grid');
-  const appDefs: { name: string; glyph: IconName; tone: string; active: boolean; mode: string; target: View }[] = [
-    { name: 'Gmail', glyph: 'replies', tone: 'coral', active: allCaps.has('mail.read') || allCaps.has('mail.send'), mode: allCaps.has('mail.send') ? 'Read & Send*' : allCaps.has('mail.read') ? 'Read-only' : 'Opt-in', target: 'Replies' },
-    { name: 'Calendar', glyph: 'calendar', tone: 'azure', active: allCaps.has('calendar.list') || allCaps.has('calendar.read') || allCaps.has('calendar.write'), mode: allCaps.has('calendar.write') ? 'Read & Write' : allCaps.has('calendar.read') ? 'Read-only' : allCaps.has('calendar.list') ? 'List only' : 'Opt-in', target: 'Routing' },
-    { name: 'Classroom', glyph: 'cap', tone: 'teal', active: allCaps.has('classroom.read'), mode: allCaps.has('classroom.read') ? 'Read-only' : 'Opt-in', target: 'Tasks' },
-    { name: 'Tasks', glyph: 'tasks', tone: 'azure', active: allCaps.has('tasks.read') || allCaps.has('tasks.write'), mode: allCaps.has('tasks.write') ? 'Read & Write' : allCaps.has('tasks.read') ? 'Read-only' : 'Opt-in', target: 'Tasks' },
-    { name: 'Drive', glyph: 'folder', tone: 'amber', active: allCaps.has('drive.read'), mode: allCaps.has('drive.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
-    { name: 'Docs', glyph: 'doc', tone: 'info', active: allCaps.has('docs.read') || allCaps.has('docs.write'), mode: allCaps.has('docs.write') ? 'Read & Write' : allCaps.has('docs.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
-    { name: 'Sheets', glyph: 'table', tone: 'teal', active: allCaps.has('sheets.read') || allCaps.has('sheets.write'), mode: allCaps.has('sheets.write') ? 'Read & Write' : allCaps.has('sheets.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
-    { name: 'Contacts', glyph: 'contacts', tone: 'muted', active: allCaps.has('contacts.read'), mode: allCaps.has('contacts.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
-    { name: 'Slides', glyph: 'slides', tone: 'amber', active: allCaps.has('slides.read'), mode: allCaps.has('slides.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
-  ];
-  appDefs.forEach(def => {
-    const tileBtn = button('', () => navigate(def.target), `ws-app-tile ${def.active ? 'active' : ''}`, `${def.name}: ${def.mode}`);
-    const ico = el('div', `ws-app-icon ${def.tone}`);
-    ico.append(icon(def.glyph, 16));
-    const txt = el('div', 'ws-app-copy');
-    add(txt, el('span', 'ws-app-name', def.name), el('span', 'ws-app-mode', def.mode));
-    add(tileBtn, ico, txt);
-    appsGrid.append(tileBtn);
-  });
-  add(appsCard, appsHead, appsGrid);
-  host.append(appsCard);
-
-  // 3. Bottom Bento Split: Visual Up Next Timeline + Connected Orbit Health
+  // 3. Up Next Timeline + Connected Orbit Health (placed above the 9-app Workspace strip!)
   const grid = el('div', 'columns');
   const upNext = panel();
   const upHead = el('div', 'panel-head');
@@ -3692,7 +4261,7 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
           ? 'Sample account · no live connection'
           : `${a.backgroundReady ? 'Background ready' : 'Direct access'} · ${a.lastSync ? dateLabel(a.lastSync) : 'not synced yet'}`;
       add(hcCopy, el('div', 'health-email', a.email), el('p', `xs ${a.error ? 'amber' : 'subtle'}`, sub));
-      const st = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
+      const st = a.paused ? 'Paused' : a.status === 'active' ? 'Connected' : a.status === 'reconnect' ? 'Needs reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
       const stKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
       add(hc, orb, hcCopy, badge(st, stKind));
       stack.append(hc);
@@ -3722,6 +4291,38 @@ function dashboard(host: HTMLElement, syncInfo: { text: string; warn: boolean })
 
   add(grid, upNext, side);
   host.append(grid);
+
+  // 4. 9 Google Workspace Apps Quick-Access Strip (moved BELOW timeline)
+  const appsCard = el('section', 'bento-card workspace-apps-card');
+  const appsHead = el('div', 'week-head');
+  add(
+    appsHead,
+    el('h2', '', 'Connected Google Workspace · 9 apps'),
+    button('Manage permissions →', () => navigate('Accounts'), 'text-button')
+  );
+  const appsGrid = el('div', 'workspace-apps-grid');
+  const appDefs: { name: string; glyph: IconName; tone: string; active: boolean; mode: string; target: View }[] = [
+    { name: 'Gmail', glyph: 'replies', tone: 'coral', active: allCaps.has('mail.read') || allCaps.has('mail.send'), mode: allCaps.has('mail.send') ? 'Read & Send*' : allCaps.has('mail.read') ? 'Read-only' : 'Opt-in', target: 'Replies' },
+    { name: 'Calendar', glyph: 'calendar', tone: 'azure', active: allCaps.has('calendar.list') || allCaps.has('calendar.read') || allCaps.has('calendar.write'), mode: allCaps.has('calendar.write') ? 'Read & Write' : allCaps.has('calendar.read') ? 'Read-only' : allCaps.has('calendar.list') ? 'List only' : 'Opt-in', target: 'Routing' },
+    { name: 'Classroom', glyph: 'cap', tone: 'teal', active: allCaps.has('classroom.read'), mode: allCaps.has('classroom.read') ? 'Read-only' : 'Opt-in', target: 'Tasks' },
+    { name: 'Tasks', glyph: 'tasks', tone: 'azure', active: allCaps.has('tasks.read') || allCaps.has('tasks.write'), mode: allCaps.has('tasks.write') ? 'Read & Write' : allCaps.has('tasks.read') ? 'Read-only' : 'Opt-in', target: 'Tasks' },
+    { name: 'Drive', glyph: 'folder', tone: 'amber', active: allCaps.has('drive.read'), mode: allCaps.has('drive.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Docs', glyph: 'doc', tone: 'info', active: allCaps.has('docs.read') || allCaps.has('docs.write'), mode: allCaps.has('docs.write') ? 'Read & Write' : allCaps.has('docs.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Sheets', glyph: 'table', tone: 'teal', active: allCaps.has('sheets.read') || allCaps.has('sheets.write'), mode: allCaps.has('sheets.write') ? 'Read & Write' : allCaps.has('sheets.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Contacts', glyph: 'contacts', tone: 'muted', active: allCaps.has('contacts.read'), mode: allCaps.has('contacts.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+    { name: 'Slides', glyph: 'slides', tone: 'amber', active: allCaps.has('slides.read'), mode: allCaps.has('slides.read') ? 'Read-only' : 'Opt-in', target: 'Accounts' },
+  ];
+  appDefs.forEach(def => {
+    const tileBtn = button('', () => navigate(def.target), `ws-app-tile ${def.active ? 'active' : ''}`, `${def.name}: ${def.mode}`);
+    const ico = el('div', `ws-app-icon ${def.tone}`);
+    ico.append(icon(def.glyph, 16));
+    const txt = el('div', 'ws-app-copy');
+    add(txt, el('span', 'ws-app-name', def.name), el('span', 'ws-app-mode', def.mode));
+    add(tileBtn, ico, txt);
+    appsGrid.append(tileBtn);
+  });
+  add(appsCard, appsHead, appsGrid);
+  host.append(appsCard);
 }
 
 function taskRow(t: Task, selected = false): HTMLElement {
@@ -3816,7 +4417,7 @@ function tasks(host: HTMLElement) {
     tabs.append(tBtn);
   });
 
-  const addBtn = button('', () => taskDialog(), 'button primary', 'Add task');
+  const addBtn = button('', () => taskDialog(), 'button primary mobile-only-cta', 'Add task');
   addBtn.append(icon('plus', 15), el('span', '', 'Add task'));
   add(toolbar, tabs, addBtn);
   host.append(toolbar);
@@ -4073,11 +4674,33 @@ function tasks(host: HTMLElement) {
   host.append(grid);
 }
 
-function modal(title: string): HTMLDialogElement {
+function modal(title: string, options: { blocking?: boolean } = {}): HTMLDialogElement {
   const dialog = el('dialog', 'modal');
+  const titleId = `modal-title-${safeUuid().slice(0, 8)}`;
+  dialog.setAttribute('aria-labelledby', titleId);
   const header = el('div', 'section-toolbar modal-head');
-  add(header, el('h2', 'modal-title', title), iconBtn('close', () => dialog.close(), 'Close dialog', 'icon-button modal-close', 16, true));
+  const titleEl = el('h2', 'modal-title', title);
+  titleEl.id = titleId;
+  add(header, titleEl, iconBtn('close', () => dialog.close(), 'Close dialog', 'icon-button modal-close', 16, true));
   dialog.append(header);
+  if (!options.blocking) {
+    dialog.addEventListener('click', e => {
+      if (e.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        dialog.close();
+        return;
+      }
+      const inDialog =
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom;
+      if (!inDialog) {
+        dialog.close();
+      }
+    });
+  }
   dialog.addEventListener('close', () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
@@ -4231,11 +4854,21 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
     const isInFlight = localState?.status === 'pending';
     const isResolved = effectiveStatus === 'approved' || effectiveStatus === 'dismissed';
 
-    const card = el('div', `action-card confirm-agent-card ${isCalendarTool ? 'tone-apricot' : 'tone-iris'}`);
+    const statusClass =
+      effectiveStatus === 'approved'
+        ? ' is-approved'
+        : effectiveStatus === 'dismissed'
+          ? ' is-dismissed'
+          : '';
+    const card = el(
+      'div',
+      `action-card confirm-agent-card ${isCalendarTool ? 'tone-apricot' : 'tone-iris'}${statusClass}`
+    );
     card.dataset.testid = 'confirm-agent-action-card';
     card.dataset.actionId = action.id;
     card.dataset.actionTool = action.tool;
     card.dataset.actionStatus = effectiveStatus;
+    card.dataset.pendingApproval = isResolved ? 'false' : 'true';
 
     const head = el('div', 'approval-head');
     const tile = el('div', `cat-tile sm confirm-agent-icon ${isCalendarTool ? 'tone-apricot' : 'tone-iris'}`);
@@ -4261,96 +4894,71 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
 
     const toolRow = el('div', 'confirm-agent-tool-row');
     toolRow.append(badge(action.tool, 'blue trace-tool'));
-    if (action.summary) {
-      toolRow.append(el('span', 'small muted', action.summary));
-    }
     card.append(toolRow);
 
-    const paramsObj = action.args ?? {};
-    const paramsDetails = el('details', 'confirm-agent-params');
-    paramsDetails.open = true;
-    const paramsSummary = el('summary', 'xs subtle', 'Parameters preview');
-    let paramsJson = '{}';
-    try {
-      paramsJson = JSON.stringify(paramsObj, null, 2);
-    } catch {
-      paramsJson = '{}';
-    }
-    const pre = el('pre', 'confirm-agent-pre', paramsJson);
-    add(paramsDetails, paramsSummary, pre);
-    card.append(paramsDetails);
-
     // Explicitly unchecked by default — LLM can never pre-authorize Calendar writes.
-    let calOptInInput: HTMLInputElement | undefined;
-    if (isScheduleCreate) {
-      const checkedVal = isResolved
-        ? Boolean(localState?.allowCalendarWrite ?? false)
-        : Boolean(pendingCalendarWriteOptIn.get(action.id) ?? false);
-      const optIn = check('Allow Calendar writes when this routine runs', checkedVal);
-      optIn.wrap.classList.add('confirm-cal-opt-in');
-      optIn.input.disabled = isResolved || isInFlight;
-      optIn.input.addEventListener('change', () => {
-        pendingCalendarWriteOptIn.set(action.id, optIn.input.checked);
-      });
-      calOptInInput = optIn.input;
-      card.append(optIn.wrap);
-    }
+    const checkedVal = isResolved
+      ? Boolean(localState?.allowCalendarWrite ?? false)
+      : Boolean(pendingCalendarWriteOptIn.get(action.id) ?? false);
 
-    const resultNote = action.resultSummary || localState?.note;
-    if (resultNote && effectiveStatus !== 'failed') {
-      card.append(el('p', 'xs muted confirm-agent-note', resultNote));
-    }
-    const errNote = localState?.error || (effectiveStatus === 'failed' ? action.resultSummary : undefined);
-    if (errNote && effectiveStatus === 'failed') {
-      card.append(el('p', 'xs confirm-agent-error', errNote));
-    }
+    const submitConfirm = (approve: boolean) => {
+      if (isInFlight || isResolved) return;
+      const allowCalendarWrite = Boolean(approve && isScheduleCreate && (pendingCalendarWriteOptIn.get(action.id) ?? false));
+      confirmedAgentActions.set(action.id, { status: 'pending', allowCalendarWrite });
+      render();
+      void perform(
+        'agent.action.confirm',
+        { id: action.id, approve, allowCalendarWrite },
+        val => {
+          const valObj = val && typeof val === 'object' ? (val as Record<string, unknown>) : undefined;
+          const summaryText = typeof valObj?.summary === 'string' ? valObj.summary : undefined;
+          confirmedAgentActions.set(action.id, {
+            status: approve ? 'approved' : 'dismissed',
+            allowCalendarWrite,
+            ...(summaryText ? { note: summaryText } : {}),
+          });
+          pendingCalendarWriteOptIn.delete(action.id);
+          showToast(approve ? 'Action approved.' : 'Action dismissed.', approve ? 'success' : 'info');
+        },
+        approve ? 'Action approved.' : 'Action dismissed.',
+        true,
+        errMsg => {
+          const message = errMsg || 'Could not confirm action.';
+          confirmedAgentActions.set(action.id, {
+            status: 'failed',
+            allowCalendarWrite,
+            error: message,
+          });
+          problem = message;
+          showToast(message, 'error');
+        }
+      );
+    };
 
-    if (!isResolved) {
-      const submitConfirm = (approve: boolean) => {
-        if (isInFlight) return;
-        const allowCalendarWrite = Boolean(approve && isScheduleCreate && calOptInInput?.checked);
-        confirmedAgentActions.set(action.id, { status: 'pending', allowCalendarWrite });
-        render();
-        void perform(
-          'agent.action.confirm',
-          { id: action.id, approve, allowCalendarWrite },
-          val => {
-            const valObj = val && typeof val === 'object' ? (val as Record<string, unknown>) : undefined;
-            const summaryText = typeof valObj?.summary === 'string' ? valObj.summary : undefined;
-            confirmedAgentActions.set(action.id, {
-              status: approve ? 'approved' : 'dismissed',
-              allowCalendarWrite,
-              ...(summaryText ? { note: summaryText } : {}),
-            });
-            pendingCalendarWriteOptIn.delete(action.id);
-            showToast(approve ? 'Action approved.' : 'Action dismissed.');
-          },
-          approve ? 'Action approved.' : 'Action dismissed.',
-          true,
-          errMsg => {
-            const message = errMsg || 'Could not confirm action.';
-            confirmedAgentActions.set(action.id, {
-              status: 'failed',
-              allowCalendarWrite,
-              error: message,
-            });
-            problem = message;
-            showToast(message);
+    const body = renderConfirmAgentActionBody({
+      toolName: action.tool,
+      summary: action.summary || '',
+      args: action.args ?? {},
+      status: isInFlight ? 'executing' : effectiveStatus,
+      receiptText: action.resultSummary || localState?.note,
+      errorText: localState?.error || (effectiveStatus === 'failed' ? action.resultSummary : undefined),
+      ...(isScheduleCreate
+        ? {
+            allowCalendarWriteOptIn: {
+              checked: checkedVal,
+              disabled: isResolved || isInFlight,
+              onChange: nextChecked => {
+                pendingCalendarWriteOptIn.set(action.id, nextChecked);
+              },
+            },
           }
-        );
-      };
-
-      const foot = el('div', 'approval-foot action-card-foot');
-      const hint = el('span', 'xs subtle', 'Nothing executes until you approve.');
-      const btns = el('div', 'approval-actions');
-      const dismissBtn = button('Dismiss', () => submitConfirm(false), 'button secondary');
-      const approveBtn = button('Approve', () => submitConfirm(true), 'button primary');
-      dismissBtn.disabled = isInFlight;
-      approveBtn.disabled = isInFlight;
-      add(btns, dismissBtn, approveBtn);
-      add(foot, hint, btns);
-      card.append(foot);
-    }
+        : {}),
+      resolveAccountLabel: id => accountName(id),
+      resolveCalendarLabel: (connId, calId) => calendarName(connId, calId),
+      onApprove: () => submitConfirm(true),
+      onDismiss: () => submitConfirm(false),
+    });
+    card.append(body);
 
     return card;
   }
@@ -4396,7 +5004,7 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
     if (action.eventId && !toastedCalendarEvents.has(toastKey)) {
       toastedCalendarEvents.add(toastKey);
       queueMicrotask(() => {
-        showToast(`${verb} event: ${action.summary || 'Calendar event'}`);
+        showToast(`${verb} event: ${action.summary || 'Calendar event'}`, 'success', 'calendar');
       });
     }
     return card;
@@ -4457,6 +5065,7 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
         ? 'red'
         : 'amber';
   const card = el('div', 'approval-card');
+  card.dataset.pendingApproval = locked ? 'false' : 'true';
   const head = el('div', 'approval-head');
   const tile = el('div', 'cat-tile sm approval-icon');
   tile.append(icon('shield', 15));
@@ -4492,7 +5101,7 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
     () => {
       const latestDraft = state?.drafts.find(d => d.id === action.draftId);
       if (!latestDraft) {
-        showError('Draft not found in workspace. Open Pending Drafts to refresh.');
+        showError('Draft not found in workspace. Open Drafts to refresh.');
         return;
       }
       if (['sent', 'pending', 'unknown'].includes(latestDraft.status)) {
@@ -4500,11 +5109,11 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
         return;
       }
       if (latestDraft.importedUnreviewed) {
-        showError('This imported draft must be reviewed in Pending Drafts before sending.');
+        showError('This imported draft must be reviewed in Drafts before sending.');
         return;
       }
       if (!latestDraft.userContent.trim() || !latestDraft.body.trim()) {
-        showError('Draft content or body is empty. Open Pending Drafts to complete it before sending.');
+        showError('Draft content or body is empty. Open Drafts to complete it before sending.');
         return;
       }
       confirmReply(latestDraft);
@@ -4517,9 +5126,10 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
   actionButtons.append(approveBtn);
 
   const editLink = button(
-    'Edit in Pending Drafts',
+    'Edit in Drafts',
     () => {
       selectedDraft = action.draftId;
+      mobileDraftOpen = true;
       navigate('Replies');
     },
     'text-button'
@@ -4530,9 +5140,33 @@ function renderPendingActionCard(action: AgentPendingAction): HTMLElement {
   return card;
 }
 
+function stopActiveAgentRun(): void {
+  if (!agentRunning) return;
+  const ctrl = agentStreamAbortController;
+  agentStreamAbortController = null;
+  if (ctrl) {
+    ctrl.abort();
+    return;
+  }
+  agentRunning = false;
+  agentStreamActive = false;
+  agentPendingText = '';
+  agentStreamText = '';
+  agentStreamTraces = [];
+  agentStreamActions = [];
+  agentStreamUsage = null;
+  showToast('Stopped generating.', 'info');
+  render();
+}
+
 async function submitAgentRun(text: string, onDone?: () => void) {
   const trimmed = text.trim();
   if (!trimmed || agentRunning || !state) return;
+  if (!isBrowserOnline()) {
+    showToast('Offline — reconnect to ask AI.', 'error');
+    return;
+  }
+  pendingScrollToBottom = true;
   let convId = selectedChat;
   if (!convId) {
     agentRunning = true;
@@ -4554,8 +5188,8 @@ async function submitAgentRun(text: string, onDone?: () => void) {
       }
       if (createdRes.state) {
         stateEpoch += 1;
-        state = createdRes.state;
-        persistLiveStateSnapshot(createdRes.state);
+        applyIncomingState(createdRes.state);
+        persistLiveStateSnapshot(state);
       }
       const createdId = (createdRes.value as { id?: string } | undefined)?.id || '';
       if (!createdId) {
@@ -4593,6 +5227,8 @@ async function submitAgentRun(text: string, onDone?: () => void) {
     agentStreamText = '';
     agentStreamTraces = [];
     agentStreamActions = [];
+    agentStreamUsage = null;
+    agentStreamAbortController = typeof AbortController === 'function' ? new AbortController() : null;
     problem = '';
     problemCode = '';
     notice = '';
@@ -4607,13 +5243,24 @@ async function submitAgentRun(text: string, onDone?: () => void) {
 
     let deltaRafId: number | null = null;
     let firstDeltaPainted = false;
+    let lastRenderedStreamText = '';
     const flushDeltaToDom = () => {
       deltaRafId = null;
       const textEl = document.getElementById('agent-stream-bubble-text');
       if (!textEl) return;
+      if (!agentStreamText) {
+        textEl.replaceChildren();
+        textEl.hidden = true;
+        lastRenderedStreamText = '';
+        return;
+      }
       if (textEl.hidden) textEl.hidden = false;
-      if (textEl.textContent !== agentStreamText) {
-        textEl.textContent = agentStreamText;
+      textEl.classList.add('is-streaming');
+      if (lastRenderedStreamText !== agentStreamText) {
+        const scratch = document.createElement('div');
+        appendMarkdownContent(scratch, agentStreamText);
+        textEl.replaceChildren(...Array.from(scratch.childNodes));
+        lastRenderedStreamText = agentStreamText;
       }
       const label = document.getElementById('agent-stream-label');
       if (label && label.textContent !== 'Streaming response…') {
@@ -4639,70 +5286,107 @@ async function submitAgentRun(text: string, onDone?: () => void) {
     };
 
     try {
-      const streamRes = await streamAgent(payload, {
-        onTrace: rawTrace => {
-          const normalized = normalizeStreamTrace(rawTrace as Record<string, unknown>, agentStreamTraces.length);
-          agentStreamTraces.push(normalized);
-          const traceWrap = document.getElementById('agent-stream-traces');
-          if (traceWrap) {
-            traceWrap.hidden = false;
-            traceWrap.append(buildStreamTraceChip(normalized));
-            const label = document.getElementById('agent-stream-label');
-            if (label && !agentStreamText) {
-              label.textContent = `Checking ${normalized.tool}…`;
+      const streamRes = await streamAgent(
+        payload,
+        {
+          onTrace: rawTrace => {
+            const normalized = normalizeStreamTrace(rawTrace as Record<string, unknown>, agentStreamTraces.length);
+            agentStreamTraces.push(normalized);
+            const traceWrap = document.getElementById('agent-stream-traces');
+            if (traceWrap) {
+              traceWrap.hidden = false;
+              traceWrap.append(buildStreamTraceChip(normalized));
+              const label = document.getElementById('agent-stream-label');
+              if (label && !agentStreamText) {
+                label.textContent = `Checking ${normalized.tool}…`;
+              }
+              scrollIfNearBottom();
             }
-            scrollIfNearBottom();
-          }
+          },
+          onDelta: delta => {
+            if (!delta) return;
+            agentStreamText += delta;
+            scheduleDeltaFlush();
+          },
+          onRoundReset: () => {
+            // Clear interim tool-preamble text while preserving streamed toolTraces, pendingActions, and usage
+            cancelPendingDeltaRaf();
+            agentStreamText = '';
+            lastRenderedStreamText = '';
+            firstDeltaPainted = false;
+            const textEl = document.getElementById('agent-stream-bubble-text');
+            if (textEl) {
+              textEl.replaceChildren();
+              textEl.hidden = true;
+            }
+            const label = document.getElementById('agent-stream-label');
+            if (label) {
+              label.textContent = 'OrbitDesk Agent is writing final response…';
+            }
+          },
+          onUsage: rawUsage => {
+            if (rawUsage && typeof rawUsage === 'object') {
+              const u = rawUsage as Record<string, unknown>;
+              agentStreamUsage = {
+                promptTokens: typeof u.promptTokens === 'number' ? u.promptTokens : 0,
+                completionTokens: typeof u.completionTokens === 'number' ? u.completionTokens : 0,
+                totalTokens: typeof u.totalTokens === 'number' ? u.totalTokens : 0,
+                ...(typeof u.thoughtsTokens === 'number' ? { thoughtsTokens: u.thoughtsTokens } : {}),
+              };
+            }
+          },
+          onPendingAction: rawAction => {
+            if (!rawAction || typeof rawAction !== 'object') return;
+            cancelPendingDeltaRaf();
+            if (agentStreamText) flushDeltaToDom();
+            const act = rawAction as AgentPendingAction;
+            agentStreamActions.push(act);
+            const actWrap = document.getElementById('agent-stream-actions');
+            if (actWrap) {
+              actWrap.hidden = false;
+              actWrap.append(renderPendingActionCard(act));
+              scrollIfNearBottom();
+            }
+          },
+          onDone: () => {
+            cancelPendingDeltaRaf();
+            if (agentStreamText) flushDeltaToDom();
+            const textEl = document.getElementById('agent-stream-bubble-text');
+            textEl?.classList.remove('is-streaming');
+          },
         },
-        onDelta: delta => {
-          if (!delta) return;
-          agentStreamText += delta;
-          scheduleDeltaFlush();
-        },
-        onPendingAction: rawAction => {
-          if (!rawAction || typeof rawAction !== 'object') return;
-          cancelPendingDeltaRaf();
-          if (agentStreamText) flushDeltaToDom();
-          const act = rawAction as AgentPendingAction;
-          agentStreamActions.push(act);
-          const actWrap = document.getElementById('agent-stream-actions');
-          if (actWrap) {
-            actWrap.hidden = false;
-            actWrap.append(renderPendingActionCard(act));
-            scrollIfNearBottom();
-          }
-        },
-        onDone: () => {
-          cancelPendingDeltaRaf();
-          if (agentStreamText) flushDeltaToDom();
-        },
-      });
+        agentStreamAbortController ? { signal: agentStreamAbortController.signal } : {}
+      );
       cancelPendingDeltaRaf();
 
       if (!streamRes.ok) {
-        if (streamRes.state) state = streamRes.state;
+        if (streamRes.state) applyIncomingState(streamRes.state);
         const errCode = streamRes.error?.code || '';
         const errMsg = streamRes.error?.message || 'Agent request failed.';
+        if (errCode === 'ABORTED') {
+          showToast('Stopped generating.', 'info');
+          return;
+        }
         if (errCode === 'UNAUTHENTICATED') {
           handleUnauthenticated(errMsg);
           return;
         }
         problem = errMsg;
         problemCode = errCode;
-        showToast(errMsg);
+        showToast(errMsg, 'error');
         return;
       }
 
       if (streamRes.state) {
         stateEpoch += 1;
-        state = streamRes.state;
-        persistLiveStateSnapshot(streamRes.state);
+        applyIncomingState(streamRes.state);
+        persistLiveStateSnapshot(state);
       } else {
         const refreshed = await call('state.get').catch(() => null);
         if (refreshed && refreshed.ok && refreshed.state) {
           stateEpoch += 1;
-          state = refreshed.state;
-          persistLiveStateSnapshot(refreshed.state);
+          applyIncomingState(refreshed.state);
+          persistLiveStateSnapshot(state);
         }
       }
       const updatedConv = state?.conversations.find(c => c.id === convId);
@@ -4712,17 +5396,24 @@ async function submitAgentRun(text: string, onDone?: () => void) {
       onDone?.();
     } catch (err) {
       cancelPendingDeltaRaf();
+      if (err instanceof Error && err.name === 'AbortError') {
+        showToast('Stopped generating.', 'info');
+        return;
+      }
       const errMsg = err instanceof Error ? err.message : 'Agent stream failed. Try again.';
       problem = errMsg;
-      showToast(errMsg);
+      showToast(errMsg, 'error');
     } finally {
       cancelPendingDeltaRaf();
+      agentStreamAbortController = null;
       agentRunning = false;
       agentStreamActive = false;
       agentPendingText = '';
       agentStreamText = '';
       agentStreamTraces = [];
       agentStreamActions = [];
+      agentStreamUsage = null;
+      pendingScrollToBottom = true;
       render();
     }
     return;
@@ -4742,6 +5433,7 @@ async function submitAgentRun(text: string, onDone?: () => void) {
       }
       agentRunning = false;
       agentPendingText = '';
+      pendingScrollToBottom = true;
       onDone?.();
     },
     '',
@@ -4749,6 +5441,7 @@ async function submitAgentRun(text: string, onDone?: () => void) {
   ).finally(() => {
     agentRunning = false;
     agentPendingText = '';
+    pendingScrollToBottom = true;
     render();
   });
 }
@@ -4756,6 +5449,7 @@ async function submitAgentRun(text: string, onDone?: () => void) {
 async function saveMessageEnsuringChat(text: string, onDone?: () => void) {
   const trimmed = text.trim();
   if (!trimmed || !state) return;
+  pendingScrollToBottom = true;
   let convId = selectedChat;
   if (!convId) {
     try {
@@ -4771,8 +5465,8 @@ async function saveMessageEnsuringChat(text: string, onDone?: () => void) {
       }
       if (createdRes.state) {
         stateEpoch += 1;
-        state = createdRes.state;
-        persistLiveStateSnapshot(createdRes.state);
+        applyIncomingState(createdRes.state);
+        persistLiveStateSnapshot(state);
       }
       const createdId = (createdRes.value as { id?: string } | undefined)?.id || '';
       if (!createdId) {
@@ -4801,17 +5495,26 @@ function chat(host: HTMLElement) {
   const hasConfiguredProvider = Boolean(ai && Array.isArray(ai.configuredProviders) && ai.configuredProviders.length > 0);
   const showActivateBanner = s.app.mode === 'live' && hasConfiguredProvider && (!s.settings.aiEnabled || !s.settings.aiConsent);
   const showSetupBanner = s.app.mode === 'live' && !hasConfiguredProvider && !isAiLiveConfigured(s);
+  const isDesktop = isViewportMin(1024);
+  const isMobileCompact = !isViewportMin(641);
+  const showPulseRail = isViewportMin(1280);
 
-  if (selectedChat && !s.conversations.find(c => c.id === selectedChat)) {
-    selectedChat = preferNewChat ? '' : s.conversations[0]?.id || '';
+  const visibleChats = visibleConversations(s);
+  if (selectedChat && !visibleChats.find(c => c.id === selectedChat)) {
+    selectedChat = preferNewChat ? '' : visibleChats[0]?.id || '';
   } else if (!selectedChat && !preferNewChat) {
-    selectedChat = s.conversations[0]?.id || '';
+    selectedChat = visibleChats[0]?.id || '';
   }
-  const activeConversation = selectedChat ? s.conversations.find(c => c.id === selectedChat) : undefined;
+  const activeConversation = selectedChat ? visibleChats.find(c => c.id === selectedChat) : undefined;
+  const items = s.messages.filter(m => m.conversationId === selectedChat) as MessageWithAgent[];
+  const isEmptyChat = !items.length && !agentRunning;
 
-  const main = el('section', 'chat-shell');
+  const activeProvider = ai?.provider || aiCfg.aiProvider || 'gemini';
+  const activeModel = ai?.model || aiCfg.aiModel || getCatalogEntry(activeProvider, ai).defaultModel || '';
 
-  // Minimal agent context header + active provider/model pill
+  const main = el('section', isEmptyChat ? 'chat-shell is-empty' : 'chat-shell');
+
+  // Minimal agent context header: crisp 1-row pill on mobile, full status + usage ring on desktop
   const agentHead = el('div', 'agent-header');
   const headLeft = el('div', 'agent-header-left');
   const botTile = el('div', 'cat-tile sm agent-tile');
@@ -4820,27 +5523,79 @@ function chat(host: HTMLElement) {
   add(
     headCopy,
     el('p', 'eyebrow', 'OrbitDesk Agent'),
-    el('h2', 'agent-conv-title', activeConversation?.title || 'New chat')
+    el('h2', 'agent-conv-title', activeConversation ? getChatDisplayTitle(activeConversation) : 'New chat')
   );
   add(headLeft, botTile, headCopy);
 
   const headRight = el('div', 'agent-header-right');
   const aiUsage = getAiUsage(s);
-  if (aiUsage) {
-    headRight.append(buildChatUsagePill(aiUsage));
+  const activeAlerts = Array.isArray(aiUsage?.activeSpendAlerts) ? aiUsage.activeSpendAlerts.filter(a => !a.dismissed) : [];
+  const pendingDraftsCount = s.drafts.filter(d => d.status === 'draft').length;
+  const openTasksCount = s.tasks.filter(t => t.status === 'open').length;
+
+  // Compact 1-tap Pulse trigger on Mobile/Tablet Ask AI when pending drafts/tasks/alerts exist
+  if (!showPulseRail && (pendingDraftsCount > 0 || openTasksCount > 0 || activeAlerts.length > 0)) {
+    const pulseCount = pendingDraftsCount + openTasksCount;
+    const pulseWarn = pendingDraftsCount > 0 || activeAlerts.length > 0;
+    const pulseBtn = button(
+      '',
+      () => openMobilePulseForState(s),
+      `agent-compact-pill${pulseWarn ? ' is-warn' : ''}`,
+      `Open Today Pulse (${pendingDraftsCount} pending drafts, ${openTasksCount} open tasks)`,
+      true
+    );
+    pulseBtn.dataset.testid = 'mobile-pulse-trigger';
+    add(
+      pulseBtn,
+      icon('bell', 13),
+      el('span', '', pulseCount > 0 ? `Pulse · ${pulseCount}` : 'Pulse')
+    );
+    headRight.append(pulseBtn);
   }
-  const statusPill = el(
-    'span',
-    `agent-status-pill tone-${statusInfo.tone}${s.app.mode === 'demo' ? ' is-demo' : ''}`
-  );
-  statusPill.dataset.testid = 'agent-status-pill';
-  add(statusPill, el('span', `agent-dot dot-${statusInfo.dot}`), el('span', '', statusInfo.label));
-  headRight.append(statusPill);
+
+  if (isMobileCompact) {
+    const ringPct = aiUsage
+      ? Math.max(
+          clampedPct(aiUsage.dailyRequestPct),
+          clampedPct(aiUsage.contextPct),
+          aiUsage.weeklyCapEnabled ? clampedPct(aiUsage.weeklySpendPct ?? 0) : 0
+        )
+      : 0;
+    const isWarn = ringPct >= 85 || Boolean(aiUsage?.weeklyCapReached);
+    const shortName = shortModelLabel(s);
+    const pillText = aiUsage ? `${shortName} · ${formatPctLabel(ringPct)}` : shortName;
+    const compactPill = button(
+      '',
+      () => {
+        if (s.app.mode === 'live' && !isAiLiveConfigured(s)) {
+          jumpToAiSettings();
+        } else {
+          jumpToUsageSettings();
+        }
+      },
+      `agent-compact-pill${isWarn ? ' is-warn' : ''}`,
+      `Model and usage: ${pillText}. Open usage and caps.`,
+      true
+    );
+    compactPill.dataset.testid = 'agent-compact-pill';
+    add(compactPill, el('span', `agent-dot dot-${statusInfo.dot}`), el('span', '', pillText));
+    headRight.append(compactPill);
+  } else {
+    if (aiUsage) {
+      headRight.append(buildChatUsagePill(aiUsage));
+    }
+    const statusPill = el(
+      'span',
+      `agent-status-pill tone-${statusInfo.tone}${s.app.mode === 'demo' ? ' is-demo' : ''}`
+    );
+    statusPill.dataset.testid = 'agent-status-pill';
+    add(statusPill, el('span', `agent-dot dot-${statusInfo.dot}`), el('span', '', statusInfo.label));
+    headRight.append(statusPill);
+  }
   add(agentHead, headLeft, headRight);
   main.append(agentHead);
 
   // Dismissible Spend Milestone Alert Banner (vermilion hairline accent)
-  const activeAlerts = Array.isArray(aiUsage?.activeSpendAlerts) ? aiUsage.activeSpendAlerts.filter(a => !a.dismissed) : [];
   if (activeAlerts.length > 0) {
     const latestAlert: AiSpendAlert = activeAlerts[activeAlerts.length - 1];
     const alertCur: AiCurrency = latestAlert.currency === 'USD' ? 'USD' : 'INR';
@@ -4910,23 +5665,25 @@ function chat(host: HTMLElement) {
     add(
       bCopy,
       el('strong', 'ai-setup-title', 'Bring Your Own API Key'),
-      el('p', 'xs muted', 'Connect any of the 11 supported providers (Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or Custom HTTPS) in Cloudflare Worker Secrets or Apps Script Properties. Your messages still save privately without AI.')
+      el(
+        'p',
+        'xs muted',
+        'Connect any of the 11 supported providers (Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or Custom HTTPS) in Settings → AI & Keys. Your messages still save privately without AI.'
+      )
     );
     const jumpBtn = button('Configure AI Provider →', jumpToAiSettings, 'button secondary');
     add(setupBanner, bTile, bCopy, jumpBtn);
     main.append(setupBanner);
   }
 
+  const messagesWrap = el('div', 'chat-messages-wrap');
   const messages = el('div', 'messages chat-messages');
-  const items = s.messages.filter(m => m.conversationId === selectedChat) as MessageWithAgent[];
-  if (!items.length && !agentRunning) {
-    const hour = new Date().getHours();
-    const greetWord = hour < 12 ? 'Good morning.' : hour < 17 ? 'Good afternoon.' : 'Good evening.';
+  if (isEmptyChat) {
     const intro = el('div', 'agent-empty');
     add(
       intro,
       el('p', 'eyebrow quiet-date', new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })),
-      el('h3', 'quiet-greeting', greetWord),
+      el('h3', 'quiet-greeting', timeOfDayGreeting()),
       el('p', 'muted', 'Ask across your emails, Classroom assignments, and Calendar — drafts always wait for your approval.')
     );
     messages.append(intro);
@@ -4934,54 +5691,10 @@ function chat(host: HTMLElement) {
 
   items.forEach((m, idx) => {
     const bubble = el('article', `message ${m.role}`);
-    const metaRow = el('div', 'message-meta');
-    const metaLeft = el('div', 'message-meta-left');
-    add(metaLeft, el('p', 'eyebrow', m.role === 'user' ? 'You' : 'OrbitDesk Agent'));
-    if (m.role === 'assistant' && m.agentMeta) {
-      const modeTag = m.agentMeta.mode === 'demo' ? 'Demo' : 'Live';
-      const totalTokens = m.agentMeta.usage?.totalTokens;
-      const tokenPart =
-        typeof totalTokens === 'number' && Number.isFinite(totalTokens) && totalTokens > 0
-          ? ` · ${formatCount(totalTokens)} tok`
-          : '';
-      const metaBadge = badge(
-        `${providerLabel(m.agentMeta.provider)} · ${m.agentMeta.model} · ${modeTag}${tokenPart}`,
-        m.agentMeta.mode === 'demo' ? 'purple' : 'teal'
-      );
-      metaBadge.classList.add('agent-meta-badge');
-      metaLeft.append(metaBadge);
-    }
+    bubble.dataset.role = m.role;
 
-    // Subtle "Schedule" icon button on user & assistant prompts
-    const sourcePromptText =
-      m.role === 'user'
-        ? m.text
-        : (() => {
-            for (let j = idx - 1; j >= 0; j -= 1) {
-              if (items[j].role === 'user' && items[j].text.trim()) return items[j].text;
-            }
-            return m.text;
-          })();
-    const scheduleBtn = button(
-      '',
-      () => {
-        const cleanPrompt = sourcePromptText.trim().slice(0, 1500);
-        const suggestedTitle = (cleanPrompt.split('\n')[0] || activeConversation?.title || 'Scheduled task').slice(0, 60);
-        routineDialog(undefined, {
-          title: suggestedTitle,
-          prompt: cleanPrompt,
-          allowedConnectionIds: getAllowedConnectionIds(activeConversation, s),
-        });
-      },
-      'msg-schedule-btn',
-      'Schedule this prompt',
-      true
-    );
-    scheduleBtn.title = 'Turn into Scheduled Task';
-    add(scheduleBtn, icon('clock', 12), el('span', '', 'Schedule'));
-    add(metaRow, metaLeft, scheduleBtn);
-
-    add(bubble, metaRow, m.role === 'assistant' ? renderRichText(m.text) : el('p', 'prewrap', m.text));
+    // Assistant answers start immediately on line 1 (zero header clutter!)
+    add(bubble, m.role === 'assistant' ? renderRichText(m.text) : el('p', 'prewrap', m.text));
 
     if (m.toolTraces?.length) {
       bubble.append(renderToolTraceGroup(m.toolTraces));
@@ -4995,13 +5708,92 @@ function chat(host: HTMLElement) {
       bubble.append(actWrap);
     }
 
-    bubble.append(el('time', 'subtle', dateLabel(m.createdAt)));
+    // Quiet .message-footer: muted metadata (diff model if any · tokens · time) + Copy & Schedule actions
+    const footer = el('div', 'message-footer');
+    const footerMeta = el('div', 'message-footer-meta');
+    const metaParts: Node[] = [];
+    if (m.role === 'assistant' && m.agentMeta) {
+      const modelDiffers =
+        (m.agentMeta.provider && m.agentMeta.provider !== activeProvider) ||
+        (m.agentMeta.model && activeModel && m.agentMeta.model !== activeModel);
+      if (modelDiffers) {
+        metaParts.push(el('span', '', `${providerLabel(m.agentMeta.provider)} · ${m.agentMeta.model}`));
+      }
+      const totalTokens = m.agentMeta.usage?.totalTokens;
+      if (typeof totalTokens === 'number' && Number.isFinite(totalTokens) && totalTokens > 0) {
+        metaParts.push(el('span', '', `${formatTokensCompact(totalTokens)} tok`));
+      }
+    }
+    metaParts.push(el('time', '', dateLabel(m.createdAt)));
+    metaParts.forEach((part, pIdx) => {
+      if (pIdx > 0) footerMeta.append(el('span', 'message-footer-sep', '·'));
+      footerMeta.append(part);
+    });
+
+    const footerActions = el('div', 'message-footer-actions');
+    const copyBtn = button(
+      '',
+      () => {
+        copyTextSafe(
+          m.text,
+          () => {
+            copyBtn.classList.add('is-copied');
+            copyBtn.replaceChildren(icon('check', 12), el('span', 'msg-action-label', 'Copied'));
+            window.setTimeout(() => {
+              if (!copyBtn.isConnected) return;
+              copyBtn.classList.remove('is-copied');
+              copyBtn.replaceChildren(icon('copy', 12), el('span', 'msg-action-label', 'Copy'));
+            }, 1600);
+          },
+          'Could not copy message text.'
+        );
+      },
+      'msg-copy-btn',
+      'Copy message',
+      true
+    );
+    copyBtn.title = 'Copy message';
+    add(copyBtn, icon('copy', 12), el('span', 'msg-action-label', 'Copy'));
+
+    const sourcePromptText =
+      m.role === 'user'
+        ? m.text
+        : (() => {
+            for (let j = idx - 1; j >= 0; j -= 1) {
+              if (items[j].role === 'user' && items[j].text.trim()) return items[j].text;
+            }
+            return m.text;
+          })();
+    const scheduleBtn = button(
+      '',
+      () => {
+        const cleanPrompt = sourcePromptText.trim().slice(0, 1500);
+        const suggestedTitle = (
+          cleanPrompt.split('\n')[0] ||
+          (activeConversation ? getChatDisplayTitle(activeConversation) : 'Scheduled task')
+        ).slice(0, 60);
+        routineDialog(undefined, {
+          title: suggestedTitle,
+          prompt: cleanPrompt,
+          allowedConnectionIds: getAllowedConnectionIds(activeConversation, s),
+        });
+      },
+      'msg-schedule-btn',
+      'Schedule this prompt',
+      true
+    );
+    scheduleBtn.title = 'Turn into Scheduled Task';
+    add(scheduleBtn, icon('clock', 12), el('span', 'msg-action-label', 'Schedule'));
+
+    add(footerActions, copyBtn, scheduleBtn);
+    add(footer, footerMeta, footerActions);
+    bubble.append(footer);
     messages.append(bubble);
   });
 
   if (agentRunning && agentPendingText) {
     const optimistic = el('article', 'message user');
-    add(optimistic, el('p', 'eyebrow', 'You'), el('p', 'prewrap', agentPendingText));
+    add(optimistic, el('p', 'prewrap', agentPendingText));
     messages.append(optimistic);
 
     if (agentStreamActive) {
@@ -5030,9 +5822,12 @@ function chat(host: HTMLElement) {
       traceWrap.hidden = agentStreamTraces.length === 0;
       agentStreamTraces.forEach(tr => traceWrap.append(buildStreamTraceChip(tr)));
 
-      const textEl = el('p', 'prewrap stream-delta-text', agentStreamText);
+      const textEl = el('div', 'rich-text stream-delta-text is-streaming');
       textEl.id = 'agent-stream-bubble-text';
       textEl.hidden = !agentStreamText;
+      if (agentStreamText) {
+        appendMarkdownContent(textEl, agentStreamText);
+      }
 
       const actionsWrap = el('div', 'approval-list');
       actionsWrap.id = 'agent-stream-actions';
@@ -5053,17 +5848,89 @@ function chat(host: HTMLElement) {
     }
   }
 
-  main.append(messages);
+  messagesWrap.append(messages);
 
+  // Floating Jump-to-Approval pill when unapproved cards sit outside the scroll viewport
+  const pendingApprovalCards = Array.from(
+    messages.querySelectorAll<HTMLElement>('[data-pending-approval="true"]')
+  );
+  if (pendingApprovalCards.length > 0) {
+    const jumpPill = el('button', 'jump-approval-pill');
+    jumpPill.type = 'button';
+    jumpPill.hidden = true;
+    jumpPill.dataset.testid = 'jump-approval-pill';
+    const countSpan = el('span', 'jump-approval-pill-count', String(pendingApprovalCards.length));
+    add(jumpPill, icon('arrowDown', 13), el('span', '', 'Jump to approval'), countSpan);
+
+    const visibleMap = new Map<HTMLElement, boolean>();
+    pendingApprovalCards.forEach(c => visibleMap.set(c, true));
+
+    const syncJumpPill = () => {
+      const anyVisible = pendingApprovalCards.some(c => visibleMap.get(c) === true);
+      const offscreen = pendingApprovalCards.filter(c => visibleMap.get(c) === false);
+      if (anyVisible || offscreen.length === 0) {
+        jumpPill.hidden = true;
+        return;
+      }
+      countSpan.textContent = String(offscreen.length);
+      jumpPill.setAttribute(
+        'aria-label',
+        `Jump to ${offscreen.length} pending approval${offscreen.length === 1 ? '' : 's'}`
+      );
+      jumpPill.hidden = false;
+    };
+
+    const checkViaGeometry = () => {
+      const rootRect = messages.getBoundingClientRect();
+      if (rootRect.height <= 0) return;
+      pendingApprovalCards.forEach(card => {
+        const r = card.getBoundingClientRect();
+        const isVis = r.bottom > rootRect.top + 8 && r.top < rootRect.bottom - 8;
+        visibleMap.set(card, isVis);
+      });
+      syncJumpPill();
+    };
+
+    jumpPill.addEventListener('click', () => {
+      const target =
+        pendingApprovalCards.find(c => visibleMap.get(c) === false) || pendingApprovalCards[0];
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+
+    if (typeof IntersectionObserver === 'function') {
+      const obs = new IntersectionObserver(
+        entries => {
+          entries.forEach(entry => {
+            visibleMap.set(entry.target as HTMLElement, entry.isIntersecting);
+          });
+          syncJumpPill();
+        },
+        { root: messages, threshold: 0.05 }
+      );
+      pendingApprovalCards.forEach(card => obs.observe(card));
+      activeApprovalObserver = obs;
+    } else {
+      messages.addEventListener('scroll', checkViaGeometry, { passive: true });
+      queueMicrotask(checkViaGeometry);
+    }
+
+    messagesWrap.append(jumpPill);
+  }
+
+  main.append(messagesWrap);
+
+  // Composer Dock (Claude/Gemini Card)
   const dock = el('div', 'chat-composer-dock');
   {
     const draftKey = selectedChat || PENDING_NEW_CHAT_KEY;
     const agentUnavailable = (s.app.mode === 'live' && !isAiLiveConfigured(s)) || (s.app.mode === 'live' && showActivateBanner);
     const hasConversationTurns = items.length >= 2;
-    const showStarters = !hasConversationTurns || starterPromptsOpen;
+    const activeAccounts = s.accounts.filter(a => a.status === 'active' && !a.paused);
+    const allowedIdsList = getAllowedConnectionIds(activeConversation, s);
+    const allowedIds = new Set(allowedIdsList);
 
-    // Starter prompt chips (auto-collapsed once conversation has messages, toggled via Prompts chip)
-    if (showStarters) {
+    // Empty / new thread starter prompt chips
+    if (!hasConversationTurns) {
       const startersWrap = el('div', 'starter-chips-wrap');
       const starters = el('div', 'starter-chips');
       starters.setAttribute('aria-label', 'Starter prompts');
@@ -5075,79 +5942,64 @@ function chat(host: HTMLElement) {
               if (!showActivateBanner) jumpToAiSettings();
               return;
             }
-            starterPromptsOpen = false;
             void submitAgentRun(prompt);
           },
           'starter-chip',
           prompt
         );
         add(chip, icon('spark', 13, 'chip-icon'), el('span', '', prompt));
-        chip.disabled = agentRunning || agentUnavailable;
+        chip.disabled = agentRunning || agentUnavailable || !isBrowserOnline();
         starters.append(chip);
       });
       startersWrap.append(starters);
       dock.append(startersWrap);
     }
 
-    // Per-chat Account Access Chips bar above composer (scrollable chips + pinned + Add end-cap)
-    const accessBar = el('div', 'account-access-bar');
-    accessBar.dataset.testid = 'account-access-bar';
-    accessBar.setAttribute('role', 'group');
-    accessBar.setAttribute('aria-label', 'Account access for this chat');
-    const activeAccounts = s.accounts.filter(a => a.status === 'active' && !a.paused);
-    const allowedIds = new Set(getAllowedConnectionIds(activeConversation, s));
-    const scrollWrap = el('div', 'account-access-scroll-wrap');
-    const scrollRow = el('div', 'account-access-scroll');
-    scrollRow.append(el('span', 'access-bar-label', 'Accounts'));
-    activeAccounts.forEach((a, idx) => {
-      const enabled = allowedIds.has(a.id);
-      const isZoho = isZohoAccount(a);
-      const chip = button(
-        '',
-        () => {
-          const cur = getAllowedConnectionIds(activeConversation, s);
-          const next = cur.includes(a.id) ? cur.filter(id => id !== a.id) : [...cur, a.id];
-          chatAccountOverrides[activeConversation?.id || PENDING_NEW_CHAT_KEY] = next;
-          render();
-        },
-        `access-chip ${enabled ? 'active' : 'off'}${isZoho ? ' has-zoho' : ''}`,
-        undefined,
-        true
-      );
-      chip.dataset.acctIdx = String(idx % 6);
-      chip.setAttribute('aria-pressed', String(enabled));
-      chip.title = `${a.email}${isZoho ? ' · ZOHO · Draft-only' : ''} (${enabled ? 'allowed in this chat' : 'excluded from this chat'})`;
-      add(chip, el('span', `access-dot ${enabled ? 'on' : ''}`), el('span', 'access-chip-text', a.email));
-      if (isZoho) {
-        chip.append(badge('ZOHO · Draft-only', 'iris zoho-chip-badge'));
-      }
-      scrollRow.append(chip);
-    });
-    if (!activeAccounts.length) {
-      scrollRow.append(el('span', 'xs subtle', 'No active accounts'));
-    }
-    scrollWrap.append(scrollRow);
+    // Optional desktop-only (>=1024px) quick account chips with Accounts label pinned OUTSIDE .account-access-scroll
+    if (isDesktop) {
+      const accessBar = el('div', 'account-access-bar');
+      accessBar.dataset.testid = 'account-access-bar';
+      accessBar.setAttribute('role', 'group');
+      accessBar.setAttribute('aria-label', 'Account access for this chat');
 
-    const pinned = el('div', 'account-access-pinned');
-    const addAccChip = button('+ Add', () => navigate('Accounts'), 'access-chip add-chip', undefined, true);
-    pinned.append(addAccChip);
-    if (hasConversationTurns) {
-      const promptsToggle = button(
-        '',
-        () => {
-          starterPromptsOpen = !starterPromptsOpen;
-          render();
-        },
-        `access-chip prompts-toggle-chip ${starterPromptsOpen ? 'active' : ''}`,
-        starterPromptsOpen ? 'Hide starter prompts' : 'Show starter prompts',
-        true
-      );
-      promptsToggle.setAttribute('aria-expanded', String(starterPromptsOpen));
-      add(promptsToggle, icon('spark', 12), el('span', '', 'Prompts'));
-      pinned.append(promptsToggle);
+      const barLabel = el('span', 'access-bar-label', 'Accounts');
+      const scrollWrap = el('div', 'account-access-scroll-wrap');
+      const scrollRow = el('div', 'account-access-scroll');
+      activeAccounts.forEach((a, idx) => {
+        const enabled = allowedIds.has(a.id);
+        const isZoho = isZohoAccount(a);
+        const chip = button(
+          '',
+          () => {
+            const cur = getAllowedConnectionIds(activeConversation, s);
+            const next = cur.includes(a.id) ? cur.filter(id => id !== a.id) : [...cur, a.id];
+            chatAccountOverrides[activeConversation?.id || PENDING_NEW_CHAT_KEY] = next;
+            render();
+          },
+          `access-chip ${enabled ? 'active' : 'off'}${isZoho ? ' has-zoho' : ''}`,
+          undefined,
+          true
+        );
+        chip.dataset.accountId = a.id;
+        chip.dataset.acctIdx = String(idx % 6);
+        chip.setAttribute('aria-pressed', String(enabled));
+        chip.title = `${a.email}${isZoho ? ' · ZOHO · Draft-only' : ''} (${enabled ? 'allowed in this chat' : 'excluded from this chat'})`;
+        add(chip, el('span', `access-dot ${enabled ? 'on' : ''}`), el('span', 'access-chip-text', a.email));
+        if (isZoho) {
+          chip.append(badge('ZOHO · Draft-only', 'iris zoho-chip-badge'));
+        }
+        scrollRow.append(chip);
+      });
+      if (!activeAccounts.length) {
+        scrollRow.append(el('span', 'xs subtle', 'No active accounts'));
+      }
+      scrollWrap.append(scrollRow);
+
+      const pinned = el('div', 'account-access-pinned');
+      pinned.append(button('+ Add', () => navigate('Accounts'), 'access-chip add-chip', undefined, true));
+      add(accessBar, barLabel, scrollWrap, pinned);
+      dock.append(accessBar);
     }
-    add(accessBar, scrollWrap, pinned);
-    dock.append(accessBar);
 
     const form = el('form', 'chat-compose');
     const savedDraftText = composerDrafts.get(draftKey) ?? '';
@@ -5156,6 +6008,35 @@ function chat(host: HTMLElement) {
     text.input.dataset.focusKey = 'chat-composer-textarea';
     text.input.setAttribute('aria-label', 'Ask OrbitDesk');
     const chatIdForDraft = draftKey;
+
+    const triggerSubmit = () => {
+      if (agentRunning) {
+        stopActiveAgentRun();
+        return;
+      }
+      if (!text.input.value.trim()) return;
+      if (!isBrowserOnline()) {
+        showToast('Offline — reconnect to ask AI.', 'error');
+        return;
+      }
+      stopVoiceDictation();
+      if (agentUnavailable) {
+        showError(
+          showActivateBanner
+            ? 'Tap Enable OrbitDesk Agent above to activate the agent, or tap Save message.'
+            : 'Configure your own AI API key in Settings → AI & Keys to run live AI, or tap Save message.'
+        );
+        return;
+      }
+      const toSend = text.input.value;
+      composerDrafts.delete(chatIdForDraft);
+      void submitAgentRun(toSend, () => {
+        text.input.value = '';
+        autoGrowComposer(text.input);
+        syncComposerSendButtonInDom();
+      });
+    };
+
     text.input.addEventListener('input', () => {
       autoGrowComposer(text.input);
       if (text.input.value) {
@@ -5163,8 +6044,12 @@ function chat(host: HTMLElement) {
       } else {
         composerDrafts.delete(chatIdForDraft);
       }
+      syncComposerSendButtonInDom();
     });
-    queueMicrotask(() => autoGrowComposer(text.input));
+    queueMicrotask(() => {
+      autoGrowComposer(text.input);
+      syncComposerSendButtonInDom();
+    });
     text.input.addEventListener('keydown', e => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.input.value.trim()) {
         e.preventDefault();
@@ -5174,19 +6059,107 @@ function chat(host: HTMLElement) {
             composerDrafts.delete(chatIdForDraft);
             text.input.value = '';
             autoGrowComposer(text.input);
+            syncComposerSendButtonInDom();
           });
           return;
         }
-        const toSend = text.input.value;
-        composerDrafts.delete(chatIdForDraft);
-        void submitAgentRun(toSend, () => {
-          text.input.value = '';
-          autoGrowComposer(text.input);
-        });
+        triggerSubmit();
       }
     });
 
-    const composeFoot = el('div', 'chat-compose-actions');
+    // Single clean .compose-toolbar row below the textarea
+    const toolbar = el('div', 'compose-toolbar');
+    const toolbarLeft = el('div', 'compose-toolbar-left');
+    const toolbarRight = el('div', 'compose-toolbar-right');
+
+    // Left: unified Accounts popover/sheet trigger + active-thread Prompts popover trigger
+    const accountsTrigger = renderAccountsPopoverTrigger({
+      accounts: s.accounts,
+      allowedIds: allowedIdsList,
+      disabled: agentRunning,
+      onOpen: anchorEl => {
+        let changed = false;
+        const overrideKey = activeConversation?.id || PENDING_NEW_CHAT_KEY;
+        openAccountsPopover({
+          anchorEl,
+          accounts: s.accounts,
+          allowedIds: getAllowedConnectionIds(activeConversation, s),
+          onToggleAccount: (accountId, nextAllowed) => {
+            const cur = getAllowedConnectionIds(activeConversation, s);
+            const next = nextAllowed
+              ? cur.includes(accountId)
+                ? cur
+                : [...cur, accountId]
+              : cur.filter(id => id !== accountId);
+            chatAccountOverrides[overrideKey] = next;
+            changed = true;
+            // Live-sync trigger label, popover header badge, and any desktop quick chips
+            const labelSpan = anchorEl.querySelector<HTMLElement>('.compose-accounts-label');
+            if (labelSpan) labelSpan.textContent = `Accounts (${next.length}) ▾`;
+            const popBadge = document.querySelector<HTMLElement>('[data-testid="accounts-popover"] .badge.teal');
+            if (popBadge) popBadge.textContent = `${next.length} on`;
+            const desktopChip = Array.from(
+              document.querySelectorAll<HTMLElement>('.account-access-bar .access-chip')
+            ).find(node => node.dataset.accountId === accountId);
+            if (desktopChip) {
+              desktopChip.classList.toggle('active', nextAllowed);
+              desktopChip.classList.toggle('off', !nextAllowed);
+              desktopChip.setAttribute('aria-pressed', String(nextAllowed));
+              desktopChip.querySelector('.access-dot')?.classList.toggle('on', nextAllowed);
+            }
+          },
+          onAddAccount: () => navigate('Accounts'),
+          onReconnectAccount: acct => {
+            if (isZohoAccount(acct)) {
+              location.href = `/oauth/zoho/link?region=${encodeURIComponent(getZohoAccountRegion(acct))}`;
+            } else {
+              void perform(
+                'account.connect',
+                { email: acct.email, capabilities: acct.capabilities, workflow: 'manual' },
+                value => authorizationResult(value, acct.email)
+              );
+            }
+          },
+          onClose: () => {
+            if (changed) render();
+          },
+        });
+      },
+    });
+    toolbarLeft.append(accountsTrigger);
+
+    if (hasConversationTurns) {
+      const promptsTrigger = el('button', 'compose-prompts-trigger');
+      promptsTrigger.type = 'button';
+      promptsTrigger.dataset.testid = 'compose-prompts-trigger';
+      promptsTrigger.setAttribute('aria-haspopup', 'dialog');
+      promptsTrigger.setAttribute('aria-expanded', 'false');
+      promptsTrigger.setAttribute('aria-label', 'Show starter prompts');
+      promptsTrigger.disabled = agentRunning || agentUnavailable || !isBrowserOnline();
+      add(promptsTrigger, icon('spark', 13), el('span', '', 'Prompts'));
+      promptsTrigger.addEventListener('click', () => {
+        openPromptsPopover({
+          anchorEl: promptsTrigger,
+          prompts: AGENT_STARTER_PROMPTS,
+          disabled: agentRunning || agentUnavailable || !isBrowserOnline(),
+          onSelectPrompt: prompt => {
+            if (agentUnavailable) {
+              if (!showActivateBanner) jumpToAiSettings();
+              return;
+            }
+            void submitAgentRun(prompt);
+          },
+        });
+      });
+      toolbarLeft.append(promptsTrigger);
+    }
+
+    // Right: offline cue + optional Save message + voice listening pill + 44x44 mic + 44x44 circular send/stop
+    const offlinePill = el('span', 'compose-offline-pill', 'Offline');
+    offlinePill.dataset.testid = 'compose-offline-pill';
+    offlinePill.hidden = isBrowserOnline();
+    toolbarRight.append(offlinePill);
+
     const showSaveMessageBtn = s.app.mode === 'demo' || agentUnavailable;
     if (showSaveMessageBtn) {
       const saveOnly = button(
@@ -5201,16 +6174,27 @@ function chat(host: HTMLElement) {
             composerDrafts.delete(chatIdForDraft);
             text.input.value = '';
             autoGrowComposer(text.input);
+            syncComposerSendButtonInDom();
           });
         },
-        agentUnavailable ? 'button primary' : 'button secondary'
+        agentUnavailable ? 'button primary compact' : 'button secondary compact'
       );
       saveOnly.disabled = agentRunning;
-      composeFoot.append(saveOnly);
+      toolbarRight.append(saveOnly);
     }
 
     const SpeechRec = getSpeechRecognitionCtor();
+    let listeningPill: HTMLButtonElement | null = null;
     if (SpeechRec) {
+      listeningPill = el('button', 'voice-listening-pill');
+      listeningPill.type = 'button';
+      listeningPill.dataset.testid = 'voice-listening-pill';
+      listeningPill.hidden = !voiceListening;
+      listeningPill.style.alignSelf = 'flex-start';
+      listeningPill.setAttribute('aria-label', 'Listening — tap to stop voice dictation');
+      add(listeningPill, el('span', 'voice-listening-dot'), el('span', '', 'Listening… tap to stop'));
+      listeningPill.addEventListener('click', () => stopVoiceDictation());
+
       const micBtn = el('button', voiceListening ? 'voice-mic-btn is-listening' : 'voice-mic-btn');
       micBtn.type = 'button';
       micBtn.dataset.testid = 'voice-mic-btn';
@@ -5230,86 +6214,66 @@ function chat(host: HTMLElement) {
         resetVoiceInactivityTimer();
         launchVoiceRecognitionInstance(SpeechRec);
       });
-      composeFoot.append(micBtn);
+      toolbarRight.append(micBtn);
     }
 
-    const sendBtn = formSubmit(
-      form,
-      '',
-      () => {
-        if (!text.input.value.trim()) return;
-        stopVoiceDictation();
-        if (agentUnavailable) {
-          showError(
-            showActivateBanner
-              ? 'Tap Enable OrbitDesk Agent above to activate the agent, or tap Save message.'
-              : 'Configure your own AI API key in Settings → AI & Keys to run live AI, or tap Save message.'
-          );
-          return;
-        }
-        const toSend = text.input.value;
-        composerDrafts.delete(chatIdForDraft);
-        void submitAgentRun(toSend, () => {
-          text.input.value = '';
-          autoGrowComposer(text.input);
-        });
-      },
-      agentUnavailable ? 'button secondary' : 'button primary'
-    );
-    sendBtn.setAttribute('aria-label', 'Ask AI Agent');
-    sendBtn.disabled = agentRunning || agentUnavailable;
-    add(sendBtn, icon('send', 14), el('span', '', agentRunning ? 'Thinking…' : 'Ask AI Agent'));
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      triggerSubmit();
+    });
 
-    composeFoot.append(sendBtn);
-    add(form, text.wrap, composeFoot);
+    const sendBtn = el('button', agentRunning ? 'compose-send-btn is-stop' : 'compose-send-btn');
+    sendBtn.dataset.testid = 'compose-send-btn';
+    sendBtn.dataset.agentUnavailable = agentUnavailable ? 'true' : 'false';
+    if (agentRunning) {
+      sendBtn.type = 'button';
+      sendBtn.setAttribute('aria-label', 'Stop generating');
+      sendBtn.title = 'Stop generating';
+      sendBtn.disabled = false;
+      sendBtn.append(icon('stop', 15));
+      sendBtn.addEventListener('click', () => stopActiveAgentRun());
+    } else {
+      sendBtn.type = 'submit';
+      sendBtn.setAttribute('aria-label', 'Ask AI Agent');
+      const hasText = Boolean(savedDraftText.trim());
+      const online = isBrowserOnline();
+      sendBtn.disabled = !hasText || agentUnavailable || !online;
+      sendBtn.classList.toggle('is-empty', !hasText);
+      sendBtn.classList.toggle('is-offline', !online);
+      sendBtn.title = !online
+        ? 'Offline — reconnect to ask AI'
+        : agentUnavailable
+          ? 'Configure or enable your AI provider first'
+          : !hasText
+            ? 'Type a message to send'
+            : 'Send message (Ctrl/⌘+Enter)';
+      sendBtn.append(icon('arrowUp', 18));
+    }
+    toolbarRight.append(sendBtn);
 
-    const aiHintText = s.app.mode === 'demo'
-      ? 'Demo simulation mode: tool traces and draft cards use sample data only. No live Google or AI API calls.'
-      : isAiLiveConfigured(s)
-        ? `Using ${providerLabel(ai?.provider || aiCfg.aiProvider)} (${tierLabel(ai?.tier || aiCfg.aiBillingTier)}). Replies always require your explicit confirmation.`
-        : 'AI is unconfigured. Save message still keeps private notes across devices; set your API key to enable live agent runs.';
-    const aiHint = el('p', 'xs subtle chat-hint', aiHintText);
-    add(dock, form, aiHint);
+    if (showSaveMessageBtn) {
+      toolbar.style.flexWrap = 'wrap';
+    }
+    add(toolbar, toolbarLeft, toolbarRight);
+    add(form, text.wrap, listeningPill, toolbar);
+    dock.append(form);
   }
 
   main.append(dock);
   host.append(main);
-  queueMicrotask(() => {
-    messages.scrollTop = messages.scrollHeight;
-  });
 }
 
 function replies(host: HTMLElement) {
   const s = state!;
-  if (!s.drafts.find(d => d.id === selectedDraft)) selectedDraft = s.drafts[0]?.id || '';
-  const grid = el('div', 'reply-grid');
-
-  const list = panel('Reply drafts', 'Your words. Your final say.');
-  const dList = el('div', 'list-stack');
-  s.drafts.forEach(d => {
-    const row = button(
-      d.subject || '(No subject)',
-      () => {
-        selectedDraft = d.id;
-        render();
-      },
-      `draft-item ${d.id === selectedDraft ? 'active' : ''}`
-    );
-    add(row, el('span', 'subtle', `${accountName(d.connectionId)} · v${d.version}`), badge(d.status, d.status === 'sent' ? 'teal' : 'purple'));
-    if (d.importedUnreviewed) row.append(badge('Review imported', 'amber'));
-    dList.append(row);
-  });
-  list.append(dList);
-
   const sources = s.sources.filter(x => x.type === 'gmail');
-  if (sources.length) {
+
+  const buildCreateDraftForm = () => {
     const create = el('form', 'form-stack source-form');
     const source = select('Message to reply to', sources.map(x => ({ value: `${x.connectionId}|${x.id}`, text: x.title })));
-    const content = area('Content for new reply', '', 3);
+    const content = area('Content for new reply', '', 3, 'Write what you want to say…');
+    const acts = el('div', 'form-actions');
     add(
-      create,
-      source.wrap,
-      content.wrap,
+      acts,
       formSubmit(
         create,
         'Create reply draft',
@@ -5319,27 +6283,151 @@ function replies(host: HTMLElement) {
             return;
           }
           const [connectionId, sourceId] = source.input.value.split('|');
-          perform('draft.create', { sourceId, connectionId, userContent: content.input.value }, v => {
-            selectedDraft = (v as { id?: string } | undefined)?.id || '';
-          });
+          perform(
+            'draft.create',
+            { sourceId, connectionId, userContent: content.input.value },
+            v => {
+              selectedDraft = (v as { id?: string } | undefined)?.id || '';
+              createDraftFormOpen = false;
+              mobileDraftOpen = true;
+            },
+            'Reply draft created.'
+          );
         },
-        'button secondary'
+        'button primary compact'
+      ),
+      button(
+        'Cancel',
+        () => {
+          createDraftFormOpen = false;
+          render();
+        },
+        'button secondary compact',
+        undefined,
+        true
       )
     );
-    list.append(create);
-  }
-  grid.append(list);
+    add(create, source.wrap, content.wrap, acts);
+    return create;
+  };
 
-  const draft = s.drafts.find(d => d.id === selectedDraft);
-  if (!draft) {
+  // Unified single empty card when there are 0 drafts
+  if (!s.drafts.length) {
     const emptyPanel = panel();
-    emptyPanel.append(empty('No reply drafts', 'Select an imported Gmail message and add the content you want to say.', 'replies'));
-    grid.append(emptyPanel);
-    host.append(grid);
+    const emptyBox = empty(
+      'No reply drafts yet',
+      'Sync Gmail to import messages or ask OrbitDesk AI to draft a reply for your explicit review.',
+      'replies'
+    );
+    const ctas = el('div', 'form-actions');
+    ctas.style.justifyContent = 'center';
+    ctas.style.marginTop = '14px';
+    const syncBtn = button('Sync Gmail', triggerSync, 'button primary');
+    const askAiBtn = button(
+      '',
+      () => {
+        composerDrafts.set(PENDING_NEW_CHAT_KEY, 'Draft a reply to my latest email');
+        createQuickConversation();
+      },
+      'button secondary',
+      'Draft with Ask AI',
+      true
+    );
+    add(askAiBtn, icon('spark', 14), el('span', '', 'Draft with Ask AI'));
+    add(ctas, syncBtn, askAiBtn);
+    if (sources.length) {
+      ctas.append(
+        button(
+          createDraftFormOpen ? 'Hide new draft' : '+ New draft',
+          () => {
+            createDraftFormOpen = !createDraftFormOpen;
+            render();
+          },
+          'button secondary mobile-only-cta',
+          undefined,
+          true
+        )
+      );
+    }
+    emptyBox.append(ctas);
+    emptyPanel.append(emptyBox);
+    if (sources.length && createDraftFormOpen) {
+      emptyPanel.append(buildCreateDraftForm());
+    }
+    host.append(emptyPanel);
     return;
   }
 
+  if (!s.drafts.find(d => d.id === selectedDraft)) {
+    selectedDraft = s.drafts[0]?.id || '';
+    mobileDraftOpen = false;
+  }
+  const draft = s.drafts.find(d => d.id === selectedDraft) || s.drafts[0];
+  const shell = el('div', `drafts-shell${mobileDraftOpen ? ' is-detail-open' : ''}`);
+
+  // Left Pane: Scannable Drafts List + Collapsible "+ New draft" composer
+  const list = panel();
+  list.classList.add('drafts-list-pane');
+  const listHead = el('div', 'panel-head');
+  const listTitleWrap = el('div');
+  add(listTitleWrap, el('h2', '', 'Reply drafts'), el('p', 'xs muted', 'Your words. Your final say.'));
+  listHead.append(listTitleWrap);
+  if (sources.length) {
+    listHead.append(
+      button(
+        createDraftFormOpen ? 'Close' : '+ New draft',
+        () => {
+          createDraftFormOpen = !createDraftFormOpen;
+          render();
+        },
+        'button secondary compact mobile-only-cta',
+        createDraftFormOpen ? 'Close new draft form' : 'Create new draft',
+        true
+      )
+    );
+  }
+  list.append(listHead);
+
+  if (sources.length && createDraftFormOpen) {
+    list.append(buildCreateDraftForm());
+  }
+
+  const dList = el('div', 'list-stack');
+  s.drafts.forEach(d => {
+    const row = button(
+      d.subject || '(No subject)',
+      () => {
+        selectedDraft = d.id;
+        mobileDraftOpen = true;
+        render();
+      },
+      `draft-item ${d.id === selectedDraft ? 'active' : ''}`,
+      undefined,
+      true
+    );
+    add(row, el('span', 'subtle', `${accountName(d.connectionId)} · v${d.version}`), badge(d.status, d.status === 'sent' ? 'teal' : 'purple'));
+    if (d.importedUnreviewed) row.append(badge('Review imported', 'amber'));
+    dList.append(row);
+  });
+  list.append(dList);
+  shell.append(list);
+
+  // Right Pane: Focused Draft Review & Send with Mobile Back Button
   const p = panel();
+  p.classList.add('drafts-detail-pane');
+  const backBtn = button(
+    '',
+    () => {
+      mobileDraftOpen = false;
+      render();
+    },
+    'draft-back-btn',
+    'Back to Drafts',
+    true
+  );
+  add(backBtn, icon('back', 16), el('span', '', 'Back to Drafts'));
+  p.append(backBtn);
+
   const pHead = el('div', 'panel-head');
   add(pHead, el('h2', '', draft.subject || 'Reply draft'), badge(draft.status, draft.status === 'sent' ? 'teal' : 'purple'));
   add(p, pHead, el('p', 'xs subtle', `From ${accountName(draft.connectionId)} · Version ${draft.version}`));
@@ -5445,11 +6533,7 @@ function replies(host: HTMLElement) {
     ],
     'clear'
   );
-  const rephraseHint = el(
-    'p',
-    'xs subtle',
-    ''
-  );
+  const rephraseHint = el('p', 'xs subtle', '');
   const rephrase = button(
     'Rephrase saved draft',
     () =>
@@ -5467,7 +6551,7 @@ function replies(host: HTMLElement) {
       ? 'Exact wording mode keeps your supplied text verbatim when saving or sending.'
       : aiRephraseReady
         ? 'AI-curated mode proposes polished wording from your outline. Review and save before sending.'
-        : 'Rephrasing requires AI consent, enabled AI, and a confirmed free or BYOK pay-as-you-go key configured server-side.';
+        : 'Rephrasing requires AI consent, enabled AI, and a confirmed free or personal API key configured in Settings.';
   };
   replyMode.input.addEventListener('change', syncReplyModeUi);
   syncReplyModeUi();
@@ -5486,8 +6570,8 @@ function replies(host: HTMLElement) {
     rephraseHint
   );
   p.append(form);
-  grid.append(p);
-  host.append(grid);
+  shell.append(p);
+  host.append(shell);
 }
 
 function confirmReply(draft: ReplyDraft) {
@@ -5575,7 +6659,7 @@ function accounts(host: HTMLElement) {
   add(
     toolbar,
     el('p', 'muted', 'Authorize only the access you need. Sync health reflects the last fully completed import; an unfinished page never looks fresh.'),
-    button('Connect Google account', () => connectDialog(), 'button primary')
+    button('Connect Google account', () => connectDialog(), 'button primary mobile-only-cta')
   );
   host.append(toolbar);
 
@@ -5604,7 +6688,15 @@ function accounts(host: HTMLElement) {
         ? cleanedLabel
         : 'Google account';
     add(meta, el('p', `eyebrow ${warn ? 'amber' : isZoho ? 'purple' : ''}`, distinctLabel), el('h3', 'account-email', a.email));
-    const st = a.paused ? 'Paused' : a.status === 'active' ? 'Active' : a.status === 'reconnect' ? 'Reconnect' : a.status === 'blocked' ? 'Blocked' : 'Disconnected';
+    const st = a.paused
+      ? 'Paused'
+      : a.status === 'active'
+        ? 'Connected'
+        : a.status === 'reconnect'
+          ? 'Needs reconnect'
+          : a.status === 'blocked'
+            ? 'Blocked'
+            : 'Disconnected';
     const stKind = a.status === 'active' && !a.paused ? 'teal' : a.status === 'disconnected' ? '' : 'amber';
     add(head, orb, meta, badge(st, stKind));
     const syncText = s.app.mode === 'demo'
@@ -5668,7 +6760,7 @@ function accounts(host: HTMLElement) {
     }
 
     const foot = el('div', 'account-card-foot');
-    const actions = el('div', 'form-actions');
+    const actions = el('div', 'account-card-actions');
     if (warn) {
       if (isZoho) {
         const zohoReconnect = el('a', 'button primary', 'Reconnect Zoho');
@@ -5711,7 +6803,8 @@ function accounts(host: HTMLElement) {
           );
           add(d, el('p', '', a.email), el('p', 'muted', 'Importing and routing for this connection will stop. Your saved workspace records remain available.'), acts);
         },
-        'button danger'
+        'account-disconnect-btn',
+        `Disconnect ${a.email}`
       )
     );
     if (isZoho) {
@@ -6290,7 +7383,7 @@ function routinesView(host: HTMLElement) {
       'muted',
       'Automate recurring or one-time prompts on your local schedule. Gmail stays draft-only · Classroom stays read-only.'
     ),
-    button('New scheduled task', () => routineDialog(), 'button primary')
+    button('New scheduled task', () => routineDialog(), 'button primary mobile-only-cta')
   );
   host.append(toolbar);
 
@@ -7903,15 +8996,45 @@ function settings(host: HTMLElement) {
     if (configuredSet.size === 0 && s.app.aiConfigured) {
       configuredSet.add(ai?.provider ?? draft.provider);
     }
+    const configuredEntries = catalog.filter(entry => configuredSet.has(entry.id));
+    const unconfiguredEntries = catalog.filter(entry => !configuredSet.has(entry.id));
+
     const providerChips = el('div', 'provider-status-row');
     providerChips.setAttribute('aria-label', 'Provider key status');
-    catalog.forEach(entry => {
-      const isOn = configuredSet.has(entry.id);
-      const chip = badge(`${entry.shortLabel}: ${isOn ? 'Configured' : 'Not configured'}`, isOn ? 'teal' : '');
-      chip.classList.add('provider-status-chip');
-      chip.dataset.provider = entry.id;
-      providerChips.append(chip);
-    });
+    if (configuredEntries.length > 0) {
+      configuredEntries.forEach(entry => {
+        const chip = badge(`${entry.shortLabel}: Configured`, 'teal');
+        chip.classList.add('provider-status-chip');
+        chip.dataset.provider = entry.id;
+        providerChips.append(chip);
+      });
+    } else {
+      providerChips.append(badge('No provider configured yet', 'amber'));
+    }
+    if (unconfiguredEntries.length > 0) {
+      if (showAllProviderPills) {
+        unconfiguredEntries.forEach(entry => {
+          const chip = badge(`${entry.shortLabel}: Not configured`, '');
+          chip.classList.add('provider-status-chip');
+          chip.dataset.provider = entry.id;
+          providerChips.append(chip);
+        });
+      }
+      const toggleSummaryBtn = button(
+        showAllProviderPills
+          ? 'Hide other providers'
+          : `+ ${unconfiguredEntries.length} other provider${unconfiguredEntries.length === 1 ? '' : 's'}`,
+        () => {
+          showAllProviderPills = !showAllProviderPills;
+          render();
+        },
+        'provider-pills-summary',
+        showAllProviderPills ? 'Hide unconfigured providers' : `Show ${unconfiguredEntries.length} other supported providers`,
+        true
+      );
+      toggleSummaryBtn.setAttribute('aria-expanded', String(showAllProviderPills));
+      providerChips.append(toggleSummaryBtn);
+    }
     const roadmapPill = el('span', 'roadmap-pill', 'Managed Pay-As-You-Go (Coming soon)');
     roadmapPill.setAttribute('aria-disabled', 'true');
     providerChips.append(roadmapPill);
@@ -7924,7 +9047,7 @@ function settings(host: HTMLElement) {
     const billingNote = el(
       'p',
       'xs subtle ai-billing-note',
-      'Any legit free or paid BYOK API key works — bring Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or any HTTPS OpenAI-compatible endpoint. Zero silent paid fallback and zero checkout charges.'
+      'Any legit free or paid personal API key works — bring Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together, Fireworks, or any HTTPS OpenAI-compatible endpoint. Zero silent paid fallback and zero checkout charges.'
     );
 
     // Self-hosted secret setup collapsed cleanly inside <details>
@@ -7932,7 +9055,7 @@ function settings(host: HTMLElement) {
     const propsSummary = el('summary', 'script-props-summary');
     add(
       propsSummary,
-      el('span', '', 'Advanced: Self-hosted Worker / Apps Script Secrets'),
+      el('span', '', 'Advanced: Self-hosted server environment keys'),
       icon('chevron', 13, 'script-props-chevron')
     );
     const propsBox = el('div', 'script-props-box');
@@ -8302,11 +9425,29 @@ window.addEventListener('hashchange', () => {
     closeOpenDialogs();
     view = next;
     drawerOpen = false;
+    document.body.classList.toggle('drawer-open', false);
     render();
   }
 });
 
 document.addEventListener('keydown', e => {
+  // Global ⌘K / Ctrl+K command palette shortcut
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    if (!state) return;
+    e.preventDefault();
+    if (document.querySelector('dialog.cmdk-dialog[open]')) {
+      closeOpenDialogs();
+      return;
+    }
+    if (drawerOpen) {
+      drawerOpen = false;
+      document.body.classList.toggle('drawer-open', false);
+      render();
+    }
+    triggerCommandPalette();
+    return;
+  }
+
   if (!drawerOpen || document.querySelector('dialog[open]')) return;
   if (e.key === 'Escape') {
     e.preventDefault();
