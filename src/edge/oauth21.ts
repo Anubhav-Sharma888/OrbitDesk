@@ -79,6 +79,25 @@ export {
  timingSafeEqual
 };
 
+export const ANDROID_APP_LINK_CALLBACK_PATH = '/oauth/android-callback';
+
+export function getAndroidAppLinkRedirectUri(env: Partial<EdgeEnv>): string | null {
+ const rawCerts = typeof env.ANDROID_APP_CERT_SHA256 === 'string' ? env.ANDROID_APP_CERT_SHA256.trim() : '';
+ if (!rawCerts) return null;
+ const rawBase = typeof env.ORBITDESK_BASE_URL === 'string' ? env.ORBITDESK_BASE_URL.trim() : '';
+ if (!rawBase) return null;
+ try {
+  const parsed = new URL(rawBase);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !parsed.hostname) {
+   return null;
+  }
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${normalizedPath}${ANDROID_APP_LINK_CALLBACK_PATH}`;
+ } catch {
+  return null;
+ }
+}
+
 export interface ZohoGrantRecord {
  connectionId: string;
  provider: 'zoho';
@@ -1231,18 +1250,21 @@ async function handleRegister(request: Request, env: EdgeEnv, nowMs: number): Pr
 async function getClient(env: EdgeEnv, clientId: string): Promise<{ row: OAuthClientRow; redirectUris: string[] } | null> {
  if (!clientId || clientId.length > 128) return null;
  if (clientId === ANDROID_CLIENT_ID) {
+  const redirectUris = [ANDROID_REDIRECT_URI];
+  const appLinkRedirectUri = getAndroidAppLinkRedirectUri(env);
+  if (appLinkRedirectUri) redirectUris.push(appLinkRedirectUri);
   return {
    row: {
     client_id: ANDROID_CLIENT_ID,
     client_name: 'OrbitDesk Android',
-    redirect_uris_json: JSON.stringify([ANDROID_REDIRECT_URI]),
+    redirect_uris_json: JSON.stringify(redirectUris),
     grant_types_json: JSON.stringify(['authorization_code', 'refresh_token']),
     response_types_json: JSON.stringify(['code']),
     token_endpoint_auth_method: 'none',
     scope: SUPPORTED_SCOPES.join(' '),
     created_at: new Date(0).toISOString()
    },
-   redirectUris: [ANDROID_REDIRECT_URI]
+   redirectUris
   };
  }
  const row = await env.DB.prepare(
@@ -2616,6 +2638,51 @@ async function handleZohoCallback(
  });
 }
 
+function handleAndroidAppLinkFallback(url: URL): Response {
+ const params = new URLSearchParams();
+ for (const key of ['code', 'state', 'error', 'error_description']) {
+  const val = url.searchParams.get(key);
+  if (val !== null && val.length > 0 && val.length <= 2048) {
+   params.set(key, val);
+  }
+ }
+ const query = params.toString();
+ const deepLink = query ? `${ANDROID_REDIRECT_URI}?${query}` : ANDROID_REDIRECT_URI;
+ const hasCode = params.has('code');
+ const heading = hasCode ? 'Return to OrbitDesk Android' : 'OrbitDesk Android Sign-In';
+ const bodyText = hasCode
+  ? 'Your sign-in succeeded. Tap below to finish opening OrbitDesk if Android did not switch back automatically.'
+  : 'Open this link from the OrbitDesk Android app to complete sign-in.';
+ const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="referrer" content="no-referrer" />
+<title>${escapeHtml(heading)} — OrbitDesk</title>
+${HAVEN_FONTS_HTML}
+<style>${HAVEN_BASE_CSS}</style>
+</head>
+<body>
+  <main class="card">
+    <div class="eyebrow-row"><span class="brand-label">OrbitDesk</span><span class="badge">Android App Link</span></div>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(bodyText)}</p>
+    <div class="actions">
+      <a class="allow" href="${escapeHtml(deepLink)}" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Open in OrbitDesk App</a>
+    </div>
+  </main>
+</body>
+</html>`;
+ return htmlResponse(html, 200, {
+  'Cache-Control': 'no-store',
+  'Referrer-Policy': 'no-referrer'
+ });
+}
+
+if (path === ANDROID_APP_LINK_CALLBACK_PATH && method === 'GET') {
+ return handleAndroidAppLinkFallback(url);
+}
 if (path === '/oauth/zoho/link' && method === 'GET') return handleZohoLinkGet(request, url, env, nowMs);
  if (path === '/oauth/zoho/link' && method === 'POST') return handleZohoLinkPost(request, env, nowMs);
  if (path === '/oauth/zoho/callback' && method === 'GET') return handleZohoCallback(url, env, options, nowMs);

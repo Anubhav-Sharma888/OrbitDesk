@@ -13,6 +13,16 @@ def hasReleaseSigning = [
     releaseKeyPassword,
 ].every { it != null && !it.trim().isEmpty() }
 
+def rawAppLinkHost = (System.getenv('ORBITDESK_APP_LINK_HOST') ?: '')
+    .trim()
+    .toLowerCase(Locale.ROOT)
+    .replaceFirst('^https?://', '')
+    .replaceFirst('/.*$', '')
+    .replaceFirst(':\\d+$', '')
+def configuredAppLinkHost = (rawAppLinkHost ==~ /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/)
+    ? rawAppLinkHost
+    : ''
+
 android {
     namespace 'com.orbitdesk.app'
     compileSdk 36
@@ -21,8 +31,12 @@ android {
         applicationId "com.orbitdesk.app"
         minSdk 24
         targetSdk 36
-        versionCode 12
-        versionName "3.2.0"
+        versionCode 13
+        versionName "3.2.1"
+        manifestPlaceholders = [
+            appLinkHost: configuredAppLinkHost ? configuredAppLinkHost : 'app-links-unconfigured.invalid'
+        ]
+        resValue "string", "orbitdesk_app_link_host", configuredAppLinkHost
     }
 
     signingConfigs {

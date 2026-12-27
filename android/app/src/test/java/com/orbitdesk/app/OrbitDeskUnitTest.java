@@ -246,4 +246,35 @@ public class OrbitDeskUnitTest {
         assertFalse(MainActivity.constantTimeEquals("abc123", "abc124"));
         assertFalse(MainActivity.constantTimeEquals("abc", "abcd"));
     }
+
+    @Test
+    public void androidAppLinks_resolvesAndValidatesVerifiedCallbackOnlyForConfiguredHost() {
+        String host = "orbitdesk-edge.example.workers.dev";
+        assertEquals(
+                "https://orbitdesk-edge.example.workers.dev/oauth/android-callback",
+                MainActivity.resolveOAuthRedirectUri("https://ORBITDESK-EDGE.EXAMPLE.WORKERS.DEV/", host)
+        );
+        // Falls back to custom scheme when server host differs or App Link host is unconfigured
+        assertEquals(
+                MainActivity.OAUTH_REDIRECT_URI,
+                MainActivity.resolveOAuthRedirectUri("https://other.example.workers.dev", host)
+        );
+        assertEquals(
+                MainActivity.OAUTH_REDIRECT_URI,
+                MainActivity.resolveOAuthRedirectUri("https://orbitdesk-edge.example.workers.dev", "")
+        );
+        assertEquals(
+                MainActivity.OAUTH_REDIRECT_URI,
+                MainActivity.resolveOAuthRedirectUri("https://app-links-unconfigured.invalid", "app-links-unconfigured.invalid")
+        );
+
+        // Callback URL matching accepts custom scheme and exact verified HTTPS callback only
+        assertTrue(MainActivity.isAuthCallbackUrl("orbitdesk://auth?code=abc&state=xyz", host));
+        assertTrue(MainActivity.isAuthCallbackUrl("https://orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc&state=xyz", host));
+        assertFalse(MainActivity.isAuthCallbackUrl("http://orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", host));
+        assertFalse(MainActivity.isAuthCallbackUrl("https://evil.example/oauth/android-callback?code=abc", host));
+        assertFalse(MainActivity.isAuthCallbackUrl("https://orbitdesk-edge.example.workers.dev/oauth/other?code=abc", host));
+        assertFalse(MainActivity.isAuthCallbackUrl("https://orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", ""));
+        assertFalse(MainActivity.isAuthCallbackUrl("https://user:pass@orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", host));
+    }
 }

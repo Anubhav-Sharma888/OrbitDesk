@@ -158,7 +158,7 @@ export { buildQuarantineDigestRequest };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '3.2.0';
+const EDGE_VERSION = '3.2.1';
 const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB
 const ACCOUNT_DELETE_REVOKE_TIMEOUT_MS = 4000;
 const MAX_CRON_TENANTS = 25;

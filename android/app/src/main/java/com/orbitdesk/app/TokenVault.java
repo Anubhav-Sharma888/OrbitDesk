@@ -30,6 +30,7 @@ final class TokenVault {
     static final String KEY_THEME_MODE = "theme_mode";
     static final String KEY_PKCE_VERIFIER = "pkce_verifier";
     static final String KEY_PKCE_STATE = "pkce_state";
+    static final String KEY_PKCE_REDIRECT_URI = "pkce_redirect_uri";
     static final String KEY_ACCESS_ENC = "access_token_enc";
     static final String KEY_ACCESS_IV = "access_token_iv";
     static final String KEY_ACCESS_EXPIRES_AT = "access_token_expires_at";
@@ -187,10 +188,11 @@ final class TokenVault {
         prefs.edit().putString(KEY_THEME_MODE, mode).apply();
     }
 
-    void savePkceState(String verifier, String state) {
+    void savePkceState(String verifier, String state, String redirectUri) {
         prefs.edit()
                 .putString(KEY_PKCE_VERIFIER, verifier)
                 .putString(KEY_PKCE_STATE, state)
+                .putString(KEY_PKCE_REDIRECT_URI, redirectUri != null ? redirectUri : "")
                 .apply();
     }
 
@@ -202,8 +204,16 @@ final class TokenVault {
         return prefs.getString(KEY_PKCE_STATE, "");
     }
 
+    String getPkceRedirectUri() {
+        return prefs.getString(KEY_PKCE_REDIRECT_URI, "");
+    }
+
     void clearPkceState() {
-        prefs.edit().remove(KEY_PKCE_VERIFIER).remove(KEY_PKCE_STATE).apply();
+        prefs.edit()
+                .remove(KEY_PKCE_VERIFIER)
+                .remove(KEY_PKCE_STATE)
+                .remove(KEY_PKCE_REDIRECT_URI)
+                .apply();
     }
 
     // -------------------------------------------------------------------------

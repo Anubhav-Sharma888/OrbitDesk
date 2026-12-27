@@ -30,23 +30,21 @@
                 <data android:scheme="orbitdesk" android:host="auth" />
             </intent-filter>
             <!--
-              Optional Verified HTTPS App Links (Android 6.0+, recommended for production):
-              To migrate OAuth redirects from orbitdesk://auth to verified App Links:
-              1. Deploy /.well-known/assetlinks.json on your server by setting the
-                 ANDROID_APP_CERT_SHA256 secret (SHA-256 fingerprint of your signing cert).
-              2. Replace "your-server.example.com" below with your actual HTTPS host and uncomment.
-              3. Keep the orbitdesk://auth intent-filter above active until verification succeeds.
-
+              Verified HTTPS App Links (Android 6.0+):
+              When ORBITDESK_APP_LINK_HOST is configured at build time and
+              /.well-known/assetlinks.json is served via ANDROID_APP_CERT_SHA256,
+              Android verifies this host automatically. orbitdesk://auth remains active
+              as a safe fallback for custom self-hosted servers.
+            -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="your-server.example.com"
+                    android:host="${appLinkHost}"
                     android:pathPrefix="/oauth/android-callback" />
             </intent-filter>
-            -->
         </activity>
     </application>
 </manifest>

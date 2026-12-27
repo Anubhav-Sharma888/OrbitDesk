@@ -51,6 +51,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -71,7 +72,8 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
     private static final String OAUTH_CLIENT_ID = "orbitdesk-android";
-    private static final String OAUTH_REDIRECT_URI = "orbitdesk://auth";
+    static final String OAUTH_REDIRECT_URI = "orbitdesk://auth";
+    static final String OAUTH_APP_LINK_PATH = "/oauth/android-callback";
     private static final String OAUTH_SCOPES = "orbitdesk:read orbitdesk:write orbitdesk:sync";
     private static final String LOCAL_DEMO_URL = "file:///android_asset/orbitdesk.html";
     static final String LOCAL_DEMO_PATH = "/android_asset/orbitdesk.html";
@@ -209,8 +211,7 @@ public class MainActivity extends Activity {
         registerBackNavigation();
 
         Intent launchIntent = getIntent();
-        if (launchIntent != null && launchIntent.getData() != null
-                && "orbitdesk".equalsIgnoreCase(launchIntent.getData().getScheme())) {
+        if (launchIntent != null && isAuthCallbackUri(launchIntent.getData())) {
             handleAuthCallback(launchIntent.getData());
         } else {
             triggerProactiveRefreshIfNeeded();
@@ -416,7 +417,7 @@ public class MainActivity extends Activity {
                     String filePath = uri.getPath();
                     return !((fileHost == null || fileHost.isEmpty()) && LOCAL_DEMO_PATH.equals(filePath));
                 }
-                if ("orbitdesk".equalsIgnoreCase(scheme) && "auth".equalsIgnoreCase(uri.getHost())) {
+                if (isAuthCallbackUri(uri)) {
                     handleAuthCallback(uri);
                     return true;
                 }
@@ -456,7 +457,7 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         Uri data = intent != null ? intent.getData() : null;
-        if (data != null && "orbitdesk".equalsIgnoreCase(data.getScheme()) && "auth".equalsIgnoreCase(data.getHost())) {
+        if (isAuthCallbackUri(data)) {
             handleAuthCallback(data);
         }
     }
@@ -661,6 +662,59 @@ public class MainActivity extends Activity {
         return trimmed;
     }
 
+    private String getConfiguredAppLinkHost() {
+        try {
+            int resId = getResources().getIdentifier("orbitdesk_app_link_host", "string", getPackageName());
+            if (resId == 0) return "";
+            String host = getString(resId);
+            return host != null ? host.trim().toLowerCase(Locale.ROOT) : "";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    static String resolveOAuthRedirectUri(String serverBaseUrl, String configuredAppLinkHost) {
+        if (configuredAppLinkHost != null) {
+            String expectedHost = configuredAppLinkHost.trim().toLowerCase(Locale.ROOT);
+            if (!expectedHost.isEmpty() && !expectedHost.endsWith(".invalid")) {
+                String normalizedOrigin = normalizeHttpsOrigin(serverBaseUrl);
+                if (normalizedOrigin.equals("https://" + expectedHost)) {
+                    return normalizedOrigin + OAUTH_APP_LINK_PATH;
+                }
+            }
+        }
+        return OAUTH_REDIRECT_URI;
+    }
+
+    static boolean isAuthCallbackUrl(String rawUrl, String configuredAppLinkHost) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URI parsed = new URI(rawUrl.trim());
+            String scheme = parsed.getScheme();
+            String host = parsed.getHost();
+            if ("orbitdesk".equalsIgnoreCase(scheme) && "auth".equalsIgnoreCase(host)) {
+                return true;
+            }
+            if (!"https".equalsIgnoreCase(scheme) || host == null) return false;
+            if (parsed.getUserInfo() != null) return false;
+            int port = parsed.getPort();
+            if (port != -1 && port != 443) return false;
+            String expectedHost = configuredAppLinkHost != null
+                    ? configuredAppLinkHost.trim().toLowerCase(Locale.ROOT)
+                    : "";
+            if (expectedHost.isEmpty() || expectedHost.endsWith(".invalid")) return false;
+            if (!expectedHost.equals(host.toLowerCase(Locale.ROOT))) return false;
+            String path = parsed.getPath();
+            return OAUTH_APP_LINK_PATH.equals(path);
+        } catch (URISyntaxException ignored) {
+            return false;
+        }
+    }
+
+    private boolean isAuthCallbackUri(Uri uri) {
+        return uri != null && isAuthCallbackUrl(uri.toString(), getConfiguredAppLinkHost());
+    }
+
     private void startNativePkceAuth(String serverBaseUrl, String loginHint) {
         try {
             byte[] verifierBytes = new byte[32];
@@ -675,13 +729,14 @@ public class MainActivity extends Activity {
             byte[] digest = md.digest(verifier.getBytes(StandardCharsets.US_ASCII));
             String challenge = base64UrlNoPad(digest);
 
-            tokenVault.savePkceState(verifier, state);
+            String redirectUri = resolveOAuthRedirectUri(serverBaseUrl, getConfiguredAppLinkHost());
+            tokenVault.savePkceState(verifier, state, redirectUri);
 
             Uri.Builder authUriBuilder = Uri.parse(stripTrailingSlash(serverBaseUrl) + "/oauth/authorize")
                     .buildUpon()
                     .appendQueryParameter("client_id", OAUTH_CLIENT_ID)
                     .appendQueryParameter("response_type", "code")
-                    .appendQueryParameter("redirect_uri", OAUTH_REDIRECT_URI)
+                    .appendQueryParameter("redirect_uri", redirectUri)
                     .appendQueryParameter("scope", OAUTH_SCOPES)
                     .appendQueryParameter("state", state)
                     .appendQueryParameter("code_challenge", challenge)
@@ -707,6 +762,10 @@ public class MainActivity extends Activity {
         String returnedState = uri.getQueryParameter("state");
         String savedState = tokenVault.getPkceState();
         String verifier = tokenVault.getPkceVerifier();
+        String savedRedirectUri = tokenVault.getPkceRedirectUri();
+        String redirectUri = (savedRedirectUri != null && !savedRedirectUri.isEmpty())
+                ? savedRedirectUri
+                : OAUTH_REDIRECT_URI;
         String server = stripTrailingSlash(tokenVault.getServerUrl());
 
         tokenVault.clearPkceState();
@@ -725,7 +784,7 @@ public class MainActivity extends Activity {
             try {
                 String body = "grant_type=authorization_code"
                         + "&client_id=" + URLEncoder.encode(OAUTH_CLIENT_ID, "UTF-8")
-                        + "&redirect_uri=" + URLEncoder.encode(OAUTH_REDIRECT_URI, "UTF-8")
+                        + "&redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8")
                         + "&code=" + URLEncoder.encode(code, "UTF-8")
                         + "&code_verifier=" + URLEncoder.encode(verifier, "UTF-8");
                 conn = openHttpsPost(server + "/oauth/token", body);

@@ -99,6 +99,7 @@ jobs:
           ORBITDESK_KEYSTORE_PASSWORD: ${{ secrets.ORBITDESK_KEYSTORE_PASSWORD }}
           ORBITDESK_KEY_ALIAS: ${{ secrets.ORBITDESK_KEY_ALIAS }}
           ORBITDESK_KEY_PASSWORD: ${{ secrets.ORBITDESK_KEY_PASSWORD }}
+          ORBITDESK_APP_LINK_HOST: ${{ vars.ORBITDESK_APP_LINK_HOST }}
         run: gradle --no-daemon assembleRelease
 
       - name: Delete release keystore

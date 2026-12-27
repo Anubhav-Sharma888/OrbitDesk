@@ -32,6 +32,13 @@ import {
   validatePushSubscription,
 } from '../../src/edge/push.js';
 import {
+  ANDROID_APP_LINK_CALLBACK_PATH,
+  ANDROID_CLIENT_ID,
+  getAndroidAppLinkRedirectUri,
+  handleOAuthRequest,
+} from '../../src/edge/oauth21.js';
+import type { EdgeEnv } from '../../src/edge/types.js';
+import {
   buildAssetLinksJson,
   buildOfflineSafeServiceWorker,
   deleteTenantData,
@@ -628,5 +635,57 @@ describe('src/edge/push.ts', () => {
     expect(removePushSubscription(store, ep0)).toEqual({ removed: true, id: created.id });
     expect(removePushSubscription(store, ep0)).toEqual({ removed: false });
     expect(listPushSubscriptions(store)).toHaveLength(MAX_PUSH_SUBSCRIPTIONS_PER_TENANT - 1);
+  });
+});
+
+describe('P2 Verified Android App Links OAuth callback', () => {
+  const BASE = 'https://orbitdesk.example.workers.dev';
+  const CERT = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':');
+
+  it('allows https://<base>/oauth/android-callback only when ANDROID_APP_CERT_SHA256 is set and serves safe fallback', async () => {
+    expect(getAndroidAppLinkRedirectUri({ ORBITDESK_BASE_URL: BASE })).toBeNull();
+    expect(
+      getAndroidAppLinkRedirectUri({ ORBITDESK_BASE_URL: BASE, ANDROID_APP_CERT_SHA256: CERT })
+    ).toBe(`${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}`);
+
+    const makeEnv = (withCert: boolean): EdgeEnv =>
+      ({
+        DB: new InMemoryD1Database(),
+        ORBITDESK_MODE: 'self_hosted',
+        ORBITDESK_BASE_URL: BASE,
+        OWNER_EMAIL: 'owner@example.com',
+        ORBITDESK_MASTER_KEY: Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url'),
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        ...(withCert ? { ANDROID_APP_CERT_SHA256: CERT } : {}),
+      }) as EdgeEnv;
+
+    const challenge = 'A'.repeat(43);
+    const authorizeUrl = `${BASE}/oauth/authorize?client_id=${ANDROID_CLIENT_ID}&response_type=code&redirect_uri=${encodeURIComponent(
+      `${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}`
+    )}&scope=orbitdesk%3Aread&state=st123&code_challenge=${challenge}&code_challenge_method=S256`;
+
+    // Unconfigured server rejects HTTPS App Link redirect_uri cleanly
+    const rejected = await handleOAuthRequest(new Request(authorizeUrl), makeEnv(false));
+    expect(rejected?.status).toBe(400);
+
+    // Configured server accepts HTTPS App Link redirect_uri on /oauth/authorize
+    const allowed = await handleOAuthRequest(new Request(authorizeUrl), makeEnv(true));
+    expect(allowed?.status).toBe(200);
+    const authHtml = await allowed!.text();
+    expect(authHtml).toContain(`${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}`);
+
+    // Fallback page safely forwards only OAuth params to orbitdesk://auth with no-store & zero inline scripts
+    const fallback = await handleOAuthRequest(
+      new Request(`${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}?code=abc_123&state=st_456&evil=dropme`),
+      makeEnv(true)
+    );
+    expect(fallback?.status).toBe(200);
+    expect(fallback?.headers.get('cache-control')).toContain('no-store');
+    expect(fallback?.headers.get('referrer-policy')).toBe('no-referrer');
+    const html = await fallback!.text();
+    expect(html).toContain('orbitdesk://auth?code=abc_123&amp;state=st_456');
+    expect(html).not.toContain('dropme');
+    expect(html).not.toContain('<script');
   });
 });
