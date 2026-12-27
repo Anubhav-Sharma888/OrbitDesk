@@ -1,6 +1,6 @@
 # Deploying OrbitDesk Edge Remote MCP for ₹0 / $0
 
-OrbitDesk runs the **same v3 Living Orbit UI**, **OAuth 2.1 + PKCE Authorization Server**, **live Remote Streamable HTTP MCP (`/mcp`)**, and **BYOK Gemini Flash / Groq AI Agent** directly on **Cloudflare Workers + D1 SQLite** — zero extra runtime npm dependencies, zero cold-start bloat, and **₹0 / $0 per month** within Cloudflare's generous free tier.
+OrbitDesk runs the **Haven v4.0 UI (`v4.0.0`)**, **OAuth 2.1 + PKCE Authorization Server**, **live Remote Streamable HTTP MCP (`/mcp`, 40 tools)**, **live Web Push VAPID notifications**, and **11-provider BYOK AI Agent with true SSE token streaming & failover** directly on **Cloudflare Workers + D1 SQLite** — zero extra runtime npm dependencies, zero cold-start bloat, and **₹0 / $0 per month** within Cloudflare's generous free tier.
 
 ---
 
@@ -24,6 +24,7 @@ Both modes share the exact same codebase, schema (`migrations/0001_init.sql`), a
 | **Storage write (mutation)** | 600–2,200 ms `LockService` + Sheet rewrite | ~2–10 ms atomic `db.batch()` writing **dirty rows only** |
 | **Multi-email sync** | Sequential `UrlFetchApp.fetch()` loop | Parallel bounded `Promise.all(fetch(...))` |
 | **Typical `/api/rpc` call** | **2.5–8 seconds** | **~5–40 ms** (exposed live in `Server-Timing` header) |
+| **Bundle & verification (`v4.0.0`)** | `Code.gs` 1.07 MB + `Index.html` 188 KB | **`dist/edge/worker.mjs` 1404.1 KiB raw / 355.4 KiB gzipped** (`491` Vitest + `65` Playwright tests) |
 | **Rust / WASM needed?** | No | **Not yet.** JS/TS CPU time per RPC is already **<1–3 ms** — 95%+ of latency is network I/O (Google APIs / D1 round-trip). Rewriting in Rust/WASM would save <2 ms while complicating deployments. |
 
 Inspect real per-request timings in your browser DevTools → Network → `/api/rpc` → Response Headers:
@@ -49,7 +50,8 @@ Server-Timing: d1-load;dur=1.4, app;dur=0.8, d1-flush;dur=2.1
 - Node.js 24+
 - A free [Cloudflare](https://dash.cloudflare.com/) account
 - A free [Google Cloud Console](https://console.cloud.google.com/) project with **Gmail API**, **Google Calendar API**, and **Google Classroom API** enabled
-- Optional: a free [Google AI Studio](https://aistudio.google.com/) `GEMINI_API_KEY` (never commit keys!)
+- Optional: a free [Google AI Studio](https://aistudio.google.com/) `GEMINI_API_KEY` (or any of the 11 supported BYOK providers — never commit keys!)
+- Tip: run **`npm run setup`** for an interactive 6-step guided setup CLI that automates generating `wrangler.toml`, creating D1, applying migrations, and setting secrets.
 
 ### 2. Build & Create D1 Database
 
@@ -100,12 +102,25 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
 # Approach B (self_hosted): lock the Worker to your exact Google account
 npx wrangler secret put OWNER_EMAIL
 
-# Optional: Zoho Mail OAuth (read + draft-only; live credentials required)
+# Optional: Zoho Mail OAuth (chat-only, read + draft-only; manual credentials required, unverified live)
 # npx wrangler secret put ZOHO_CLIENT_ID
 # npx wrangler secret put ZOHO_CLIENT_SECRET
 
+# Optional: Live Web Push VAPID notifications (RFC 8292 ES256 + RFC 8291/8188 aes128gcm)
+# Generate a fresh P-256 keypair locally:
+node scripts/generate-vapid.mjs
+npx wrangler secret put VAPID_PUBLIC_KEY
+npx wrangler secret put VAPID_PRIVATE_KEY
+npx wrangler secret put VAPID_SUBJECT          # e.g. mailto:you@example.com
+
+# Optional: Android App Links certificate SHA-256 fingerprint(s) for /.well-known/assetlinks.json
+# (Can be stored as a Worker secret or non-secret [vars] entry in wrangler.toml; comma-separated uppercase XX:YY:...)
+# npx wrangler secret put ANDROID_APP_CERT_SHA256
+
 # Optional BYOK AI (sent via x-goog-api-key header only — never query string)
 npx wrangler secret put GEMINI_API_KEY
+# Optional multi-key pool for 429/503 failover (or save per-user keys in Settings -> AI & Keys -> Encrypted Vault)
+# npx wrangler secret put GEMINI_API_KEYS
 # Optional Groq fallback
 npx wrangler secret put GROQ_API_KEY
 ```
@@ -115,8 +130,15 @@ npx wrangler secret put GROQ_API_KEY
 In `wrangler.toml` (copied from `wrangler.template.toml`):
 - **Approach B (self-hosted):** `ORBITDESK_MODE = "self_hosted"` and `OWNER_EMAIL = "you@example.com"`
 - **Approach C Phase 1 (100-user beta):** `ORBITDESK_MODE = "beta_multi_tenant"` and `MAX_BETA_TENANTS = "100"`
-- **Optional Android App Links (`/.well-known/assetlinks.json`):** uncomment `ANDROID_PACKAGE_NAME` and `ANDROID_APP_CERT_SHA256` under `[vars]`.
-- **Optional Web Push delivery:** `/api/push/*` provides device subscription CRUD only; VAPID push signing/sending requires optional separate server sender setup.
+- **Optional Android App Links (`/.well-known/assetlinks.json` + `/oauth/android-callback`):**
+  1. Set `ANDROID_APP_CERT_SHA256` (comma-separated uppercase SHA-256 signing fingerprints) via `npx wrangler secret put ANDROID_APP_CERT_SHA256` or under `[vars]` in `wrangler.toml`, and optionally set `ANDROID_PACKAGE_NAME` (defaults to `com.orbitdesk.app`).
+  2. Set the GitHub Actions repository variable **`ORBITDESK_APP_LINK_HOST`** (your bare Worker hostname, e.g. `orbitdesk.YOUR_SUBDOMAIN.workers.dev`) so `.github/workflows/android-apk.yml` verifies HTTPS App Links into the Android build at compile time.
+  3. `/oauth/android-callback` serves a `Cache-Control: no-store` / `Referrer-Policy: no-referrer` fallback handoff page alongside the `orbitdesk://auth` custom-scheme fallback.
+- **Live Web Push VAPID delivery & Service Worker (`orbitdesk-shell-v5`):**
+  - Upload `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` (generated via `node scripts/generate-vapid.mjs`).
+  - OrbitDesk Edge delivers encrypted payloads using pure WebCrypto **RFC 8292 ES256 JWT + RFC 8291/8188 `aes128gcm`** (`src/edge/push-send.ts`) with automatic `404`/`410 Gone` subscription pruning, routine-completion alerts, daily digest cron alerts, `POST /api/push/test` (rate-limited **10/hr**), and a **Send test alert** button in Settings.
+  - The offline-safe Service Worker (**`orbitdesk-shell-v5`**) includes `push` and `notificationclick` handlers.
+  - *Platform note:* Browser Web Push works on **Desktop browsers** and **Mobile Chrome / iOS 16.4+ installed PWAs**, **not** inside the Android APK WebView.
 
 Update `ORBITDESK_BASE_URL` to your exact `https://orbitdesk.<your-subdomain>.workers.dev` URL, then deploy:
 
@@ -136,7 +158,7 @@ curl https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/api/health
 
 ## Local Edge Dev Server (Zero Cloud Setup)
 
-Test the exact same Cloudflare Worker handler, v3 Living Orbit UI, OAuth 2.1 + PKCE, and `/mcp` locally using the in-memory D1 simulator:
+Test the exact same Cloudflare Worker handler, **Haven v4.0 UI (`v4.0.0`)**, live SSE token streaming (including `round_reset` multi-round boundaries in `src/edge/node-server.ts`), OAuth 2.1 + PKCE, and `/mcp` locally using the in-memory D1 simulator:
 
 ```sh
 npm run build:edge
@@ -196,7 +218,8 @@ https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp
 ---
 
 ## Security Checklist Before Sharing
-- `ORBITDESK_MASTER_KEY`, `GOOGLE_CLIENT_SECRET`, `GEMINI_API_KEY`, and `GROQ_API_KEY` are stored **only** via `wrangler secret put`.
+- `ORBITDESK_MASTER_KEY`, `GOOGLE_CLIENT_SECRET`, `VAPID_PRIVATE_KEY`, `GEMINI_API_KEY`, and `GROQ_API_KEY` are stored **only** via `wrangler secret put`.
+- If using Android App Links, verify `https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/.well-known/assetlinks.json` returns your exact package name and SHA-256 fingerprint (returns `[]` safely when unconfigured).
 - `ORBITDESK_BASE_URL` uses `https://` in production so session cookies include `Secure; HttpOnly; SameSite=Lax`.
 - In `self_hosted` mode, `OWNER_EMAIL` is set so other Google accounts are rejected at `/oauth/google/callback`.
 - Never share bearer tokens or paste API keys into Chat, Sheets, or Git commits.
