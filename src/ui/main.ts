@@ -788,36 +788,49 @@ function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+async function fetchPushStatusFromEdge(): Promise<{
+  vapidPublicKey: string;
+  serverEnabled: boolean | null;
+} | null> {
+  const res = await fetch('/api/push/status', {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: buildEdgeAuthHeaders(),
+  });
+  if (!res.ok) return null;
+  type PushStatusFields = {
+    hasPushSubscription?: boolean;
+    pushSubscriptionCount?: number;
+    vapidPublicKey?: string;
+  };
+  const data = (await res.json().catch(() => null)) as
+    | (PushStatusFields & { ok?: boolean; value?: PushStatusFields })
+    | null;
+  if (!data) return null;
+  const payload: PushStatusFields =
+    data.value && typeof data.value === 'object' ? data.value : data;
+  if (typeof payload.vapidPublicKey === 'string' && payload.vapidPublicKey.trim()) {
+    cachedVapidPublicKey = payload.vapidPublicKey.trim();
+  }
+  const serverEnabled =
+    typeof payload.hasPushSubscription === 'boolean'
+      ? payload.hasPushSubscription
+      : typeof payload.pushSubscriptionCount === 'number'
+        ? payload.pushSubscriptionCount > 0
+        : null;
+  return { vapidPublicKey: cachedVapidPublicKey, serverEnabled };
+}
+
 async function syncPushStatusFromEdge(s: UiState) {
   if (!isEdgeMode() || s.app.mode !== 'live' || !isBrowserOnline()) return;
   const syncKey = `${s.app.mode}:${s.app.owner}`;
   if (pushStatusSyncedForMode === syncKey) return;
   pushStatusSyncedForMode = syncKey;
   try {
-    const res = await fetch('/api/push/status', {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: buildEdgeAuthHeaders(),
-    });
-    if (!res.ok) return;
-    const data = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      hasPushSubscription?: boolean;
-      pushSubscriptionCount?: number;
-      vapidPublicKey?: string;
-    } | null;
-    if (!data) return;
-    if (typeof data.vapidPublicKey === 'string' && data.vapidPublicKey.trim()) {
-      cachedVapidPublicKey = data.vapidPublicKey.trim();
-    }
-    const serverEnabled =
-      typeof data.hasPushSubscription === 'boolean'
-        ? data.hasPushSubscription
-        : typeof data.pushSubscriptionCount === 'number'
-          ? data.pushSubscriptionCount > 0
-          : null;
-    if (serverEnabled !== null && serverEnabled !== pushEnabled) {
-      persistPushEnabled(serverEnabled);
+    const status = await fetchPushStatusFromEdge();
+    if (!status) return;
+    if (status.serverEnabled !== null && status.serverEnabled !== pushEnabled) {
+      persistPushEnabled(status.serverEnabled);
       if (view === 'Settings' && settingsTab === 'workspace') render();
     }
   } catch {
@@ -889,11 +902,23 @@ async function handleTogglePush(enable: boolean) {
       return;
     }
 
-    const reg = await navigator.serviceWorker.getRegistration();
+    let reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) {
+      try {
+        reg = await navigator.serviceWorker.register('/sw.js');
+        await navigator.serviceWorker.ready;
+      } catch {
+        // fall through to user-friendly error below
+      }
+    }
     if (!reg || !reg.pushManager) {
       persistPushEnabled(false);
       showToast('Web Push service worker is not active yet. Reload over HTTPS once configured.');
       return;
+    }
+
+    if (!cachedVapidPublicKey) {
+      await fetchPushStatusFromEdge().catch(() => null);
     }
 
     let sub = await reg.pushManager.getSubscription();

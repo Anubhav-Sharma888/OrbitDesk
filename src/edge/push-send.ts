@@ -96,17 +96,35 @@ export function isValidVapidPrivateKey(raw: string): boolean {
   }
 }
 
+function cleanEnvSecret(raw: unknown, optionalPrefix: string): string {
+  if (typeof raw !== 'string') return '';
+  let value = raw.trim();
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  if (value.startsWith(`${optionalPrefix}=`)) {
+    value = value.slice(optionalPrefix.length + 1).trim();
+  }
+  return value;
+}
+
 /**
  * Reads & validates VAPID configuration from EdgeEnv.
  * Returns null if VAPID keys are absent or malformed so callers degrade gracefully.
  */
 export function getVapidConfig(env: Partial<EdgeEnv>): VapidConfig | null {
-  const publicKey = typeof env.VAPID_PUBLIC_KEY === 'string' ? env.VAPID_PUBLIC_KEY.trim() : '';
-  const privateKey = typeof env.VAPID_PRIVATE_KEY === 'string' ? env.VAPID_PRIVATE_KEY.trim() : '';
+  const publicKey = cleanEnvSecret(env.VAPID_PUBLIC_KEY, 'VAPID_PUBLIC_KEY');
+  const privateKey = cleanEnvSecret(env.VAPID_PRIVATE_KEY, 'VAPID_PRIVATE_KEY');
   if (!publicKey || !privateKey) return null;
   if (!isValidVapidPublicKey(publicKey) || !isValidVapidPrivateKey(privateKey)) return null;
 
-  let subject = typeof env.VAPID_SUBJECT === 'string' ? env.VAPID_SUBJECT.trim() : '';
+  let subject = cleanEnvSecret(env.VAPID_SUBJECT, 'VAPID_SUBJECT');
+  if (subject && !subject.includes(':') && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(subject)) {
+    subject = `mailto:${subject}`;
+  }
   if (!subject) {
     const owner = typeof env.OWNER_EMAIL === 'string' ? env.OWNER_EMAIL.trim() : '';
     const base = typeof env.ORBITDESK_BASE_URL === 'string' ? env.ORBITDESK_BASE_URL.trim() : '';
