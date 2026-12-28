@@ -355,7 +355,7 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
   await expect(sessionCard).toContainText('orbitdesk-edge.example.workers.dev');
   await sessionCard.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect.poll(() => rpc.commands.some(c => c.type === 'auth.logout')).toBe(true);
-  expect(await page.evaluate(() => (window as any).__signOutCalls)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as any).__signOutCalls)).toBe(1);
 });
 
 async function openSeededChat(page: Page, title = 'Weekly planning') {
