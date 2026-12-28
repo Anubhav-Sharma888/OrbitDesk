@@ -1,6 +1,7 @@
 import {
   AppError,
   type Clock,
+  type ConnectionView,
   type Ids,
   type ReplyDraft,
 } from '../../shared/contracts.js';
@@ -13,10 +14,12 @@ import {
 import {
   authenticateSessionCookie,
   getGoogleAccessToken,
+  getZohoAccessToken,
   isSameOriginPost,
   timingSafeEqual,
   type OAuthHandlerOptions,
 } from '../oauth21.js';
+import { sendZohoConfirmedMessageAsync } from '../zoho-async.js';
 import {
   GMAIL_COMPOSE_SCOPE,
   isGmailDraftMatchingLocal,
@@ -83,6 +86,61 @@ export async function executeConfirmedDraftSend(
     const expectedHash = await sha256Hex(canonical);
     if (!timingSafeEqual(payload.bodyHash.trim().toLowerCase(), expectedHash.toLowerCase())) {
       throw new AppError('VERSION_CONFLICT', 'Draft bodyHash does not match the saved draft version.');
+    }
+  }
+
+  const connRow = store.get<ConnectionView>('edge_connections', draft.connectionId);
+  if (connRow?.data?.provider === 'zoho') {
+    const { accessToken, grant } = await getZohoAccessToken(env, tenant.tenantId, draft.connectionId, options);
+    // Durable pending marker BEFORE calling Zoho Mail (fail-closed against duplicate sends!).
+    const pendingDraft: ReplyDraft = {
+      ...draft,
+      status: 'pending',
+      version: draft.version + 1,
+      updatedAt: clock.iso(),
+    };
+    store.put('drafts', draft.id, pendingDraft, draft.version);
+    await store.flush();
+
+    try {
+      const sent = await sendZohoConfirmedMessageAsync({
+        region: grant.region,
+        accessToken,
+        accountId: grant.accountId,
+        fromAddress: grant.email,
+        toAddress: draft.to.join(', '),
+        subject: draft.subject,
+        content: draft.body,
+        mailFormat: 'plaintext',
+        fetchImpl: options.fetchImpl,
+      });
+      const completed: ReplyDraft = {
+        ...pendingDraft,
+        status: 'sent',
+        version: pendingDraft.version + 1,
+        updatedAt: clock.iso(),
+      };
+      store.put('drafts', draft.id, completed, pendingDraft.version);
+      addActivity(store, clock, ids, {
+        kind: 'draft.send',
+        status: 'success',
+        message: `Sent approved Zoho Mail reply to ${draft.to.join(', ')} — "${draft.subject}" (v${draft.version}).`,
+      });
+      return { draftId: draft.id, status: 'sent', messageId: sent.messageId, threadId: draft.threadId || sent.messageId };
+    } catch (err) {
+      const unknown: ReplyDraft = {
+        ...pendingDraft,
+        status: 'unknown',
+        version: pendingDraft.version + 1,
+        updatedAt: clock.iso(),
+      };
+      store.put('drafts', draft.id, unknown, pendingDraft.version);
+      addActivity(store, clock, ids, {
+        kind: 'draft.send',
+        status: 'unknown',
+        message: `Zoho Mail send outcome unknown for "${draft.subject}". Automatic retry disabled.`,
+      });
+      throw err;
     }
   }
 

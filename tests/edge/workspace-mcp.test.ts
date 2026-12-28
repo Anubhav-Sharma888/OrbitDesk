@@ -163,8 +163,8 @@ function mockWorkspaceFetch(): typeof fetch {
 }
 
 describe('Remote MCP 6 new Google Workspace apps', () => {
- it('exposes all 11 workspace + 8 live parity tools (40 total) and ZERO email-sending tools', () => {
-  expect(REMOTE_TOOL_NAMES).toHaveLength(40);
+ it('exposes all 11 workspace + 11 live parity tools (43 total) and ZERO email-sending tools', () => {
+  expect(REMOTE_TOOL_NAMES).toHaveLength(43);
   expect(REMOTE_TOOL_NAMES).toEqual(
    expect.arrayContaining([
     'orbitdesk_list_google_tasklists',
@@ -181,6 +181,9 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
     'gmail_list_live',
     'gmail_read_live',
     'gmail_read_attachment',
+    'zoho_list_messages_live',
+    'zoho_read_message_live',
+    'zoho_create_draft',
     'classroom_list_live',
     'calendar_list_events_live',
     'calendar_upsert_event_live',

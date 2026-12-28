@@ -185,7 +185,7 @@ export type { EdgeWorkerOptions, ExecutionContextLike, ScheduledEventLike };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '4.2.0';
+const EDGE_VERSION = '4.3.0';
 
 function makeAppService(
   store: EdgeD1Store,
@@ -1909,14 +1909,51 @@ async function runEdgeAgentCommand(
             mailFormat,
             fetchImpl: budgetedToolFetch,
           });
+          const localDraftId = ids.next();
+          const nowIso = clock.iso();
+          const recipients = toAddress
+            .split(',')
+            .map(r => r.trim())
+            .filter(Boolean);
+          const localDraft: ReplyDraft = {
+            id: localDraftId,
+            connectionId,
+            sourceId: `zoho:${draft.messageId}`,
+            threadId: draft.messageId,
+            messageId: draft.messageId,
+            references: '',
+            to: recipients.length ? recipients : [toAddress],
+            subject: draft.subject,
+            userContent: content,
+            body: content,
+            rephrased: false,
+            status: 'draft',
+            draftMode: 'curate',
+            version: 1,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          store.put('drafts', localDraftId, localDraft, null);
+          const pendingCard: AgentPendingAction = {
+            kind: 'confirm_send_draft',
+            draftId: localDraftId,
+            version: localDraft.version,
+            to: localDraft.to,
+            subject: localDraft.subject,
+            bodyPreview: localDraft.body.slice(0, 280),
+            ...(draft.draftUrl ? { gmailDraftUrl: draft.draftUrl } : {}),
+          };
+          pendingActions.push(pendingCard);
+          onEvent?.('pending_action', pendingCard);
           result = {
             draft,
+            localDraftId,
             mode: 'draft',
             provider: 'zoho',
             requiresHumanApproval: true,
-            note: 'Saved as a Zoho Mail draft only. OrbitDesk never sends email through Zoho.',
+            note: 'Saved as a Zoho Mail draft and queued for your explicit human approval before sending.',
           };
-          summary = `Saved Zoho Mail draft "${draft.subject}" (draft-only)`;
+          summary = `Saved Zoho Mail draft "${draft.subject}" — awaiting your approval to send`;
           status = 'needs_confirmation';
         } else {
           throw new AppError('TOOL_FORBIDDEN', `Tool "${tc.name}" is not available.`);

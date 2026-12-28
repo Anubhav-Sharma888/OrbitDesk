@@ -73,7 +73,13 @@ import {
  syncGmailAsync,
  upsertCalendarEventAsync
 } from '../../edge/google-async.js';
-import { getGoogleAccessToken, type OrbitDeskScope } from '../../edge/oauth21.js';
+import { getGoogleAccessToken, getZohoAccessToken, type OrbitDeskScope } from '../../edge/oauth21.js';
+import {
+ createZohoDraftAsync,
+ listZohoMessagesLiveAsync,
+ readZohoMessageLiveAsync
+} from '../../edge/zoho-async.js';
+import { sanitizeUntrustedSnippet, sanitizeUntrustedText } from '../../edge/agent/helpers.js';
 import type { EdgeEnv, TenantContext } from '../../edge/types.js';
 
 const MAX_LIMIT = 100;
@@ -2333,6 +2339,204 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     enabled: saved.enabled,
     allowCalendarWrite: false,
     ...(nextRunAt ? { nextRunAt } : {})
+   };
+  }
+ },
+ {
+  name: 'zoho_list_messages_live',
+  description: 'List recent messages from a connected Zoho Mail account (read-only).',
+  scope: 'orbitdesk:read',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string', description: 'Optional Zoho Mail connectionId; defaults to the first active Zoho account.' },
+    query: { type: 'string', description: 'Optional Zoho Mail search query.' },
+    limit: { type: 'integer', minimum: 1, maximum: 25 }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const zohoAccounts = ctx.store
+    .list<ConnectionView>('edge_connections')
+    .map(r => r.data)
+    .filter(c => c.provider === 'zoho' && c.status === 'active' && !c.paused);
+   const requestedId = typeof args.connectionId === 'string' && args.connectionId.trim() ? args.connectionId.trim() : '';
+   const target = requestedId ? zohoAccounts.find(c => c.id === requestedId) : zohoAccounts[0];
+   if (!target) {
+    throw new AppError('NO_CONNECTION', 'No active Zoho Mail account found for this tenant.');
+   }
+   const { accessToken, grant } = await getZohoAccessToken(ctx.env, ctx.tenant.tenantId, target.id, {
+    fetchImpl: ctx.fetchImpl,
+    now: () => ctx.clock.now()
+   });
+   const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.max(1, Math.min(25, Math.floor(args.limit))) : 10;
+   const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : undefined;
+   const listed = await listZohoMessagesLiveAsync({
+    region: grant.region,
+    accessToken,
+    accountId: grant.accountId,
+    limit,
+    ...(query ? { searchKey: query } : {}),
+    fetchImpl: ctx.fetchImpl
+   });
+   return {
+    connectionId: target.id,
+    email: grant.email,
+    region: grant.region,
+    untrustedExternalData: true,
+    messages: listed.messages.map(m => ({
+     ...m,
+     subject: sanitizeUntrustedSnippet(m.subject),
+     snippet: sanitizeUntrustedSnippet(m.snippet)
+    }))
+   };
+  }
+ },
+ {
+  name: 'zoho_read_message_live',
+  description: 'Read a full Zoho Mail message body and attachment metadata (read-only, sanitized untrusted content).',
+  scope: 'orbitdesk:read',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    folderId: { type: 'string' },
+    messageId: { type: 'string' }
+   },
+   required: ['folderId', 'messageId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const folderId = typeof args.folderId === 'string' ? args.folderId.trim() : '';
+   const messageId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
+   if (!folderId || !messageId) {
+    throw new AppError('INVALID_INPUT', 'folderId and messageId are required.');
+   }
+   const zohoAccounts = ctx.store
+    .list<ConnectionView>('edge_connections')
+    .map(r => r.data)
+    .filter(c => c.provider === 'zoho' && c.status === 'active' && !c.paused);
+   const requestedId = typeof args.connectionId === 'string' && args.connectionId.trim() ? args.connectionId.trim() : '';
+   const target = requestedId ? zohoAccounts.find(c => c.id === requestedId) : zohoAccounts[0];
+   if (!target) {
+    throw new AppError('NO_CONNECTION', 'No active Zoho Mail account found for this tenant.');
+   }
+   const { accessToken, grant } = await getZohoAccessToken(ctx.env, ctx.tenant.tenantId, target.id, {
+    fetchImpl: ctx.fetchImpl,
+    now: () => ctx.clock.now()
+   });
+   const detail = await readZohoMessageLiveAsync({
+    region: grant.region,
+    accessToken,
+    accountId: grant.accountId,
+    folderId,
+    messageId,
+    fetchImpl: ctx.fetchImpl
+   });
+   return {
+    connectionId: target.id,
+    email: grant.email,
+    region: grant.region,
+    untrustedExternalData: true,
+    message: {
+     ...detail.message,
+     subject: sanitizeUntrustedSnippet(detail.message.subject),
+     bodyText: sanitizeUntrustedText(detail.message.bodyText, `zoho:${messageId}`),
+     bodyHtml: ''
+    },
+    attachments: detail.attachments
+   };
+  }
+ },
+ {
+  name: 'zoho_create_draft',
+  description: 'Save a reply draft in Zoho Mail (draft-only; NEVER sends email autonomously).',
+  scope: 'orbitdesk:write',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    toAddress: { type: 'string' },
+    ccAddress: { type: 'string' },
+    subject: { type: 'string' },
+    content: { type: 'string' }
+   },
+   required: ['toAddress', 'subject', 'content'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const toAddress = typeof args.toAddress === 'string' ? args.toAddress.trim() : '';
+   const ccAddress = typeof args.ccAddress === 'string' && args.ccAddress.trim() ? args.ccAddress.trim() : undefined;
+   const subject = typeof args.subject === 'string' ? args.subject.trim() : '';
+   const content = typeof args.content === 'string' ? args.content.trim() : '';
+   if (!toAddress || !subject || !content) {
+    throw new AppError('INVALID_INPUT', 'toAddress, subject, and content are required.');
+   }
+   const zohoAccounts = ctx.store
+    .list<ConnectionView>('edge_connections')
+    .map(r => r.data)
+    .filter(c => c.provider === 'zoho' && c.status === 'active' && !c.paused);
+   const requestedId = typeof args.connectionId === 'string' && args.connectionId.trim() ? args.connectionId.trim() : '';
+   const target = requestedId ? zohoAccounts.find(c => c.id === requestedId) : zohoAccounts[0];
+   if (!target) {
+    throw new AppError('NO_CONNECTION', 'No active Zoho Mail account found for this tenant.');
+   }
+   const { accessToken, grant } = await getZohoAccessToken(ctx.env, ctx.tenant.tenantId, target.id, {
+    fetchImpl: ctx.fetchImpl,
+    now: () => ctx.clock.now()
+   });
+   const draft = await createZohoDraftAsync({
+    region: grant.region,
+    accessToken,
+    accountId: grant.accountId,
+    fromAddress: grant.email,
+    toAddress,
+    ...(ccAddress ? { ccAddress } : {}),
+    subject,
+    content,
+    mailFormat: 'plaintext',
+    fetchImpl: ctx.fetchImpl
+   });
+   const localDraftId = ctx.ids.next();
+   const nowIso = ctx.clock.iso();
+   const recipients = toAddress
+    .split(',')
+    .map(r => r.trim())
+    .filter(Boolean);
+   ctx.store.put(
+    'drafts',
+    localDraftId,
+    {
+     id: localDraftId,
+     connectionId: target.id,
+     sourceId: `zoho:${draft.messageId}`,
+     threadId: draft.messageId,
+     messageId: draft.messageId,
+     references: '',
+     to: recipients.length ? recipients : [toAddress],
+     subject: draft.subject,
+     userContent: content,
+     body: content,
+     rephrased: false,
+     status: 'draft',
+     version: 1,
+     createdAt: nowIso,
+     updatedAt: nowIso
+    } satisfies ReplyDraft,
+    null
+   );
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.zoho.draft',
+    message: `Saved Zoho Mail draft "${draft.subject.slice(0, 60)}" via Remote MCP (draft-only)`,
+    status: 'success'
+   });
+   return {
+    draft,
+    localDraftId,
+    mode: 'draft',
+    provider: 'zoho',
+    requiresHumanApproval: true,
+    reviewUrl: `${ctx.baseUrl}/?view=replies&draft=${encodeURIComponent(localDraftId)}`
    };
   }
  }

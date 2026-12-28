@@ -14,7 +14,8 @@ import {
   syncClassroomAsync,
   syncGmailAsync,
 } from './google-async.js';
-import { getGoogleAccessToken, type OAuthHandlerOptions } from './oauth21.js';
+import { getGoogleAccessToken, getZohoAccessToken, type OAuthHandlerOptions } from './oauth21.js';
+import { listZohoMessagesLiveAsync } from './zoho-async.js';
 import { scrubKey } from './agent/ai-provider.js';
 import { addActivity } from './runtime.js';
 import type { EdgeEnv } from './types.js';
@@ -32,7 +33,7 @@ export async function syncTenantAsync(
   const allAccounts = store
     .list<ConnectionView>('edge_connections')
     .map(r => r.data)
-    .filter(a => a.status !== 'disconnected' && !a.paused && a.provider !== 'zoho');
+    .filter(a => a.status !== 'disconnected' && !a.paused);
   const warnings: string[] = [];
   let syncedAccounts = 0;
   let sourcesAdded = 0;
@@ -66,6 +67,44 @@ export async function syncTenantAsync(
       continue;
     }
     try {
+      if (account.provider === 'zoho') {
+        const { accessToken, grant } = await getZohoAccessToken(env, tenantId, account.id, budgetedOptions);
+        const listed = await listZohoMessagesLiveAsync({
+          region: grant.region,
+          accessToken,
+          accountId: grant.accountId,
+          limit: 8,
+          fetchImpl: budgetedFetch,
+        });
+        for (const msg of listed.messages) {
+          const safeZohoMsgId = `zoho_${String(msg.messageId).replace(/[^-A-Za-z0-9_]/g, '_').slice(0, 110)}`;
+          const item: SourceItem = {
+            connectionId: account.id,
+            id: safeZohoMsgId,
+            type: 'gmail',
+            title: msg.subject || '(No subject)',
+            text: msg.snippet || msg.subject || '',
+            receivedAt: msg.receivedAt || clock.iso(),
+            updatedAt: msg.receivedAt || clock.iso(),
+            sender: msg.fromAddress || msg.sender || undefined,
+            threadId: msg.threadId || msg.messageId,
+          };
+          tasksSvc.importSource(item);
+          sourcesAdded++;
+        }
+        const row = store.get<ConnectionView>('edge_connections', account.id);
+        if (row) {
+          store.put(
+            'edge_connections',
+            account.id,
+            { ...row.data, status: 'active', lastSync: clock.iso(), error: undefined },
+            row.version
+          );
+        }
+        syncedAccounts++;
+        continue;
+      }
+
       const { accessToken, grant } = await getGoogleAccessToken(env, tenantId, account.id, budgetedOptions);
       const caps = new Set(grant.capabilities);
       const jobs: Promise<void>[] = [];

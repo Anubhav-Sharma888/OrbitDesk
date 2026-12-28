@@ -678,3 +678,64 @@ export async function createZohoDraftAsync(options: {
   mailFormat
  });
 }
+
+/**
+ * Sends a Zoho Mail message ONLY after explicit human confirmation in OrbitDesk
+ * (`executeConfirmedDraftSend` with `instruction === 'send'`, exact version & bodyHash,
+ * and a durable `pending` lock). NEVER call from LLM tools, cron, or MCP endpoints.
+ */
+export async function sendZohoConfirmedMessageAsync(options: {
+ region: ZohoRegion;
+ accessToken: string;
+ accountId: string;
+ fromAddress: string;
+ toAddress: string;
+ ccAddress?: string;
+ subject: string;
+ content: string;
+ mailFormat?: 'plaintext' | 'html';
+ fetchImpl?: typeof fetch;
+ timeoutMs?: number;
+}): Promise<{ messageId: string; accountId: string }> {
+ const cfg = getZohoRegionConfig(options.region);
+ const accountId = validateZohoId(options.accountId, 'accountId');
+ const fromAddress = assertHeaderSafe(requireNonEmpty(options.fromAddress, 'fromAddress'), 'fromAddress');
+ const toAddress = assertHeaderSafe(requireNonEmpty(options.toAddress, 'toAddress'), 'toAddress');
+ const ccAddress = options.ccAddress?.trim()
+  ? assertHeaderSafe(options.ccAddress.trim(), 'ccAddress')
+  : undefined;
+ const subject = assertHeaderSafe(requireNonEmpty(options.subject, 'subject'), 'subject').slice(0, MAX_ZOHO_SUBJECT_CHARS);
+ if (typeof options.content !== 'string' || !options.content.trim()) {
+  throw new AppError('INVALID_INPUT', 'Zoho message content cannot be empty');
+ }
+ const content = options.content.slice(0, MAX_ZOHO_DRAFT_CONTENT_CHARS);
+ const mailFormat: 'plaintext' | 'html' = options.mailFormat === 'html' ? 'html' : 'plaintext';
+
+ // Official Zoho Mail API send payload (omits `mode: 'draft'`).
+ const payloadBody: Record<string, string> = {
+  fromAddress,
+  toAddress,
+  subject,
+  content,
+  mailFormat
+ };
+ if (ccAddress) payloadBody.ccAddress = ccAddress;
+
+ const responseJson = await zohoApiJson({
+  url: `${zohoMailApiBaseUrl(options.region)}/accounts/${accountId}/messages`,
+  requiredHost: cfg.mailDomain,
+  accessToken: options.accessToken,
+  method: 'POST',
+  body: payloadBody,
+  fetchImpl: options.fetchImpl,
+  timeoutMs: options.timeoutMs
+ });
+
+ const dataObj =
+  responseJson && typeof responseJson === 'object' && 'data' in responseJson && responseJson.data && typeof responseJson.data === 'object'
+   ? (responseJson.data as Record<string, unknown>)
+   : (responseJson as Record<string, unknown> | null);
+ const rawId = dataObj?.messageId ?? dataObj?.mailId ?? dataObj?.id;
+ const messageId = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : `zoho_sent_${Date.now()}`;
+ return { messageId, accountId };
+}
