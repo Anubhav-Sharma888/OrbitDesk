@@ -450,9 +450,10 @@ export function buildGcpChecklist(workerUrl) {
     '   - Google Drive API',
     '   - Google Tasks API',
     '   - People API / Contacts',
-    '3. Configure OAuth consent screen (APIs & Services -> OAuth consent screen):',
-    '   - User Type: External -> keep Publishing status in "Testing" (₹0 / $0, no CASA audit).',
+    '3. Configure OAuth consent screen (Google Auth Platform -> Audience / OAuth consent screen):',
+    '   - User Type: External -> starts in "Testing" (₹0 / $0, no CASA audit).',
     '   - Test users: add your Google email address (and up to 100 testers in beta mode).',
+    '   - Permanent Sign-In (Stop 7-Day Expiry): click "Publish App" (Testing -> In production, unverified, ₹0) in Google Auth Platform -> Audience so Google refresh tokens never expire every 7 days.',
     '4. Create OAuth Client ID (APIs & Services -> Credentials -> Create Credentials -> OAuth client ID):',
     '   - Application type: Web application',
     `   - Authorized JavaScript origin: ${origin}`,
@@ -658,7 +659,7 @@ export function runDryRun({
     '  3. Apply SQL schema: run `wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql`.',
     '  4. Master encryption key: auto-generate 32-byte base64url `ORBITDESK_MASTER_KEY` and pipe via stdin to `wrangler secret put ORBITDESK_MASTER_KEY` (value is NEVER printed).',
     `  5. Google OAuth, optional VAPID & secrets: print Google Cloud Console checklist (${normalizedOrigin}/oauth/google/callback, 9 Workspace APIs + optional Zoho callback) and run \`wrangler secret put\` for GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, optional GEMINI_API_KEY, and optional Web Push VAPID keys (auto-generated ES256 VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT piped via stdin; private key is NEVER printed). Note: OWNER_EMAIL and GEMINI_FREE_PLAN_CONFIRMED are configured in wrangler.toml [vars], NOT as secrets.`,
-    `  6. Build, deploy & verify: run \`npm run build:edge\`, \`wrangler deploy\`, and verify \`GET ${normalizedOrigin}/api/health\` (if using a placeholder URL, deploy first, copy the real workers.dev URL into ORBITDESK_BASE_URL + GCP Redirect URI, and re-deploy).`,
+    `  6. Build, deploy & verify: run \`npm run build:edge\`, \`wrangler deploy --config wrangler.toml\` (or \`npm run deploy\`), and verify \`GET ${normalizedOrigin}/api/health\` (if using a placeholder URL, deploy first, copy the real workers.dev URL into ORBITDESK_BASE_URL + GCP Redirect URI, and re-deploy).`,
     '',
     '--- Generated wrangler.toml preview (database_id redacted, zero secrets) ---',
     previewConfig.trimEnd(),
@@ -771,7 +772,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
         workerOrigin = DEFAULT_DRY_RUN_WORKER_URL;
         deferredWorkerUrl = true;
         process.stdout.write(
-          'Using placeholder ORBITDESK_BASE_URL for now. Post-deploy steps: run `npx wrangler deploy` first -> copy your real `https://orbitdesk-edge.<subdomain>.workers.dev` URL -> update ORBITDESK_BASE_URL in wrangler.toml and Google Cloud Redirect URI -> re-deploy.\n'
+          'Using placeholder ORBITDESK_BASE_URL for now. Post-deploy steps: run `npm run deploy` (`npx wrangler deploy --config wrangler.toml`) first -> copy your real `https://orbitdesk-edge.<subdomain>.workers.dev` URL -> update ORBITDESK_BASE_URL in wrangler.toml and Google Cloud Redirect URI -> re-deploy.\n'
         );
       }
     } else {
@@ -993,22 +994,27 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       return 1;
     }
 
-    const deployRes = runWrangler(wranglerCmd, ['deploy'], { repoRoot, inheritStdio: true });
+    const deployRes = runWrangler(wranglerCmd, ['deploy', '--config', 'wrangler.toml'], {
+      repoRoot,
+      inheritStdio: true,
+    });
     if (deployRes.error || deployRes.status !== 0) {
-      process.stderr.write('`wrangler deploy` failed.\n');
+      process.stderr.write('`wrangler deploy --config wrangler.toml` failed.\n');
       return 1;
     }
 
     if (deferredWorkerUrl) {
       process.stdout.write('\n[Post-deploy action required]\n');
       process.stdout.write(
-        '1. Copy the deployed `https://orbitdesk-edge.<subdomain>.workers.dev` URL printed by `wrangler deploy` above.\n'
+        '1. Copy the deployed `https://orbitdesk-edge.<subdomain>.workers.dev` URL printed by `wrangler deploy --config wrangler.toml` above.\n'
       );
       process.stdout.write('2. Update `ORBITDESK_BASE_URL` in `wrangler.toml` with that exact HTTPS origin.\n');
       process.stdout.write(
         '3. Update Google Cloud Console -> Authorized JavaScript origin & redirect URI (`<your-url>/oauth/google/callback`).\n'
       );
-      process.stdout.write('4. Re-run `npx wrangler deploy` and check `GET <your-url>/api/health`.\n');
+      process.stdout.write(
+        '4. Re-run `npm run deploy` (`npx wrangler deploy --config wrangler.toml`) and check `GET <your-url>/api/health`.\n'
+      );
       return 0;
     }
 

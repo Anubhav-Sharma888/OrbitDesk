@@ -172,6 +172,12 @@ import {
   handlePushUnsubscribeRoute,
 } from './routes/push-routes.js';
 import { runEdgeScheduled, type EdgeScheduledResult } from './cron.js';
+import { resolveEffectiveEnv, type BootstrapMeta } from './bootstrap.js';
+import {
+  renderGuidedSetupHtml,
+  renderSetupStatusJson,
+  type SetupStatusSnapshot,
+} from './routes/setup-page.js';
 import type { EdgeEnv, GoogleGrantRecord, TenantContext } from './types.js';
 
 export { buildQuarantineDigestRequest, ALL_STATE_KINDS, kindsForRpcCommand };
@@ -179,7 +185,7 @@ export type { EdgeWorkerOptions, ExecutionContextLike, ScheduledEventLike };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '4.1.0';
+const EDGE_VERSION = '4.2.0';
 
 function makeAppService(
   store: EdgeD1Store,
@@ -2879,6 +2885,37 @@ async function handleApiRpc(
   });
 }
 
+async function buildSetupStatusSnapshot(
+  effectiveEnv: EdgeEnv,
+  meta: BootstrapMeta
+): Promise<SetupStatusSnapshot> {
+  let d1Ok = false;
+  try {
+    await effectiveEnv.DB.prepare('SELECT 1 AS ok FROM tenants LIMIT 1').first();
+    d1Ok = true;
+  } catch {
+    d1Ok = false;
+  }
+  const baseUrl = meta.baseUrl.replace(/\/+$/, '');
+  return {
+    ready: Boolean(d1Ok && meta.ready),
+    version: EDGE_VERSION,
+    mode: meta.mode,
+    baseUrl,
+    baseUrlInferred: meta.baseUrlInferred,
+    googleRedirectUri: baseUrl ? `${baseUrl}/oauth/google/callback` : '/oauth/google/callback',
+    zohoRedirectUri: baseUrl ? `${baseUrl}/oauth/zoho/callback` : '/oauth/zoho/callback',
+    checks: {
+      d1: d1Ok,
+      masterKey: meta.masterKeySource,
+      vapid: meta.vapidSource,
+      googleOAuth: meta.googleOAuthConfigured,
+      owner: meta.mode === 'beta_multi_tenant' ? 'multi_tenant' : meta.ownerSource,
+      aiKey: meta.aiKeyConfigured,
+    },
+  };
+}
+
 export async function handleEdgeRequest(
   request: Request,
   env: EdgeEnv,
@@ -2888,11 +2925,35 @@ export async function handleEdgeRequest(
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method.toUpperCase();
+  const { env: effectiveEnv, meta } = await resolveEffectiveEnv(env, request);
+
+  // Public first-run guided setup & zero-secret status endpoints (before auth gates)
+  if (path === '/api/setup/status' && method === 'GET') {
+    return renderSetupStatusJson(await buildSetupStatusSnapshot(effectiveEnv, meta));
+  }
+  if (path === '/setup' && (method === 'GET' || method === 'HEAD')) {
+    const resp = renderGuidedSetupHtml(await buildSetupStatusSnapshot(effectiveEnv, meta));
+    return method === 'HEAD' ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
+  }
+  if (
+    (path === '/' || path === '/index.html') &&
+    method === 'GET' &&
+    url.searchParams.get('demo') !== '1' &&
+    !meta.googleOAuthConfigured
+  ) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: '/setup',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
 
   const embeddedUiHtml =
     options.uiHtml ??
     (typeof __ORBITDESK_UI_HTML__ === 'string' && __ORBITDESK_UI_HTML__ ? __ORBITDESK_UI_HTML__ : undefined);
-  const staticResp = await handleStaticRoute(request, env, {
+  const staticResp = await handleStaticRoute(request, effectiveEnv, {
     version: EDGE_VERSION,
     uiHtml: embeddedUiHtml,
   });
@@ -2900,25 +2961,25 @@ export async function handleEdgeRequest(
 
   // OAuth 2.1 + PKCE metadata, DCR, consent, callback, token, revoke, login/logout
   if (path.startsWith('/.well-known/') || path.startsWith('/oauth/')) {
-    const oauthResp = await handleOAuthRequest(request, env, options);
+    const oauthResp = await handleOAuthRequest(request, effectiveEnv, options);
     if (oauthResp) return oauthResp;
   }
 
   // Live Remote Streamable HTTP MCP (/mcp)
   if (path === '/mcp') {
-    return handleRemoteMcp(request, env, options);
+    return handleRemoteMcp(request, effectiveEnv, options);
   }
 
   // Browser workspace RPC endpoint with Server-Timing latency telemetry
   if (path === '/api/rpc' && method === 'POST') {
-    return handleApiRpc(request, env, options);
+    return handleApiRpc(request, effectiveEnv, options);
   }
 
   // SSE agent streaming endpoint (cookie or Bearer authenticated)
   if (path === '/api/agent/stream' && method === 'POST') {
     return handleAgentStream(
       request,
-      env,
+      effectiveEnv,
       options,
       { runEdgeAgentCommand, projectFullState },
       _ctx
@@ -2927,26 +2988,26 @@ export async function handleEdgeRequest(
 
   // Explicit human-only confirmed email send route (NOT reachable by MCP tokens)
   if (path === '/api/drafts/send' && method === 'POST') {
-    return handleConfirmedDraftSendRoute(request, env, options);
+    return handleConfirmedDraftSendRoute(request, effectiveEnv, options);
   }
 
   // Self-service full tenant wipe (strictly first-party human auth + explicit DELETE confirmation)
   if (path === '/api/account' && method === 'DELETE') {
-    return handleAccountDeleteRoute(request, env, options);
+    return handleAccountDeleteRoute(request, effectiveEnv, options);
   }
 
   // Web Push VAPID device subscription CRUD & delivery test (strictly first-party human auth + SSRF-guarded)
   if (path === '/api/push/status' && method === 'GET') {
-    return handlePushStatusRoute(request, env, options);
+    return handlePushStatusRoute(request, effectiveEnv, options);
   }
   if (path === '/api/push/subscribe' && method === 'POST') {
-    return handlePushSubscribeRoute(request, env, options);
+    return handlePushSubscribeRoute(request, effectiveEnv, options);
   }
   if (path === '/api/push/subscribe' && method === 'DELETE') {
-    return handlePushUnsubscribeRoute(request, env, options);
+    return handlePushUnsubscribeRoute(request, effectiveEnv, options);
   }
   if (path === '/api/push/test' && method === 'POST') {
-    return handlePushTestRoute(request, env, options);
+    return handlePushTestRoute(request, effectiveEnv, options);
   }
 
   return jsonResp({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);

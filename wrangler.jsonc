@@ -1,0 +1,29 @@
+{
+  // OrbitDesk Edge — Official Cloudflare 1-Click Deploy Configuration
+  // Zero real database IDs, personal emails, or secrets belong in this file.
+  // Set sensitive values as Workers Secrets (or via the Cloudflare Deploy UI).
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "orbitdesk-edge",
+  "main": "dist/edge/worker.mjs",
+  "compatibility_date": "2026-04-01",
+  "build": {
+    "command": "npm run build && npm run build:edge"
+  },
+  "triggers": {
+    "crons": ["*/10 * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "orbitdesk-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "ORBITDESK_MODE": "self_hosted",
+    "MAX_BETA_TENANTS": "100",
+    "GEMINI_MODEL": "gemini-3.8-flash",
+    "GEMINI_FREE_PLAN_CONFIRMED": "true"
+  }
+}

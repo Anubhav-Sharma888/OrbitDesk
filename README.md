@@ -4,7 +4,7 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK streaming failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v4.0.0%20(versionCode%2014)-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.1.0)
+[![Release](https://img.shields.io/badge/release-v4.0.0%20(versionCode%2014)-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.2.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](#whats-new-in-v400-haven-v40)
 [![Tests](https://img.shields.io/badge/tests-491%20unit%20%C2%B7%2065%20Playwright-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
@@ -32,7 +32,7 @@ OrbitDesk opens straight to a clean **Chat-First Live Agent** (inspired by Claud
 
 ## What's New in v4.0.0 (Haven v4.0)
 
-OrbitDesk **`v4.1.0`** (`versionCode 15`) pairs the **Haven v4.0 UI overhaul** (**`67.9 → 95.8 / 100`**, +27.9 pts across 18 micro + macro parameters) with Pillar 8 client/server stability fixes, building on the `v3.1.0–v3.2.1` streaming, Web Push VAPID, and verified Android App Links releases.
+OrbitDesk **`v4.2.0`** (`versionCode 16`) pairs the **Haven v4.0 UI overhaul** (**`67.9 → 95.8 / 100`**, +27.9 pts across 18 micro + macro parameters) with Pillar 8 client/server stability fixes, building on the `v3.1.0–v3.2.1` streaming, Web Push VAPID, and verified Android App Links releases.
 
 ### Before (`v3.2.1`) → After (`v4.0.0`)
 
@@ -156,7 +156,7 @@ Under **Schedule** (`routine.save` / `routine.runNow` / `routine.delete`), autom
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v4.1.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
+OrbitDesk **`v4.2.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
 
 ### Desktop Gallery (`1440×900` — Haven v4.0)
 
@@ -265,6 +265,20 @@ npm run mcp          # Local stdio MCP server (demo mode)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Anubhav-Sharma888/OrbitDesk)
 
+**Zero-terminal 1-Click flow:**
+1. Click **Deploy to Cloudflare** above — Cloudflare reads the committed [`wrangler.jsonc`](wrangler.jsonc) + [`.dev.vars.example`](.dev.vars.example), automatically provisions your free D1 SQLite database, and applies `migrations/0001_init.sql`.
+2. OrbitDesk automatically infers `ORBITDESK_BASE_URL` from your deployed Worker URL and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 on first boot (zero manual keygen required).
+3. Open your new Worker URL — OrbitDesk opens the guided **`/setup`** checklist page with your exact copy-paste **Google Redirect URI** (`https://<your-worker>.workers.dev/oauth/google/callback`) and step-by-step instructions to paste `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` into Cloudflare Secrets.
+4. **First sign-in claims ownership automatically** in `self_hosted` mode — zero `OWNER_EMAIL` editing needed; all subsequent Google accounts are fail-closed rejected.
+
+> **Eliminate 7-Day Weekly Sign-In (₹0, 2 Minutes):** Google OAuth apps left in **Testing** mode expire refresh tokens every 7 days. In Google Cloud Console → **Google Auth Platform → Audience**, click **Publish App** (`Testing` → `In production`, **unverified**, **₹0** — no CASA audit required). Your personal/beta accounts will stay signed in permanently; on first sign-in simply click **Advanced → Go to OrbitDesk (unsafe)** on Google's standard unverified-app warning screen.
+
+#### Running Both: Shared Beta (Option A) + Self-Hosted (Option B)
+
+The public GitHub repository ships with `ORBITDESK_MODE = "self_hosted"` in `wrangler.jsonc` so unlimited public users can 1-click self-host their own free instance. If you also want to host a **Shared Beta** for friends or teammates on your own deployed Worker:
+- Set `ORBITDESK_MODE = "beta_multi_tenant"` (and `MAX_BETA_TENANTS = "100"`) in your Worker's Cloudflare dashboard variables (or local `wrangler.toml`).
+- Keep **`OWNER_EMAIL`** set to your own Google email so **only you** use the Worker's `GEMINI_API_KEY` server default, while up to **100 beta users** get isolated D1 tenant data and plug in their own free BYOK key in **Settings → AI & Keys → Encrypted Vault**.
+
 **Interactive Guided Setup (`npm run setup`):**
 
 ```sh
@@ -297,12 +311,13 @@ npx wrangler secret put VAPID_SUBJECT          # e.g. mailto:you@example.com
 #   npx wrangler secret put ZOHO_CLIENT_ID
 #   npx wrangler secret put ZOHO_CLIENT_SECRET
 
-npm run build:edge && npx wrangler deploy
+# Use `npm run deploy` (`wrangler deploy --config wrangler.toml`) so local wrangler.toml never collides with committed wrangler.jsonc
+npm run build:edge && npm run deploy
 ```
 
 Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both:
-- **`self_hosted` (Approach B):** Unlimited public users running their own free Worker + GCP project (**₹0 CASA cost**, fails closed if `OWNER_EMAIL` is unset).
-- **`beta_multi_tenant` (Approach C Phase 1):** One hosted instance for up to `100` GCP test users.
+- **`self_hosted` (Option B):** Unlimited public users running their own free Worker + GCP project (**₹0 CASA cost**, first sign-in auto-claims ownership or locks to `OWNER_EMAIL`).
+- **`beta_multi_tenant` (Option A):** One hosted instance for up to `100` users with isolated D1 data + BYOK keys.
 
 > **Tip for existing Gmail accounts:** Reconnect an existing Gmail account once from **Accounts** to grant `gmail.compose` so Chat-created drafts sync straight into Gmail's **Drafts** folder.
 >
@@ -329,8 +344,8 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v4.1.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.1.0), `versionCode 15`):**
-   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.1.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+1. **Android APK ([`v4.2.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.2.0), `versionCode 16`):**
+   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.2.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
    - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`ORBITDESK_APP_LINK_HOST`**) alongside `orbitdesk://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
    - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `ORBITDESK_KEYSTORE_PASSWORD`, `ORBITDESK_KEY_ALIAS`, `ORBITDESK_KEY_PASSWORD` (plus optional repository variable **`ORBITDESK_APP_LINK_HOST`** for verified App Links).
    - *Note:* Web Push notifications are **not** supported inside the Android APK WebView — use the installed PWA for push alerts.

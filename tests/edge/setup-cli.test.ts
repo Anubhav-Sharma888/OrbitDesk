@@ -211,6 +211,10 @@ Created your new D1 database.
     expect(checklist).toContain('People API / Contacts');
     expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/oauth/zoho/callback');
     expect(checklist).toContain('Testing');
+    expect(checklist).toContain('Publish App');
+    expect(checklist).toContain('7-Day Expiry');
+    expect(checklist).toContain('In production');
+    expect(checklist).toContain('Google Auth Platform -> Audience');
     expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/api/health');
     expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/mcp');
   });
@@ -283,12 +287,13 @@ describe('scripts/setup.mjs CLI flags', () => {
     expect(stdout).toContain('OWNER_EMAIL and GEMINI_FREE_PLAN_CONFIRMED are configured in wrangler.toml [vars], NOT as secrets');
     expect(stdout).toContain('No files were modified');
 
-    // Guard against [vars] vs Secret collision regressions in setup.mjs source
+    // Guard against [vars] vs Secret collision regressions and wrangler.jsonc deploy collision in setup.mjs source
     const setupSource = readFileSync(SETUP_SCRIPT, 'utf8');
     expect(setupSource).not.toContain("['secret', 'put', 'OWNER_EMAIL']");
     expect(setupSource).not.toContain("['secret', 'put', 'GEMINI_FREE_PLAN_CONFIRMED']");
     expect(setupSource).not.toMatch(/putSecretViaStdin\([^)]*'OWNER_EMAIL'/);
     expect(setupSource).not.toMatch(/putSecretViaStdin\([^)]*'GEMINI_FREE_PLAN_CONFIRMED'/);
+    expect(setupSource).toContain("['deploy', '--config', 'wrangler.toml']");
 
     // Zero real UUIDs or secret tokens leaked
     expect(stdout).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);

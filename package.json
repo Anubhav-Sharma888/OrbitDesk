@@ -1,6 +1,6 @@
 {
   "name": "orbitdesk",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -13,6 +13,7 @@
     "build": "node scripts/build.mjs",
     "build:edge": "node scripts/build-edge.mjs",
     "edge:dev": "node dist/edge/node-server.mjs",
+    "deploy": "wrangler deploy --config wrangler.toml",
     "preview": "node scripts/preview.mjs",
     "mcp": "node dist/mcp/server.mjs",
     "test:browser": "playwright test",

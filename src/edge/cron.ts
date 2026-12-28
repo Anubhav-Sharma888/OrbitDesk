@@ -32,6 +32,7 @@ import {
 } from './runtime.js';
 import { AGENT_STREAM_KINDS, CRON_SYNC_KINDS } from './state-kinds.js';
 import { syncTenantAsync } from './sync.js';
+import { resolveEffectiveEnv } from './bootstrap.js';
 import type { EdgeEnv, TenantContext } from './types.js';
 
 export const MAX_CRON_TENANTS = 25;
@@ -60,11 +61,12 @@ export interface EdgeScheduledResult {
 
 export async function runEdgeScheduled(
   _event: ScheduledEventLike,
-  env: EdgeEnv,
+  rawEnv: EdgeEnv,
   _ctx: ExecutionContextLike | undefined,
   options: OAuthHandlerOptions,
   runEdgeAgentCommand: CronAgentRunner
 ): Promise<EdgeScheduledResult> {
+  const { env } = await resolveEffectiveEnv(rawEnv);
   const clock = nowClock(options.now ?? Date.now);
   const ids = edgeIds();
   const warnings: string[] = [];

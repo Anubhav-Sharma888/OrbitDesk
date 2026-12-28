@@ -44,7 +44,35 @@ Server-Timing: d1-load;dur=1.4, app;dur=0.8, d1-flush;dur=2.1
 
 ---
 
-## Step-by-Step Deployment (Both Modes)
+## 1-Click Cloudflare Deploy (Recommended — Zero Terminal)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Anubhav-Sharma888/OrbitDesk)
+
+1. **Click Deploy to Cloudflare:** Cloudflare reads the committed [`wrangler.jsonc`](../wrangler.jsonc) and [`.dev.vars.example`](../.dev.vars.example), automatically creates your free D1 database, and runs `migrations/0001_init.sql`.
+2. **Automatic zero-config bootstrap:** OrbitDesk automatically infers `ORBITDESK_BASE_URL` from the live Worker request origin and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 — no manual key generation needed.
+3. **Guided `/setup` checklist:** Open your deployed Worker URL and OrbitDesk opens the **`/setup`** checklist page displaying your exact copy-paste **Google Redirect URI** (`https://<your-worker>.workers.dev/oauth/google/callback`) and links to set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in Cloudflare Workers Secrets.
+4. **Automatic first-sign-in ownership:** In `self_hosted` mode, the first Google account to sign in automatically claims ownership of the Worker — **zero `OWNER_EMAIL` editing needed**. All other Google accounts are rejected fail-closed.
+
+> ### Eliminate 7-Day Weekly Sign-In (₹0, 2 Minutes)
+> Google OAuth apps left in **Testing** mode expire refresh tokens every 7 days, forcing a weekly re-login. To stay signed in permanently at **₹0** (no Google verification or CASA audit required):
+> 1. Open Google Cloud Console → **Google Auth Platform → Audience** (formerly *OAuth consent screen*).
+> 2. Click **Publish App** to move Publishing status from **`Testing` → `In production`** (leave the app **unverified**).
+> 3. On your first sign-in, click **Advanced → Go to OrbitDesk (unsafe)** on Google's unverified-app warning screen. Your refresh tokens will now last indefinitely.
+
+---
+
+## Running Both: Shared Beta (Option A) + Self-Hosted (Option B)
+
+OrbitDesk cleanly supports running **both** hosting models from the same codebase:
+
+- **Option B — Public Self-Hosted (default in GitHub repo):** The committed `wrangler.jsonc` stays set to `ORBITDESK_MODE = "self_hosted"` so unlimited public users can 1-click deploy their own private, free Worker with automatic first-sign-in ownership.
+- **Option A — Your Shared Beta Instance:** On your own deployed Cloudflare Worker, switch `ORBITDESK_MODE` to `"beta_multi_tenant"` (and optionally set `MAX_BETA_TENANTS = "100"`) in Cloudflare Dashboard → **Settings → Variables and Secrets** (or your local gitignored `wrangler.toml`).
+  - **Keep `OWNER_EMAIL` set** to your Google email address: **only the owner** uses the Worker's server-level `GEMINI_API_KEY` default.
+  - Up to **100 beta users** receive strictly isolated D1 tenant data (`tenant_id` primary keys + per-tenant AES-256-GCM AAD) and bring their own free BYOK API key inside **Settings → AI & Keys → Encrypted Vault** — so beta testers never consume your personal AI quota.
+
+---
+
+## Step-by-Step Manual Deployment (CLI / Wrangler)
 
 ### 1. Prerequisites
 - Node.js 24+
@@ -74,9 +102,9 @@ npx wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql
 ```
 
 ### 3. Configure Google Cloud OAuth 2.0 Web Client
-1. In GCP → **APIs & Services → OAuth consent screen**:
-   - Choose **External** → keep in **Testing** mode (₹0, zero CASA fee).
-   - Add **every** Google / work / university (`.edu.in`) email that will sign in under **Test users** (up to 100 accounts).
+1. In GCP → **Google Auth Platform → Audience** (*APIs & Services → OAuth consent screen*):
+   - Choose **External**.
+   - **Recommended — Eliminate 7-Day Weekly Sign-In (₹0, 2 Minutes):** Click **Publish App** (`Testing` → `In production`, **unverified**, **₹0** — no CASA audit). This prevents Google from expiring refresh tokens every 7 days. *(If you prefer to stay in **Testing** mode, add every Google / work / university email under **Test users**, up to 100 accounts, and expect weekly re-sign-in.)*
    - Request only the scopes you need (note: **Classroom is strictly read-only**; Microsoft/Outlook and WhatsApp are excluded).
 2. In GCP → **Credentials → Create OAuth client ID → Web application**:
    - Authorized redirect URI:
@@ -140,18 +168,19 @@ In `wrangler.toml` (copied from `wrangler.template.toml`):
   - The offline-safe Service Worker (**`orbitdesk-shell-v5`**) includes `push` and `notificationclick` handlers.
   - *Platform note:* Browser Web Push works on **Desktop browsers** and **Mobile Chrome / iOS 16.4+ installed PWAs**, **not** inside the Android APK WebView.
 
-Update `ORBITDESK_BASE_URL` to your exact `https://orbitdesk.<your-subdomain>.workers.dev` URL, then deploy:
+Update `ORBITDESK_BASE_URL` to your exact `https://orbitdesk.<your-subdomain>.workers.dev` URL, then deploy using `npm run deploy` (`wrangler deploy --config wrangler.toml`) so your local `wrangler.toml` does not collide with the committed `wrangler.jsonc`:
 
 ```sh
 npm run build:edge
-npx wrangler deploy
+npm run deploy
+# Equivalent to: npx wrangler deploy --config wrangler.toml
 ```
 
 Verify health (zero secrets returned):
 
 ```sh
 curl https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/api/health
-# {"ok":true,"mode":"self_hosted","version":"4.1.0","d1":"ok"}
+# {"ok":true,"mode":"self_hosted","version":"4.2.0","d1":"ok"}
 ```
 
 ---

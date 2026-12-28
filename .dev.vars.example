@@ -1,0 +1,16 @@
+# OrbitDesk Edge Secrets — Copy to `.dev.vars` for local dev or enter in Cloudflare Deploy UI.
+# Never commit real credentials or API keys.
+
+# Required for Google Sign-In, Gmail, Calendar, and Classroom OAuth:
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+
+# Optional AI provider key (Gemini free tier; you can also configure BYOK keys in Settings):
+GEMINI_API_KEY=
+
+# Optional — auto-bootstrapped into D1 on first boot if omitted.
+# Recommended as an explicit Workers Secret (32-byte random base64url string) for defense-in-depth:
+ORBITDESK_MASTER_KEY=
+
+# Optional Web Push VAPID keys (VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT):
+# Auto-bootstrapped into D1 on first boot if omitted; recommended as explicit secrets for defense-in-depth.

@@ -3,6 +3,7 @@
 import { AppError, type Capability, type ConnectionView } from '../../shared/contracts.js';
 import { scopesFor } from '../../accounts/oauth.js';
 import { EdgeD1Store } from '../d1-store.js';
+import { claimFirstOwnerIfUnclaimed } from '../bootstrap.js';
 import { buildGoogleAuthUrl, exchangeGoogleCode, fetchGoogleIdentity } from '../google-async.js';
 import type { EdgeEnv, GoogleGrantRecord } from '../types.js';
 import {
@@ -500,7 +501,13 @@ export async function handleGoogleCallback(
    .run();
  } else {
   if (mode === 'self_hosted') {
-   const configuredOwner = env.OWNER_EMAIL?.trim().toLowerCase() ?? '';
+   let configuredOwner = env.OWNER_EMAIL?.trim().toLowerCase() ?? '';
+   const isUnsetOrTemplateOwner =
+    !configuredOwner || /^replace_with_/i.test(configuredOwner) || /^00000000-/i.test(configuredOwner);
+   if (isUnsetOrTemplateOwner && pending.mode === 'web') {
+    const claimResult = await claimFirstOwnerIfUnclaimed(env.DB, env, email);
+    configuredOwner = claimResult.ownerEmail;
+   }
    if (!configuredOwner) {
     return renderSimplePage(
      'Owner configuration required',
