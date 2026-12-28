@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/badge/release-v4.4.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
-[![Tests](https://img.shields.io/badge/tests-527%2B%20unit%20%C2%B7%20Playwright-2E6F5E?style=flat-square)](#verification--benchmarks)
+[![Tests](https://img.shields.io/badge/tests-547%20unit%20%C2%B7%2070%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
 [![Web Push](https://img.shields.io/badge/Web%20Push-VAPID%20live-5B4B9E?style=flat-square)](#live-web-push-vapid--service-worker)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
@@ -23,16 +23,23 @@
 OrbitDesk opens straight to a clean **Chat-First Live Agent** (inspired by Claude and Gemini) wired directly to your **personal, work, and student/edu Google accounts**. Pick which accounts the agent can touch per conversation, ask anything in plain English with **true SSE token streaming**, and let it fetch **real-time full context**—full email bodies, bounded text attachments, live Classroom assignments & materials, and live Calendar events—while keeping every irreversible action strictly under your control.
 
 **Dual Hosting Options:**
-- **₹0 Edge Platform (`v4.3.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
+- **₹0 Edge Platform (`v4.4.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
 - **Google Apps Script Host** — Gates 0–5 live-verified on **Version 7** ([`v1.0.0-gate5-verified`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v1.0.0-gate5-verified)).
 
 > **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation matching the exact saved snapshot), 6 write tools require explicit human confirmation cards, Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal OrbitDesk storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **Microsoft/Outlook** & **WhatsApp** are intentionally excluded.
 
 ---
 
-## What's New in v4.0.0 (Haven v4.0)
+## What's New in v4.4.0 (Engineering, Security & Experience Quality)
 
-OrbitDesk **`v4.4.0`** (`versionCode 18`) pairs the **Haven v4.0 UI overhaul** (**`67.9 → 95.8 / 100`**, +27.9 pts across 18 micro + macro parameters) with Pillar 8 client/server stability fixes, building on the `v3.1.0–v3.2.1` streaming, Web Push VAPID, and verified Android App Links releases.
+OrbitDesk **`v4.4.0`** (`versionCode 18`) consolidates the entire **P1–P10 roadmap** (including **Zoho Mail full parity** from `v4.3.0` and **1-click Cloudflare deploy** from `v4.2.0`) with a major architecture, security, accessibility, and documentation upgrade on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
+
+- **Monolith Decomposition:** `src/edge/worker.ts` reduced **131 KB → 7.94 KB** (`agent-runner.ts`, `rpc-routes.ts`, `policies/authorization.ts`, `telemetry.ts`) and `src/ui/main.ts` reduced **193 KB → 39.3 KB** (`app-state.ts`, `ui-error.ts`, `agent-stream.ts`, `chat-view.ts`, `settings-view.ts`, `approval-controller.ts`).
+- **Centralized Authorization & Approval State Machine:** Single `authorization.ts` policy layer enforcing tenant ownership, selected account scoping, read-only capability write guards, immutable snapshots, SHA-256 payload digests, 15-min server-side TTL, and anti-replay locks across Gmail & Zoho Mail.
+- **Zero-PII Telemetry & Calm Streaming Steps:** `X-Request-Id` correlation headers on all Edge responses, secret-scrubbed latency/error telemetry, standardized 6-category `UiError` handling, and plain-language SSE `event: step` progress labels (*"Checking Gmail…"*, *"Preparing draft…"*) alongside expandable raw traces.
+- **Automated WCAG 2.1 AA Accessibility Gate:** `@axe-core/playwright` (`tests/browser/a11y-audit.spec.ts`) passing **26/26 scans** across all 6 views × Desktop/Mobile × Light/Dark + modals (**0 critical, 0 serious, 0 total violations**).
+- **Authoritative Docs & CI Gate:** Updated `DESIGN.md` to Haven v4.0 (clean UTF-8), added `ARCHITECTURE.md`, `SECURITY.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/rpc-reference.md`, and `npm run check:docs` in CI.
+- **Pending Approvals Strip in Drafts:** Surfaces pending approvals, failed operations, and reconnect alerts right at the top of **Drafts** while keeping Haven v4.0's 5-tab navigation intact.
 
 ### Before (`v3.2.1`) → After (`v4.0.0`)
 
@@ -307,7 +314,7 @@ npx wrangler secret put VAPID_SUBJECT          # e.g. mailto:you@example.com
 #   npx wrangler secret put ANDROID_APP_CERT_SHA256   # comma-separated uppercase XX:YY:... SHA-256 fingerprints
 #   Set GitHub Actions variable ORBITDESK_APP_LINK_HOST to your bare Worker hostname for APK builds
 
-# Optional: Zoho Mail OAuth (chat-only, read + draft-only; manual credentials required, unverified live)
+# Optional: Zoho Mail OAuth (full parity: sync, Ask AI drafts, human-confirmed send, Remote MCP read/draft)
 #   npx wrangler secret put ZOHO_CLIENT_ID
 #   npx wrangler secret put ZOHO_CLIENT_SECRET
 
@@ -321,7 +328,7 @@ Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both
 
 > **Tip for existing Gmail accounts:** Reconnect an existing Gmail account once from **Accounts** to grant `gmail.compose` so Chat-created drafts sync straight into Gmail's **Drafts** folder.
 >
-> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 4.1.0 15`.
+> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 4.4.0 18`.
 
 ### 3. Legacy Google Apps Script Deployment
 
@@ -357,14 +364,15 @@ OrbitDesk offers **two ways** to run cleanly on your phone:
 
 ## Verification & Benchmarks
 
-Verified on `v4.0.0` (commit `7641ea6`):
+Verified on `v4.4.0` (commit `ca47576`):
 
 ```sh
+npm run check:docs   # PASS — 7 docs verified, 0 broken links, 0 mojibake, 22/22 RPCs documented
 npm run typecheck    # PASS — 0 errors
-npm test             # PASS — 49/49 files, 491/491 Vitest tests
+npm test             # PASS — 55/55 files, 547/547 Vitest tests
 npm run build        # PASS — Apps Script + web bundle (0 secret/edge/demo leaks)
-npm run build:edge   # PASS — dist/edge/worker.mjs (1404.1 KiB raw / 355.4 KiB gzipped)
-npm run test:browser # PASS — 11/11 specs, 65/65 Playwright tests
+npm run build:edge   # PASS — dist/edge/worker.mjs (1504.2 KiB raw / 383.4 KiB gzipped)
+npm run test:browser # PASS — 12/12 specs, 70/70 Playwright tests (incl. 26/26 axe-core WCAG AA scans)
 ```
 
 ---
