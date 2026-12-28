@@ -372,12 +372,14 @@ export function buildApiKeyVaultPanel(ctx: AiUsageViewContext): HTMLElement {
       add(main, titleRow, el('span', 'vault-row-meta', metaText));
 
       const acts = el('div', 'vault-row-actions');
+      const editVerb =
+        entry.source === 'user_vault' ? 'Update' : entry.source === 'server_env' ? 'Override' : 'Add key';
       const editBtn = actionButton(
-        entry.source === 'user_vault' ? 'Update' : entry.source === 'server_env' ? 'Override' : 'Add key',
+        editVerb,
         () => openApiKeyVaultDialog(ctx, entry.provider),
         ctx.isBusy,
         'button secondary compact',
-        `${entry.source === 'user_vault' ? 'Update' : 'Add'} ${cat.label} API key`
+        `${editVerb} for ${cat.label}`
       );
       editBtn.disabled = isDemo;
       acts.append(editBtn);
@@ -455,7 +457,7 @@ export function buildApiKeyVaultPanel(ctx: AiUsageViewContext): HTMLElement {
         () => openApiKeyVaultDialog(ctx, entry.provider),
         ctx.isBusy,
         'button secondary compact',
-        `Add ${cat.label} API key`
+        `Add key for ${cat.label}`
       );
       addBtn.disabled = isDemo;
       add(row, main, addBtn);

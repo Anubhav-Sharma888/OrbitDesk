@@ -833,7 +833,7 @@ export function openMobilePulseSheet(options: MobilePulseSheetOptions): () => vo
         `haven-agenda-block ${cls}${overdue ? ' is-overdue' : ''}`
       );
       item.type = 'button';
-      item.setAttribute('aria-label', `Open task ${task.title}`);
+      item.title = `Open task ${task.title}`;
 
       const metaRow = el('div', 'haven-agenda-meta-row');
       metaRow.append(

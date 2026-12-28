@@ -213,6 +213,7 @@ export function renderRoutinesView(host: HTMLElement, ctx: RoutinesViewContext):
   add(tplSection, el('p', 'eyebrow', '1-Click Starter Templates'));
   const tplGrid = el('div', 'routine-templates-grid');
   ROUTINE_TEMPLATES.forEach(tpl => {
+    const cardWrap = el('div', 'routine-template-card');
     const cardBtn = actionButton(
       '',
       () =>
@@ -225,13 +226,12 @@ export function renderRoutinesView(host: HTMLElement, ctx: RoutinesViewContext):
           allowCalendarWrite: tpl.allowCalendarWrite,
         }),
       ctx.isBusy,
-      'routine-template-card',
+      'routine-template-head routine-template-btn',
       `Use template: ${tpl.label}`
     );
-    const tplHead = el('div', 'routine-template-head');
-    add(tplHead, icon('clock', 14), el('span', 'routine-template-title', tpl.label));
-    add(cardBtn, tplHead, el('span', 'xs subtle', tpl.desc));
-    tplGrid.append(cardBtn);
+    add(cardBtn, icon('clock', 14), el('span', 'routine-template-title', tpl.label));
+    add(cardWrap, cardBtn, el('span', 'xs subtle', tpl.desc));
+    tplGrid.append(cardWrap);
   });
   tplSection.append(tplGrid);
   host.append(tplSection);

@@ -1654,3 +1654,97 @@
     min-width: 82px;
   }
 }
+
+/* Dark-mode contrast fix for active draft subtle metadata (WCAG AA >= 4.5:1) */
+[data-theme="dark"] .draft-item.active .subtle {
+  color: var(--muted);
+}
+
+/* Routine template card stretched-button accessibility pattern */
+.routine-template-card {
+  position: relative;
+}
+.routine-template-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.routine-template-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+/* Pending Approvals & Needs Attention strip in Drafts */
+.drafts-attention-strip {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border-left: 3px solid var(--warning);
+}
+.drafts-attention-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.drafts-attention-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.drafts-attention-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.drafts-attention-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.drafts-attention-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--r-default);
+  border: 1px solid var(--border);
+  background: var(--surface-low);
+}
+.drafts-attention-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.drafts-attention-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text);
+}
+.drafts-attention-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 860px) {
+  .drafts-attention-strip.is-mobile-detail-open {
+    display: none;
+  }
+}

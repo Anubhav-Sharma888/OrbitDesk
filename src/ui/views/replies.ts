@@ -19,18 +19,28 @@ import {
   select,
 } from '../components/dom-helpers.js';
 import { icon } from '../icons.js';
+import {
+  type ConfirmAgentActionItem,
+  type PendingAttentionSummary,
+  formatAgentToolTitle,
+} from './approval-controller.js';
 
 export interface RepliesViewContext {
   state: UiState;
   selectedDraft: string;
   mobileDraftOpen: boolean;
   createDraftFormOpen: boolean;
+  pendingAttention?: PendingAttentionSummary;
   onSetSelectedDraft: (id: string) => void;
   onSetMobileDraftOpen: (open: boolean) => void;
   onSetCreateDraftFormOpen: (open: boolean) => void;
   onRerender: () => void;
   onTriggerSync: () => void;
   onDraftWithAi: (seedPrompt: string) => void;
+  onApproveAgentAction?: (action: ConfirmAgentActionItem) => void;
+  onDismissAgentAction?: (action: ConfirmAgentActionItem) => void;
+  onOpenChatConversation?: (conversationId: string) => void;
+  onOpenAccounts?: () => void;
   onSetNotice: (message: string) => void;
   onSetProblem: (message: string) => void;
   onShowError: (message: string) => void;
@@ -49,6 +59,167 @@ export async function computeDraftBodyHash(exact: {
   const bytes = new TextEncoder().encode(canonical);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function renderPendingAttentionSection(
+  ctx: RepliesViewContext,
+  mobileDetailOpen: boolean
+): HTMLElement | null {
+  const summary = ctx.pendingAttention;
+  if (!summary) return null;
+  const totalCount =
+    summary.pendingActions.length +
+    summary.attentionDrafts.length +
+    summary.reconnectAccounts.length;
+  if (totalCount === 0) return null;
+
+  const strip = el(
+    'section',
+    `panel drafts-attention-strip${mobileDetailOpen ? ' is-mobile-detail-open' : ''}`
+  );
+  strip.dataset.testid = 'drafts-pending-approvals';
+  strip.setAttribute('aria-label', 'Pending Approvals and Needs Attention');
+
+  const head = el('div', 'drafts-attention-head');
+  const titleWrap = el('div', 'drafts-attention-title');
+  add(
+    titleWrap,
+    icon('shield', 15),
+    el('h2', 'drafts-attention-heading', 'Pending Approvals & Needs Attention'),
+    badge(String(totalCount), 'amber')
+  );
+  head.append(titleWrap);
+  strip.append(head);
+
+  const list = el('div', 'drafts-attention-list');
+
+  summary.pendingActions.forEach(item => {
+    const row = el('div', 'drafts-attention-row');
+    const copy = el('div', 'drafts-attention-copy');
+    const isFailed = item.effectiveStatus === 'failed';
+    const topLine = el('div', 'drafts-attention-row-top');
+    add(
+      topLine,
+      badge(isFailed ? 'Action failed' : 'Approval needed', isFailed ? 'red' : 'iris'),
+      el('strong', '', item.action.title || formatAgentToolTitle(item.action.tool))
+    );
+    add(
+      copy,
+      topLine,
+      el('span', 'xs muted', item.action.summary || item.action.tool)
+    );
+
+    const acts = el('div', 'drafts-attention-actions');
+    if (ctx.onApproveAgentAction && !isFailed) {
+      acts.append(
+        actionButton(
+          'Approve',
+          () => ctx.onApproveAgentAction?.(item.action),
+          ctx.isBusy,
+          'button primary compact',
+          `Approve ${item.action.title || item.action.tool}`
+        )
+      );
+    }
+    if (ctx.onDismissAgentAction) {
+      acts.append(
+        actionButton(
+          'Dismiss',
+          () => ctx.onDismissAgentAction?.(item.action),
+          ctx.isBusy,
+          'button secondary compact',
+          `Dismiss ${item.action.title || item.action.tool}`
+        )
+      );
+    }
+    if (ctx.onOpenChatConversation && item.conversationId) {
+      acts.append(
+        actionButton(
+          'View in Ask AI',
+          () => ctx.onOpenChatConversation?.(item.conversationId),
+          ctx.isBusy,
+          'text-button',
+          undefined,
+          true
+        )
+      );
+    }
+    add(row, copy, acts);
+    list.append(row);
+  });
+
+  summary.attentionDrafts.forEach(d => {
+    const row = el('div', 'drafts-attention-row');
+    const copy = el('div', 'drafts-attention-copy');
+    const topLine = el('div', 'drafts-attention-row-top');
+    const label =
+      d.status === 'unknown'
+        ? 'Outcome unknown'
+        : d.status === 'failed'
+          ? 'Send failed'
+          : 'Review imported';
+    const tone = d.status === 'unknown' || d.status === 'failed' ? 'red' : 'amber';
+    add(topLine, badge(label, tone), el('strong', '', d.subject || '(No subject)'));
+    const detail =
+      d.status === 'unknown'
+        ? 'Check your mailbox before retrying — automatic retry is disabled.'
+        : d.status === 'failed'
+          ? 'Review recipients and retry from the draft editor.'
+          : 'Imported draft requires your explicit review before sending.';
+    add(copy, topLine, el('span', 'xs muted', `${ctx.accountName(d.connectionId)} · ${detail}`));
+
+    const acts = el('div', 'drafts-attention-actions');
+    acts.append(
+      actionButton(
+        'Review draft',
+        () => {
+          ctx.onSetSelectedDraft(d.id);
+          ctx.onSetMobileDraftOpen(true);
+          ctx.onRerender();
+        },
+        ctx.isBusy,
+        'button secondary compact',
+        `Review draft ${d.subject || d.id}`,
+        true
+      )
+    );
+    add(row, copy, acts);
+    list.append(row);
+  });
+
+  summary.reconnectAccounts.forEach(acct => {
+    const row = el('div', 'drafts-attention-row');
+    const copy = el('div', 'drafts-attention-copy');
+    const topLine = el('div', 'drafts-attention-row-top');
+    add(
+      topLine,
+      badge(acct.status === 'blocked' ? 'Blocked' : 'Reconnect', 'amber'),
+      el('strong', '', acct.email)
+    );
+    add(
+      copy,
+      topLine,
+      el('span', 'xs muted', acct.error || 'Reconnect this account to resume syncing and sending.')
+    );
+    const acts = el('div', 'drafts-attention-actions');
+    if (ctx.onOpenAccounts) {
+      const fixBtn = actionButton(
+        'Fix in Accounts',
+        () => ctx.onOpenAccounts?.(),
+        ctx.isBusy,
+        'button secondary compact',
+        undefined,
+        true
+      );
+      fixBtn.title = `Fix ${acct.email} in Accounts`;
+      acts.append(fixBtn);
+    }
+    add(row, copy, acts);
+    list.append(row);
+  });
+
+  strip.append(list);
+  return strip;
 }
 
 export function renderRepliesView(host: HTMLElement, ctx: RepliesViewContext): void {
@@ -106,6 +277,8 @@ export function renderRepliesView(host: HTMLElement, ctx: RepliesViewContext): v
 
   // Unified single empty card when there are 0 drafts
   if (!s.drafts.length) {
+    const attention = renderPendingAttentionSection(ctx, false);
+    if (attention) host.append(attention);
     const emptyPanel = panel();
     const emptyBox = empty(
       'No reply drafts yet',
@@ -159,6 +332,8 @@ export function renderRepliesView(host: HTMLElement, ctx: RepliesViewContext): v
     ctx.onSetMobileDraftOpen(false);
   }
   const draft = s.drafts.find(d => d.id === currentDraftId) || s.drafts[0];
+  const attention = renderPendingAttentionSection(ctx, detailOpen);
+  if (attention) host.append(attention);
   const shell = el('div', `drafts-shell${detailOpen ? ' is-detail-open' : ''}`);
 
   // Left Pane: Scannable Drafts List + Collapsible "+ New draft" composer

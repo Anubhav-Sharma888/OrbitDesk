@@ -4,17 +4,17 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK streaming failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v4.0.0%20(versionCode%2014)-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.3.0)
-[![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](#whats-new-in-v400-haven-v40)
-[![Tests](https://img.shields.io/badge/tests-491%20unit%20%C2%B7%2065%20Playwright-2E6F5E?style=flat-square)](#verification--benchmarks)
+[![Release](https://img.shields.io/badge/release-v4.4.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.0)
+[![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
+[![Tests](https://img.shields.io/badge/tests-527%2B%20unit%20%C2%B7%20Playwright-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
 [![Web Push](https://img.shields.io/badge/Web%20Push-VAPID%20live-5B4B9E?style=flat-square)](#live-web-push-vapid--service-worker)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
-[![MCP](https://img.shields.io/badge/MCP-40%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
+[![MCP](https://img.shields.io/badge/MCP-43%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
 [![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-2E6F5E?style=flat-square)](docs/deploy-cloudflare-free.md)
 
-[What's New in v4.0.0](#whats-new-in-v400-haven-v40) · [Screenshots](#uiux--screenshots) · [Chat-First Agent](#chat-first-live-agent) · [BYOK Key Vault](#per-user-encrypted-byok-key-vault) · [Schedule](#scheduled-agent-routines) · [User Guide](docs/user-guide.md) · [Android APK](#mobile-app--pwa) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
+[Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [RPC Reference](docs/rpc-reference.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [User Guide](docs/user-guide.md) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
 
 </div>
 
@@ -23,7 +23,7 @@
 OrbitDesk opens straight to a clean **Chat-First Live Agent** (inspired by Claude and Gemini) wired directly to your **personal, work, and student/edu Google accounts**. Pick which accounts the agent can touch per conversation, ask anything in plain English with **true SSE token streaming**, and let it fetch **real-time full context**—full email bodies, bounded text attachments, live Classroom assignments & materials, and live Calendar events—while keeping every irreversible action strictly under your control.
 
 **Dual Hosting Options:**
-- **₹0 Edge Platform (`v4.0.0`, commit `7641ea6`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Approach B, unlimited users, **₹0 CASA cost**) and **hosted 100-user betas** (Approach C Phase 1).
+- **₹0 Edge Platform (`v4.3.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
 - **Google Apps Script Host** — Gates 0–5 live-verified on **Version 7** ([`v1.0.0-gate5-verified`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v1.0.0-gate5-verified)).
 
 > **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation matching the exact saved snapshot), 6 write tools require explicit human confirmation cards, Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal OrbitDesk storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **Microsoft/Outlook** & **WhatsApp** are intentionally excluded.
@@ -32,7 +32,7 @@ OrbitDesk opens straight to a clean **Chat-First Live Agent** (inspired by Claud
 
 ## What's New in v4.0.0 (Haven v4.0)
 
-OrbitDesk **`v4.3.0`** (`versionCode 17`) pairs the **Haven v4.0 UI overhaul** (**`67.9 → 95.8 / 100`**, +27.9 pts across 18 micro + macro parameters) with Pillar 8 client/server stability fixes, building on the `v3.1.0–v3.2.1` streaming, Web Push VAPID, and verified Android App Links releases.
+OrbitDesk **`v4.4.0`** (`versionCode 18`) pairs the **Haven v4.0 UI overhaul** (**`67.9 → 95.8 / 100`**, +27.9 pts across 18 micro + macro parameters) with Pillar 8 client/server stability fixes, building on the `v3.1.0–v3.2.1` streaming, Web Push VAPID, and verified Android App Links releases.
 
 ### Before (`v3.2.1`) → After (`v4.0.0`)
 
@@ -78,9 +78,9 @@ OrbitDesk **`v4.3.0`** (`versionCode 17`) pairs the **Haven v4.0 UI overhaul** (
 | **6 Confirmation-Gated Write Tools** | Explicit `confirm_agent_action` cards gate `schedule_task_create`, `calendar_upsert_event_live`, `orbitdesk_create_doc`, `orbitdesk_append_sheet_row`, `orbitdesk_create_google_task`, and `orbitdesk_complete_google_task` |
 | **11-Provider AES-256-GCM BYOK Vault** | Per-tenant encrypted vault (`tenant_secrets` w/ AAD), comma/newline multi-key pools for `429`/`503` failover, explicit Free vs. PAYG tier gate, SSRF-guarded custom HTTPS endpoints |
 | **On-Device Voice Dictation** | Continuous tap-to-toggle speech input with 10s silence auto-off and smart punctuation (uses browser/device `SpeechRecognition`, no raw audio uploaded to OrbitDesk) |
-| **40-Tool OAuth 2.1 Remote MCP** | Streamable HTTP `/mcp` with RFC 9728/8414 discovery, RFC 7591 DCR, and mandatory PKCE S256 (zero `send_email` / `draft.send` tools) |
+| **43-Tool OAuth 2.1 Remote MCP** | Streamable HTTP `/mcp` with RFC 9728/8414 discovery, RFC 7591 DCR, and mandatory PKCE S256 (zero `send_email` / `draft.send` tools) |
 | **Interactive `npm run setup` CLI** | Pure Node 24+ 6-step guided Cloudflare Workers + D1 onboarding (`scripts/setup.mjs`, supports `--check` and `--dry-run`) |
-| **Zoho Mail (Optional, Honest Status)** | **Chat-only** (`zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft`, strictly `mode: 'draft'`). Requires manual `ZOHO_CLIENT_ID` / `ZOHO_CLIENT_SECRET` setup; **not** in `/mcp` or background cron; **unverified live** |
+| **Zoho Mail Full Parity (`v4.3.0`)** | Multi-region OAuth linking, background cron sync, Ask AI & Remote `/mcp` read/draft tools (`zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft`), and human-confirmed send with durable pending lock & `bodyHash` check *(requires manual `ZOHO_CLIENT_ID`/`ZOHO_CLIENT_SECRET`; mocked-fetch tested in CI)* |
 
 ---
 
@@ -156,7 +156,7 @@ Under **Schedule** (`routine.save` / `routine.runNow` / `routine.delete`), autom
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v4.3.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
+OrbitDesk **`v4.4.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
 
 ### Desktop Gallery (`1440×900` — Haven v4.0)
 
@@ -336,6 +336,7 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 - **Core tools (21):** `orbitdesk_workspace_summary`, `orbitdesk_list_accounts`, `orbitdesk_plan_connection`, `orbitdesk_list_tasks`, `orbitdesk_get_task`, `orbitdesk_create_task`, `orbitdesk_update_task`, `orbitdesk_complete_task`, `orbitdesk_categorize_task`, `orbitdesk_list_sources`, `orbitdesk_list_calendars`, `orbitdesk_add_to_calendar`, `orbitdesk_list_drafts`, `orbitdesk_create_reply_draft`, `orbitdesk_list_routes`, `orbitdesk_preview_route`, `orbitdesk_save_route`, `orbitdesk_list_activity`, `orbitdesk_sync_now`, `orbitdesk_run_agent`, `orbitdesk_update_settings`.
 - **Google Workspace tools (11):** `orbitdesk_list_google_tasklists`, `orbitdesk_list_google_tasks`, `orbitdesk_create_google_task`, `orbitdesk_complete_google_task`, `orbitdesk_search_drive`, `orbitdesk_read_doc`, `orbitdesk_create_doc`, `orbitdesk_read_sheet`, `orbitdesk_append_sheet_row`, `orbitdesk_search_contacts`, `orbitdesk_read_slides`.
 - **Live parity tools (8):** `gmail_list_live`, `gmail_read_live`, `gmail_read_attachment`, `classroom_list_live`, `calendar_list_events_live`, `calendar_upsert_event_live`, `schedule_task_list`, `schedule_task_create`.
+- **Zoho Mail tools (3):** `zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft` (read & draft-only on `/mcp`).
 - **Intentionally absent:** `send_email` / `draft.send` (human approval required inside OrbitDesk).
 
 ---
@@ -344,8 +345,8 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v4.3.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.3.0), `versionCode 17`):**
-   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.3.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+1. **Android APK ([`v4.4.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.0), `versionCode 18`):**
+   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
    - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`ORBITDESK_APP_LINK_HOST`**) alongside `orbitdesk://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
    - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `ORBITDESK_KEYSTORE_PASSWORD`, `ORBITDESK_KEY_ALIAS`, `ORBITDESK_KEY_PASSWORD` (plus optional repository variable **`ORBITDESK_APP_LINK_HOST`** for verified App Links).
    - *Note:* Web Push notifications are **not** supported inside the Android APK WebView — use the installed PWA for push alerts.
@@ -372,12 +373,17 @@ npm run test:browser # PASS — 11/11 specs, 65/65 Playwright tests
 
 | Document | Contents |
 | :--- | :--- |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 12-layer system architecture, Mermaid flow & sequence diagrams, and ADR-001 through ADR-007 |
+| [SECURITY.md](SECURITY.md) | Threat model, data boundaries, honest Security Control Matrix, and audit disclosure |
+| [docs/rpc-reference.md](docs/rpc-reference.md) | Authoritative reference for all Edge & `AppService` RPC commands and companion HTTP/SSE routes |
+| [DESIGN.md](DESIGN.md) | Haven v4.0 design system tokens, WCAG contrast floor, and spatial architecture |
+| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v4.4.0` |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Developer onboarding, local OAuth setup, test/a11y/Android/doc gates, and PR checklist |
 | [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) | ₹0 Cloudflare Workers + D1 setup, VAPID Web Push, Android App Links & MCP client configs |
 | [docs/user-guide.md](docs/user-guide.md) | Complete step-by-step end-user handbook (setup, 9 apps, AI agent, MCP, mobile, FAQ) |
 | [docs/ai-agent-design.md](docs/ai-agent-design.md) | BYOK AI architecture, prompt-injection boundaries, safety rules |
 | [docs/multi-account-and-mcp.md](docs/multi-account-and-mcp.md) | Multi-account OAuth guide, edu accounts, local stdio MCP & Antigravity plugin |
 | [docs/setup.md](docs/setup.md) | Google Cloud OAuth & Apps Script Properties setup |
-| [DESIGN.md](DESIGN.md) | Haven design system tokens |
 | [docs/gate5-record.md](docs/gate5-record.md) | Live Gate 5 verification evidence on Apps Script Version 7 |
 
 ---

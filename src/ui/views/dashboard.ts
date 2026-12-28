@@ -155,8 +155,7 @@ export function renderDashboardView(
         ctx.onRerender();
       },
       ctx.isBusy,
-      `day-pill ${activeKey === d.key ? 'active' : ''}`,
-      `${d.dayName} ${d.dayNum}`
+      `day-pill ${activeKey === d.key ? 'active' : ''}`
     );
     const dots = el('span', 'day-dots');
     d.dots.forEach(col => {
@@ -419,8 +418,7 @@ export function renderDashboardView(
       '',
       () => ctx.onNavigate(def.target),
       ctx.isBusy,
-      `ws-app-tile ${def.active ? 'active' : ''}`,
-      `${def.name}: ${def.mode}`
+      `ws-app-tile ${def.active ? 'active' : ''}`
     );
     const ico = el('div', `ws-app-icon ${def.tone}`);
     ico.append(icon(def.glyph, 16));

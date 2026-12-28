@@ -1,0 +1,125 @@
+# Changelog
+
+All notable changes to **OrbitDesk** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.4.0`.
+
+---
+
+## [4.4.0] — Engineering, Security & Experience Quality (In Progress)
+
+### Added
+- **Authoritative Documentation Suite:** Added [ARCHITECTURE.md](ARCHITECTURE.md) (12 architectural layers, Mermaid system/sequence diagrams, ADR-001 through ADR-007), [SECURITY.md](SECURITY.md) (threat model, data boundaries, honest Security Control Matrix), [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [docs/rpc-reference.md](docs/rpc-reference.md) covering every Edge and `AppService` RPC command.
+- **Automated Documentation Validation:** Added zero-dependency [scripts/check-docs.mjs](scripts/check-docs.mjs) and contract test [tests/contracts/docs-check.test.ts](tests/contracts/docs-check.test.ts) verifying local links, clean UTF-8 (zero mojibake), Haven v4.0 currency, and complete RPC command coverage.
+- **WCAG Accessibility & Quality Gates:** Automated `@axe-core/playwright` WCAG 2.1 A/AA verification across desktop/mobile and light/dark themes, plus CI `check:docs` enforcement.
+
+### Changed
+- **Haven v4.0 Design Reference:** Refreshed [DESIGN.md](DESIGN.md) to **Haven v4.0** matching exact CSS tokens in [src/ui/styles/01-tokens.css](src/ui/styles/01-tokens.css) and cleaned all UTF-8 typography.
+- **README Navigation:** Linked the authoritative documentation suite from [README.md](README.md) and aligned version/MCP tool references cleanly without altering screenshots.
+
+---
+
+## [4.3.0] — Zoho Mail Full Parity (`5a112e2`, Android `versionCode 17`)
+
+### Added
+- **Background Zoho Mail Sync:** Extended `syncTenantAsync()` to sync Zoho Mail inbox items into OrbitDesk tasks alongside Google accounts.
+- **Human-Confirmed Zoho Mail Send:** Added `sendZohoConfirmedMessageAsync()` wired into `executeConfirmedDraftSend()` with durable `pending` lock, exact version verification, and `bodyHash` validation.
+- **Ask AI Draft Cards & Remote MCP Parity:** `zoho_create_draft` persists local `ReplyDraft`s and emits `confirm_send_draft` approval cards; exposed 3 Zoho read/draft tools on Remote `/mcp` (**43 total tools**, zero autonomous send).
+
+---
+
+## [4.2.0] — 1-Click Cloudflare Deploy & Auto-Bootstrap (`7d01138`)
+
+### Added
+- **Zero-Terminal 1-Click Deploy:** Committed `wrangler.jsonc` and `.dev.vars.example` for Cloudflare's Deploy button.
+- **Auto-Bootstrap (`src/edge/bootstrap.ts`):** Infers `ORBITDESK_BASE_URL`, auto-provisions `ORBITDESK_MASTER_KEY` and ES256 VAPID keys into D1 `bootstrap_config` when secrets are absent, and atomically claims first-login ownership in `self_hosted` mode.
+- **Guided Setup Experience (`src/edge/routes/setup-page.ts`):** Added public `/setup` checklist page and `/api/setup/status` readiness endpoint, plus Option A (Shared Beta) + Option B (Self-Hosted) documentation.
+
+---
+
+## [4.1.0] — Hardening, Security Limits & Monolith Decomposition (`9dcaf9c`)
+
+### Changed
+- **Backend Modularization:** Split monolithic `src/edge/worker.ts` and `src/edge/oauth21.ts` into focused modules (`src/edge/agent/*`, `src/edge/oauth/*`, `src/edge/routes/*`, `src/edge/cron.ts`, `src/edge/sync.ts`, `src/edge/runtime.ts`, `src/edge/state-kinds.ts`).
+- **Frontend & Android Modularization:** Extracted UI views (`src/ui/views/*`), shared UI components (`src/ui/components/ai-catalog.ts`, `dom-helpers.ts`, `usage-ring.ts`), and Android helpers (`OAuthPkceHelper.java`, `OrbitDeskOriginUtils.java`, `VoicePermissionHelper.java`).
+- **Hardening & Tests:** Strengthened D1 batch preflight, expired-row GC, SWR selective loading, and security limits with dedicated test coverage (`d1-gc-batch.test.ts`, `swr-d1.test.ts`, `setup-cli.test.ts`).
+
+---
+
+## [4.0.0] — Haven v4.0 UI Overhaul & Pillar 8 Stability (`7641ea6`, `82e8a58`)
+
+### Added
+- **Haven v4.0 Visual System (`67.9 -> 95.8 / 100`):** Claude/Gemini rounded composer, `⌘K` / `Ctrl+K` Command Palette, compact `98px` Today briefing strip, 1-row `40px` mobile Ask AI sub-header (`57.8%` empty / `63.3%` active viewport height), mobile master-detail Drafts, chat-first mobile drawer with `56px` pinned footer, sleek `52px` desktop rail footer, human-readable `confirm_agent_action` KV cards, tone-aware `role="alert"` toasts, 7-step `rem` scale, and WCAG `>= 3:1` `--input-border`.
+- **Pillar 8 Stability Fixes:** `ALL_STATE_KINDS` + `projectFullState()` eliminating partial-state projection wipes; multi-round SSE `event: round_reset`; live `text/event-stream` passthrough in `src/edge/node-server.ts`.
+
+---
+
+## [3.2.1] — Verified HTTPS Android App Links (`09986f6`)
+
+### Added
+- **Verified HTTPS App Links:** Added `/.well-known/assetlinks.json`, `/oauth/android-callback` (`Cache-Control: no-store`, `Referrer-Policy: no-referrer` fallback handoff), and build-time `ORBITDESK_APP_LINK_HOST` alongside `orbitdesk://auth` fallback.
+
+---
+
+## [3.2.0] — Live Web Push VAPID Delivery (`ad515b2`, `e894b77`)
+
+### Added
+- **Pure WebCrypto Web Push (`src/edge/push-send.ts`):** RFC 8292 ES256 JWT signing + RFC 8291/8188 `aes128gcm` payload encryption, `scripts/generate-vapid.mjs`, `POST /api/push/test` (`10/hr`), automatic `404`/`410 Gone` subscription pruning, routine-completion alerts, and daily digest cron pushes.
+- **Offline-Safe Service Worker (`orbitdesk-shell-v5`):** Added `push` and same-origin `notificationclick` handlers.
+
+---
+
+## [3.1.0] — True LLM Token Streaming & Quarantine Reader (`87c707c`)
+
+### Added
+- **True Upstream SSE Token Streaming (`src/edge/ai-stream.ts`):** Live token-by-token streaming across Gemini, Anthropic, and OpenAI-compatible providers with `AbortController` stop button.
+- **Selective D1 Loading & SWR Cache:** Single-query kind-scoped D1 loads and client SWR caching.
+- **Dual-LLM Strict Quarantine Reader (`src/edge/agent/quarantine.ts`):** Opt-in tool-less quarantine pass defending against indirect prompt injection.
+- **Interactive Setup CLI & Android SDK 36 CI:** Added `scripts/setup.mjs` (`npm run setup`) and CI verification against Android API 36.
+
+---
+
+## [3.0.2] — Continuous Voice Dictation (`00f8095`)
+
+### Fixed
+- Upgraded on-device voice dictation to continuous tap-to-toggle speech recognition with 10-second silence auto-off and smart punctuation (`src/ui/components/voice-format.ts`).
+
+---
+
+## [3.0.1] — Android Mic Permissions & Compliance Polish (`a3b924a`)
+
+### Fixed
+- Added Android WebView microphone runtime permission handling, mobile layout polish, Sign-In `/privacy` & `/terms` legal links, upstream token revocation on account disconnect/delete, and quarantine boundary sanitization.
+
+---
+
+## [3.0.0] — Security Hardening, Compliance & Initial Zoho Mail (`62cb848`)
+
+### Added
+- **P0/P1/P2 Security Remediation:** Hardened OAuth 2.1, rate limits, human-only session boundaries, and 6 confirmation-gated external write tools.
+- **Compliance & Self-Service Deletion:** Added `/privacy`, `/terms`, and `DELETE /api/account` purging all 7 D1 tenant tables.
+- **Initial Zoho Mail Integration:** Added regional Zoho OAuth linking and chat-only read/draft tools.
+
+---
+
+## [2.5.0] — Haven v3.0 Design System (`5092da6`)
+
+### Changed
+- Introduced the calm Morning Mist / Deep Fjord Haven visual system (zero gradients, whisper shadows, semantic pastels) and shipped live Android session & layout fixes.
+
+---
+
+## [2.4.0] — Scheduled Routines & Weekly Spend Caps (`04dff45`)
+
+### Added
+- **Scheduled Agent Routines:** 6 frequencies (`once`, `hourly`, `daily`, `weekdays`, `weekly`, `monthly`) with IANA time zones and draft-only unattended safety.
+- **Atomic Weekly Paid Spend Cap:** Server-enforced INR/USD budget reservation, reconciliation, milestone alerts, and manual reset.
+- **Android & Auth Improvements:** 30-day Android refresh token support, Saved Servers dialog, explicit Sign Out, and Quiet Studio authentication screen.
+
+---
+
+## [2.3.1-hotfix] — Full-Body Summarization, AI Usage Meter & Hardening (`b013c77`, `e7d8ac0`, `366af08`)
+
+### Added
+- Full-body Gmail summarization (`gmail_read_live`), bounded safe attachment extraction (`gmail_read_attachment`), collapsed tool action traces, and AI Usage Meter (`ai.usage.get`).
+
+### Fixed
+- Preserved Gemini 3 `thoughtSignature`, sanitized `v1beta` tool schemas, added Gemini `502`/`503` Flash-Lite capacity fallback with sticky round model reuse, stopped Android `401` `clearSession` reload loops, and hardened Worker, OAuth, cron, WebView, and UI contrast.

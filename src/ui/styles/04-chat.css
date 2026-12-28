@@ -907,6 +907,37 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.stream-step-item {
+  display: inline-flex;
+  flex-direction: column;
+  max-width: 100%;
+}
+.stream-step-item[open] {
+  width: 100%;
+}
+.stream-step-summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+.stream-step-summary::-webkit-details-marker {
+  display: none;
+}
+.stream-step-raw {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-default);
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+}
+.stream-step-raw-tool {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
 .stream-trace-badge {
   font-family: var(--font-mono);
   font-size: 11px;
