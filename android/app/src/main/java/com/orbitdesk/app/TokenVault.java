@@ -37,6 +37,23 @@ final class TokenVault {
     static final String KEY_REFRESH_ENC = "refresh_token_enc";
     static final String KEY_REFRESH_IV = "refresh_token_iv";
 
+    static final String[] PKCE_STATE_KEYS = {
+            KEY_PKCE_VERIFIER,
+            KEY_PKCE_STATE,
+            KEY_PKCE_REDIRECT_URI
+    };
+
+    static final String[] STORED_TOKEN_KEYS = {
+            KEY_ACCESS_ENC,
+            KEY_ACCESS_IV,
+            KEY_ACCESS_EXPIRES_AT,
+            KEY_REFRESH_ENC,
+            KEY_REFRESH_IV,
+            KEY_PKCE_VERIFIER,
+            KEY_PKCE_STATE,
+            KEY_PKCE_REDIRECT_URI
+    };
+
     private static final String KEYSTORE_ALIAS = "orbitdesk_token_key_v1";
     static final long DEFAULT_ACCESS_TTL_SECONDS = 3600L;
     static final long REFRESH_LEAD_MS = 5L * 60L * 1000L;
@@ -209,11 +226,11 @@ final class TokenVault {
     }
 
     void clearPkceState() {
-        prefs.edit()
-                .remove(KEY_PKCE_VERIFIER)
-                .remove(KEY_PKCE_STATE)
-                .remove(KEY_PKCE_REDIRECT_URI)
-                .apply();
+        SharedPreferences.Editor editor = prefs.edit();
+        for (String key : PKCE_STATE_KEYS) {
+            editor.remove(key);
+        }
+        editor.apply();
     }
 
     // -------------------------------------------------------------------------
@@ -293,15 +310,11 @@ final class TokenVault {
      */
     void clearStoredTokens() {
         invalidateCache();
-        prefs.edit()
-                .remove(KEY_ACCESS_ENC)
-                .remove(KEY_ACCESS_IV)
-                .remove(KEY_ACCESS_EXPIRES_AT)
-                .remove(KEY_REFRESH_ENC)
-                .remove(KEY_REFRESH_IV)
-                .remove(KEY_PKCE_VERIFIER)
-                .remove(KEY_PKCE_STATE)
-                .apply();
+        SharedPreferences.Editor editor = prefs.edit();
+        for (String key : STORED_TOKEN_KEYS) {
+            editor.remove(key);
+        }
+        editor.apply();
     }
 
     // -------------------------------------------------------------------------

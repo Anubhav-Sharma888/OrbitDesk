@@ -15,6 +15,7 @@
 
 import { AppError, type Clock, type ConnectionView, type Ids } from '../shared/contracts.js';
 import { EdgeD1Store, randomToken } from '../edge/d1-store.js';
+import { checkRateLimit } from '../edge/oauth/crypto.js';
 import { authenticateMcpRequest } from '../edge/oauth21.js';
 import type { EdgeEnv, TenantContext } from '../edge/types.js';
 import {
@@ -54,9 +55,72 @@ export {
 };
 
 export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
-export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '4.0.0' };
+export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '4.1.0' };
 const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_BATCH_SIZE = 20;
+const MCP_RATE_LIMIT_MAX = 120;
+const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
+
+// Selective D1 record kinds per MCP tool (null => full tenant load for broad snapshots / agent).
+const MCP_TOOL_RECORD_KINDS: Record<string, readonly string[] | null> = {
+ orbitdesk_workspace_summary: null,
+ orbitdesk_run_agent: null,
+ orbitdesk_list_accounts: ['edge_connections'],
+ orbitdesk_plan_connection: [],
+ orbitdesk_list_tasks: ['tasks', 'category_rules'],
+ orbitdesk_get_task: ['tasks', 'sources'],
+ orbitdesk_create_task: ['tasks', 'category_rules', 'settings'],
+ orbitdesk_update_task: ['tasks', 'category_rules', 'task-controls'],
+ orbitdesk_complete_task: ['tasks', 'category_rules', 'task-controls'],
+ orbitdesk_categorize_task: ['tasks', 'category_rules', 'task-controls'],
+ orbitdesk_list_sources: ['sources'],
+ orbitdesk_list_calendars: ['calendars'],
+ orbitdesk_add_to_calendar: ['calendars', 'tasks', 'task-controls', 'settings', 'edge_connections'],
+ orbitdesk_list_drafts: ['drafts'],
+ orbitdesk_create_reply_draft: ['sources', 'drafts', 'edge_connections'],
+ orbitdesk_list_routes: ['routes', 'category_rules'],
+ orbitdesk_preview_route: ['routes', 'tasks', 'calendars', 'settings', 'edge_connections', 'category_rules'],
+ orbitdesk_save_route: ['routes', 'calendars', 'edge_connections', 'settings'],
+ orbitdesk_list_activity: ['activity'],
+ orbitdesk_sync_now: ['edge_connections', 'tasks', 'task-controls', 'sources', 'calendars', 'category_rules', 'settings'],
+ orbitdesk_update_settings: ['settings'],
+ orbitdesk_list_google_tasklists: ['edge_connections'],
+ orbitdesk_list_google_tasks: ['edge_connections'],
+ orbitdesk_create_google_task: ['edge_connections'],
+ orbitdesk_complete_google_task: ['edge_connections'],
+ orbitdesk_search_drive: ['edge_connections'],
+ orbitdesk_read_doc: ['edge_connections'],
+ orbitdesk_create_doc: ['edge_connections'],
+ orbitdesk_read_sheet: ['edge_connections'],
+ orbitdesk_append_sheet_row: ['edge_connections'],
+ orbitdesk_search_contacts: ['edge_connections'],
+ orbitdesk_read_slides: ['edge_connections'],
+ gmail_list_live: ['edge_connections'],
+ gmail_read_live: ['edge_connections'],
+ gmail_read_attachment: ['edge_connections'],
+ classroom_list_live: ['edge_connections'],
+ calendar_list_events_live: ['edge_connections'],
+ calendar_upsert_event_live: ['edge_connections', 'calendars', 'settings'],
+ schedule_task_list: ['routines'],
+ schedule_task_create: ['edge_connections', 'routines', 'settings']
+};
+
+const MCP_RESOURCE_RECORD_KINDS: Record<string, readonly string[] | null> = {
+ 'orbitdesk://workspace/summary': ['tasks', 'sources', 'calendars', 'drafts', 'routes', 'edge_connections', 'settings'],
+ 'orbitdesk://workspace/accounts': ['edge_connections']
+};
+
+async function loadMcpStore(
+ env: EdgeEnv,
+ tenantId: string,
+ kinds: readonly string[] | null | undefined,
+ clock: Clock
+): Promise<EdgeD1Store> {
+ if (Array.isArray(kinds)) {
+  return EdgeD1Store.loadKinds(env.DB, tenantId, kinds, clock);
+ }
+ return EdgeD1Store.load(env.DB, tenantId, clock);
+}
 
 export interface RemoteMcpOptions {
  fetchImpl?: typeof fetch;
@@ -210,7 +274,7 @@ async function handleSingleRpc(
   const clock: Clock = { now: () => nowMs, iso: () => iso };
   const ids = createEdgeIds();
   const t0 = performance.now();
-  const store = await EdgeD1Store.load(env.DB, tenant.tenantId, clock);
+  const store = await loadMcpStore(env, tenant.tenantId, MCP_TOOL_RECORD_KINDS[name], clock);
   const t1 = performance.now();
   const ctx: ToolContext = {
    env,
@@ -265,7 +329,7 @@ async function handleSingleRpc(
   }
   const uri = typeof params.uri === 'string' ? params.uri : '';
   const clock: Clock = { now: () => nowMs, iso: () => iso };
-  const store = await EdgeD1Store.load(env.DB, tenant.tenantId, clock);
+  const store = await loadMcpStore(env, tenant.tenantId, MCP_RESOURCE_RECORD_KINDS[uri], clock);
   const ctx: ToolContext = {
    env,
    tenant,
@@ -359,6 +423,20 @@ export async function handleRemoteMcp(
   tenant = auth.tenant;
  }
 
+ const rl = await checkRateLimit(env, `mcp:${tenant.tenantId}`, MCP_RATE_LIMIT_MAX, MCP_RATE_LIMIT_WINDOW_MS, nowMs);
+ if (!rl.allowed) {
+  return new Response(
+   JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Rate limit exceeded. Try again later.' } }),
+   {
+    status: 429,
+    headers: mcpSecurityHeaders({
+     'Content-Type': 'application/json; charset=utf-8',
+     'Retry-After': String(rl.retryAfterSeconds)
+    })
+   }
+  );
+ }
+
  if (method === 'GET') {
   return new Response(JSON.stringify({ error: 'SSE streaming is not enabled; use POST /mcp with JSON-RPC 2.0.' }), {
    status: 405,
@@ -389,6 +467,36 @@ export async function handleRemoteMcp(
    JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
    { status: 400, headers: mcpSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }) }
   );
+ }
+
+ const headerSessionId = (request.headers.get('mcp-session-id') ?? '').trim();
+ const isInitializeOnly = Array.isArray(parsed)
+  ? parsed.length > 0 && parsed.every(item => item && typeof item === 'object' && !Array.isArray(item) && (item as { method?: unknown }).method === 'initialize')
+  : Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { method?: unknown }).method === 'initialize');
+
+ if (headerSessionId && !isInitializeOnly) {
+  const sessionRow = await env.DB.prepare(
+   'SELECT session_id, tenant_id, expires_at FROM mcp_sessions WHERE session_id = ? AND tenant_id = ? AND expires_at > ?'
+  )
+   .bind(headerSessionId, tenant.tenantId, nowMs)
+   .first<{ session_id: string; tenant_id: string; expires_at: number }>();
+  if (!sessionRow) {
+   const rpcId =
+    !Array.isArray(parsed) && parsed && typeof parsed === 'object' && 'id' in parsed
+     ? ((parsed as { id?: string | number | null }).id ?? null)
+     : null;
+   return new Response(
+    JSON.stringify({
+     jsonrpc: '2.0',
+     id: rpcId,
+     error: { code: -32001, message: 'Invalid or expired MCP session.' }
+    }),
+    { status: 404, headers: mcpSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8' }) }
+   );
+  }
+  await env.DB.prepare('UPDATE mcp_sessions SET last_seen_at = ? WHERE session_id = ? AND tenant_id = ?')
+   .bind(new Date(nowMs).toISOString(), headerSessionId, tenant.tenantId)
+   .run();
  }
 
  if (Array.isArray(parsed)) {

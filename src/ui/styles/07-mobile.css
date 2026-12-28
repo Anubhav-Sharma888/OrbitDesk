@@ -320,10 +320,15 @@
   }
   .starter-chips {
     flex-wrap: nowrap;
+    gap: 8px;
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     scroll-snap-type: x proximity;
-    padding: 0 28px 0 0;
+    scroll-padding-inline: 2px;
+    padding: 2px 44px 2px 2px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), rgba(0, 0, 0, 0.45) calc(100% - 24px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 56px), rgba(0, 0, 0, 0.45) calc(100% - 24px), transparent 100%);
   }
   .starter-chips::-webkit-scrollbar {
     display: none;
@@ -331,7 +336,8 @@
   .starter-chip {
     white-space: nowrap;
     flex-shrink: 0;
-    padding: 8px 13px;
+    scroll-snap-align: start;
+    padding: 8px 14px;
     font-size: 12.5px;
   }
   .chat-compose {
@@ -401,6 +407,28 @@
     min-height: 44px;
     width: auto;
     align-self: flex-start;
+  }
+  .account-card-head {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 11px;
+    row-gap: 6px;
+  }
+  .account-card-head > .acc-orb {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .account-card-meta {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .account-card-head > .badge {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+    flex-shrink: 0;
   }
 
   /* 44px WCAG 2.5.8 Touch Target Floor */
@@ -642,6 +670,13 @@
   background: var(--ai-bg);
   color: var(--ai-fg);
   border: 1px solid var(--ai-line);
+}
+.account-email {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
 }
 .account-card.zoho-account-card {
   border-color: var(--ai-line);

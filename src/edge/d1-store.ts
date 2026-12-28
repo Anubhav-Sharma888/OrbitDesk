@@ -413,6 +413,41 @@ export class EdgeD1Store implements RecordStore {
   }
 
   const BATCH_CHUNK_SIZE = 50;
+  // For multi-chunk (>50-row) flushes, preflight ALL pending versions via SELECT before committing
+  // chunk 1 so a conflict in a later chunk fails cleanly without partially committing earlier chunks.
+  if (statements.length > BATCH_CHUNK_SIZE) {
+   const affectedKinds = [...new Set(ops.map(op => op.kind))];
+   const liveVersions = new Map<string, number>();
+   const KIND_CHUNK_SIZE = 90;
+   for (let offset = 0; offset < affectedKinds.length; offset += KIND_CHUNK_SIZE) {
+    const kindChunk = affectedKinds.slice(offset, offset + KIND_CHUNK_SIZE);
+    const placeholders = kindChunk.map(() => '?').join(', ');
+    const preflightRes = await this.db
+     .prepare(`SELECT kind, id, version FROM records WHERE tenant_id = ? AND kind IN (${placeholders})`)
+     .bind(this.tenantId, ...kindChunk)
+     .all<{ kind: string; id: string; version: number }>();
+    for (const r of preflightRes.results ?? []) {
+     liveVersions.set(recordKey(r.kind, r.id), r.version);
+    }
+   }
+   for (const op of ops) {
+    const key = recordKey(op.kind, op.id);
+    const live = liveVersions.get(key);
+    if (op.type === 'insert') {
+     if (live !== undefined) {
+      throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
+     }
+    } else {
+     const baseline = this.baselineVersions.get(key);
+     if (live === undefined || live !== baseline) {
+      throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
+     }
+    }
+   }
+  }
+
+  let committedWritten = 0;
+  let committedDeleted = 0;
   try {
    for (let offset = 0; offset < statements.length; offset += BATCH_CHUNK_SIZE) {
     const chunkOps = ops.slice(offset, offset + BATCH_CHUNK_SIZE);
@@ -424,8 +459,24 @@ export class EdgeD1Store implements RecordStore {
       throw new AppError('VERSION_CONFLICT', 'This item changed on another device');
      }
     }
+    // Chunk committed durably in D1: immediately advance baselines and clear its dirty flags
+    // so a failure in a later chunk never leaves committed rows with stale baselines on retry.
+    for (const op of chunkOps) {
+     const key = recordKey(op.kind, op.id);
+     if (op.nextVersion === null) {
+      this.baselineVersions.delete(key);
+      committedDeleted++;
+     } else {
+      this.baselineVersions.set(key, op.nextVersion);
+      committedWritten++;
+     }
+     this.dirtyKeys.delete(key);
+    }
    }
   } catch (error) {
+   this._metrics.writtenRows += committedWritten;
+   this._metrics.deletedRows += committedDeleted;
+   this._metrics.flushMs = Math.round((nowMs() - start) * 100) / 100;
    if (error instanceof AppError) throw error;
    const message = error instanceof Error ? error.message : '';
    if (/UNIQUE constraint/i.test(message)) {
@@ -434,14 +485,6 @@ export class EdgeD1Store implements RecordStore {
    throw error;
   }
 
-  for (const op of ops) {
-   const key = recordKey(op.kind, op.id);
-   if (op.nextVersion === null) {
-    this.baselineVersions.delete(key);
-   } else {
-    this.baselineVersions.set(key, op.nextVersion);
-   }
-  }
   this.dirtyKeys.clear();
   this._metrics.writtenRows += written;
   this._metrics.deletedRows += deleted;

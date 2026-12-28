@@ -277,4 +277,30 @@ public class OrbitDeskUnitTest {
         assertFalse(MainActivity.isAuthCallbackUrl("https://orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", ""));
         assertFalse(MainActivity.isAuthCallbackUrl("https://user:pass@orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", host));
     }
+
+    // -------------------------------------------------------------------------
+    // TokenVault cleared key sets
+    // -------------------------------------------------------------------------
+
+    @Test
+    public void tokenVault_clearKeysIncludePkceRedirectAndPreserveAppSettings() {
+        List<String> pkceKeys = Arrays.asList(TokenVault.PKCE_STATE_KEYS);
+        List<String> clearKeys = Arrays.asList(TokenVault.STORED_TOKEN_KEYS);
+
+        assertTrue(pkceKeys.contains(TokenVault.KEY_PKCE_VERIFIER));
+        assertTrue(pkceKeys.contains(TokenVault.KEY_PKCE_STATE));
+        assertTrue(pkceKeys.contains(TokenVault.KEY_PKCE_REDIRECT_URI));
+
+        assertTrue(clearKeys.containsAll(pkceKeys));
+        assertTrue(clearKeys.contains(TokenVault.KEY_ACCESS_ENC));
+        assertTrue(clearKeys.contains(TokenVault.KEY_ACCESS_IV));
+        assertTrue(clearKeys.contains(TokenVault.KEY_ACCESS_EXPIRES_AT));
+        assertTrue(clearKeys.contains(TokenVault.KEY_REFRESH_ENC));
+        assertTrue(clearKeys.contains(TokenVault.KEY_REFRESH_IV));
+
+        // Server selection and theme preference must survive sign-out / token clear
+        assertFalse(clearKeys.contains(TokenVault.KEY_SERVER_URL));
+        assertFalse(clearKeys.contains(TokenVault.KEY_SAVED_SERVERS));
+        assertFalse(clearKeys.contains(TokenVault.KEY_THEME_MODE));
+    }
 }

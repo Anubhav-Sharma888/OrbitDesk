@@ -13,6 +13,7 @@ await mkdir(outDir, { recursive: true });
 const demoBuild = await build({
   entryPoints: [resolve(root, 'src/app/demo-backend.ts')],
   bundle: true,
+  minify: true,
   format: 'iife',
   globalName: 'OrbitDeskDemo',
   platform: 'browser',
@@ -27,6 +28,7 @@ const demoBuild = await build({
 const uiBuild = await build({
   entryPoints: [resolve(root, 'src/ui/main.ts')],
   bundle: true,
+  minify: true,
   format: 'iife',
   platform: 'browser',
   target: 'es2020',
@@ -37,6 +39,7 @@ const uiBuild = await build({
 const cssBuild = await build({
   entryPoints: [resolve(root, 'src/ui/styles.css')],
   bundle: true,
+  minify: true,
   write: false,
   logLevel: 'silent',
 });

@@ -1,22 +1,16 @@
 import {
   AppError,
-  type Activity,
-  type AiBillingTier,
-  type AiKeyPoolEntryMeta,
-  type AiProviderId,
-  type AiProviderStatusItem,
-  type AiStatus,
   type AgentPendingAction,
   type AgentToolTrace,
+  type AiBillingTier,
+  type AiProviderId,
   type AiUsage,
   type CalendarView,
   type ChatMessage,
   type Clock,
-  type Codec,
   type Command,
   type ConnectionView,
   type Conversation,
-  type HttpPort,
   type Ids,
   type ReplyDraft,
   type RpcResponse,
@@ -30,13 +24,9 @@ import { AppService } from '../app/service.js';
 import {
   AI_MODEL_PATTERN,
   PROVIDER_CATALOG,
-  PROVIDER_IDS,
   isAiProviderId,
-  isRetryableQuotaError,
-  parseApiKeyPool,
   validateCustomBaseUrl,
   type AiMessage,
-  type AiToolDefinition,
   type AiTurnResponse,
 } from '../ai/provider.js';
 import { TaskService } from '../tasks/task-service.js';
@@ -46,20 +36,9 @@ import { sourceKey } from '../tasks/correlate.js';
 import { proposalSchema } from '../ai/proposals.js';
 import { safeHttpsLink, type CalendarTime } from '../providers/google-calendar.js';
 import { MAX_RAW_ATTACHMENT_BYTES } from './attachments.js';
+import { EdgeD1Store, EdgeSecretVault } from './d1-store.js';
 import {
-  EdgeD1Store,
-  EdgeSecretVault,
-  base64UrlDecode,
-  base64UrlEncode,
-  randomToken,
-  sha256Hex,
-} from './d1-store.js';
-import { streamUniversalAiAsync } from './ai-stream.js';
-import {
-  callUniversalAiAsync,
   createGmailDraftAsync,
-  deleteGmailDraftAsync,
-  getGmailDraftAsync,
   listCalendarEventsLiveAsync,
   listCalendarsAsync,
   listClassroomLiveAsync,
@@ -68,15 +47,9 @@ import {
   readGmailAttachmentAsync,
   readGmailMessageLiveAsync,
   revokeGoogleTokenAsync,
-  sendGmailReplyAsync,
-  syncClassroomAsync,
-  syncGmailAsync,
   upsertCalendarEventAsync,
 } from './google-async.js';
 import {
-  ANDROID_CLIENT_ID,
-  authenticateBearerToken,
-  authenticateSessionCookie,
   clearSessionCookieHeader,
   createEdgeSecretVault,
   createLinkAuthUrl,
@@ -85,7 +58,6 @@ import {
   handleOAuthRequest,
   isSameOriginPost,
   revokeRequestAuth,
-  timingSafeEqual,
   type OAuthHandlerOptions,
   type ZohoGrantRecord,
 } from './oauth21.js';
@@ -95,20 +67,16 @@ import {
   readZohoMessageLiveAsync,
   revokeZohoTokenAsync,
 } from './zoho-async.js';
-import { pruneExpiredEdgeRows, type PruneExpiredEdgeRowsResult } from './gc.js';
 import { compactConversationMessages } from './compaction.js';
 import {
   loadTenantAiKeyMap,
   removeTenantAiKey,
   saveTenantAiKey,
-  scrubSecretList,
-  type StoredTenantAiKeyRecord,
 } from './ai-keys.js';
 import {
   ROUTINES_KIND,
   computeNextRoutineRunIso,
   deleteRoutine,
-  isRoutineDue,
   listRoutines,
   localDateKeyAndClock,
   recordRoutineOutcome,
@@ -123,9 +91,6 @@ import {
   assertWithinWeeklySpendCap,
   buildAiUsageSummary,
   dismissSpendAlerts,
-  formatCurrencyAmount,
-  reconcileWeeklySpendCap,
-  reserveWeeklySpendCap,
   resetWeeklySpend,
   saveAiUsageBudget,
 } from './ai-usage.js';
@@ -136,652 +101,85 @@ import {
   EXTERNAL_WRITE_TOOL_NAMES,
   WORKSPACE_TOOL_NAMES,
 } from './agent/prompt.js';
-import { isValidZohoRegion } from '../providers/zoho-mail.js';
 import {
   buildQuarantineDigestRequest,
   redactQuarantineSecrets,
   stripControlAndBoundaryMarkers,
 } from './agent/quarantine.js';
-import { deleteTenantData } from './routes/compliance.js';
-import {
-  handleStaticRoute,
-  jsonResp,
-  securityHeaders,
-  syncHexHash,
-} from './routes/static.js';
-import {
-  PUSH_SUBS_KIND,
-  listPushSubscriptions,
-  removePushSubscription,
-  savePushSubscription,
-} from './push.js';
-import { getVapidConfig, sendPushToTenant } from './push-send.js';
+import { handleStaticRoute, jsonResp } from './routes/static.js';
 import { checkRateLimit } from './oauth/crypto.js';
+import {
+  ALL_STATE_KINDS,
+  LIGHTWEIGHT_NO_STATE_RPC_COMMANDS,
+  PENDING_ACTIONS_KIND,
+  SESSION_ONLY_RPC_COMMANDS,
+  kindsForRpcCommand,
+} from './state-kinds.js';
+import {
+  addActivity,
+  disabledSyncHttp,
+  edgeCodec,
+  edgeIds,
+  formatServerTiming,
+  isFirstPartyHumanAuth,
+  nowClock,
+  readJsonLimited,
+  readSettingsFromStore,
+  resolveSessionAuth,
+  type EdgeWorkerOptions,
+  type ExecutionContextLike,
+  type ScheduledEventLike,
+} from './runtime.js';
+import {
+  buildAiKeyMeta,
+  buildAiStatus,
+  callWorkerAiWithFailover,
+  envGet,
+  resolveEffectiveProvider,
+  scrubKey,
+  sumAiUsage,
+  type TenantAiKeyMap,
+} from './agent/ai-provider.js';
+import { EDGE_AGENT_TOOLS } from './agent/tool-schemas.js';
+import {
+  GMAIL_COMPOSE_SCOPE,
+  MAX_AGENT_ROUNDS,
+  MAX_AGENT_SUBREQUESTS,
+  STRICT_QUARANTINE_BLOCKED_NOTE,
+  UNSUBMITTED_CLASSROOM_STATES,
+  buildPendingActionMeta,
+  draftBodyNeedsCuration,
+  ensureRoutineConversation,
+  isMultimodalSupportedForAttachment,
+  isTaskInScope,
+  normalizeCalendarTimeInput,
+  sanitizeUntrustedSnippet,
+  sanitizeUntrustedText,
+  syncPendingActionCardInMessages,
+  type StoredPendingAgentAction,
+} from './agent/helpers.js';
+import { syncTenantAsync } from './sync.js';
+import {
+  executeConfirmedDraftSend,
+  handleConfirmedDraftSendRoute,
+} from './routes/send-routes.js';
+import { handleAgentStream } from './routes/agent-stream.js';
+import { handleAccountDeleteRoute } from './routes/account-routes.js';
+import {
+  handlePushStatusRoute,
+  handlePushSubscribeRoute,
+  handlePushTestRoute,
+  handlePushUnsubscribeRoute,
+} from './routes/push-routes.js';
+import { runEdgeScheduled, type EdgeScheduledResult } from './cron.js';
 import type { EdgeEnv, GoogleGrantRecord, TenantContext } from './types.js';
 
-export { buildQuarantineDigestRequest };
+export { buildQuarantineDigestRequest, ALL_STATE_KINDS, kindsForRpcCommand };
+export type { EdgeWorkerOptions, ExecutionContextLike, ScheduledEventLike };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '4.0.0';
-const MAX_RPC_BODY_BYTES = 1_048_576; // 1 MiB
-const ACCOUNT_DELETE_REVOKE_TIMEOUT_MS = 4000;
-const MAX_CRON_TENANTS = 25;
-const MAX_CRON_SUBREQUESTS = 45;
-const CRON_TENANT_CURSOR_KEY = 'cron:tenant_cursor';
-const MAX_AGENT_ROUNDS = 6;
-const MAX_AGENT_SUBREQUESTS = 35;
-const GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
-const UNSUBMITTED_CLASSROOM_STATES = new Set<'NEW' | 'CREATED' | 'RECLAIMED_BY_STUDENT'>([
-  'NEW',
-  'CREATED',
-  'RECLAIMED_BY_STUDENT',
-]);
-
-export interface EdgeWorkerOptions extends OAuthHandlerOptions {
-  uiHtml?: string;
-}
-
-export interface ExecutionContextLike {
-  waitUntil?(promise: Promise<unknown>): void;
-  passThroughOnException?(): void;
-}
-
-export interface ScheduledEventLike {
-  cron?: string;
-  scheduledTime?: number;
-}
-
-function nowClock(nowFn: () => number): Clock {
-  return {
-    now: nowFn,
-    iso: () => new Date(nowFn()).toISOString(),
-  };
-}
-
-function edgeIds(): Ids {
-  return {
-    next: () => randomToken(16),
-    hash: syncHexHash,
-  };
-}
-
-const edgeCodec: Codec = {
-  encodeBase64Url: (value: string) => base64UrlEncode(new TextEncoder().encode(value)),
-  decodeBase64Url: (value: string) => new TextDecoder().decode(base64UrlDecode(value)),
-  encodeBase64: (value: string) => {
-    const bytes = new TextEncoder().encode(value);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-  },
-};
-
-const disabledSyncHttp: HttpPort = {
-  fetch: () => {
-    throw new AppError('EDGE_ASYNC_REQUIRED', 'Synchronous HTTP is unavailable on edge Workers; use async edge handlers.');
-  },
-};
-
-function sanitizeUntrustedText(sourceLabel: string, value: string): string {
-  const raw = String(value ?? '');
-  if (!raw.trim()) return '';
-  return buildQuarantineDigestRequest(sourceLabel, raw).userContent;
-}
-
-function sanitizeUntrustedSnippet(value: string): string {
-  const raw = String(value ?? '');
-  if (!raw) return '';
-  return redactQuarantineSecrets(stripControlAndBoundaryMarkers(raw));
-}
-
-async function revokeWithTimeout(
-  fetchImpl: typeof fetch,
-  timeoutMs: number,
-  run: (boundedFetch: typeof fetch) => Promise<unknown>
-): Promise<void> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      reject(new Error('Token revoke timed out'));
-    }, timeoutMs);
-  });
-  const boundedFetch: typeof fetch = (input, init) => {
-    const mergedInit: RequestInit = init
-      ? { ...init, signal: init.signal ?? controller.signal }
-      : { signal: controller.signal };
-    return fetchImpl(input, mergedInit);
-  };
-  try {
-    await Promise.race([run(boundedFetch), timeoutPromise]);
-  } catch {
-    // Best-effort upstream revocation; account deletion must always proceed.
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-function draftBodyNeedsCuration(body: string): boolean {
-  const trimmed = body.trim();
-  if (trimmed.length < 20) return true;
-  const words = trimmed.split(/\s+/).filter(Boolean);
-  if (words.length < 5) return true;
-  const nonEmptyLines = trimmed
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(Boolean);
-  if (nonEmptyLines.length > 0 && nonEmptyLines.every(l => /^(?:[-*•]|\d+[.)])\s+/.test(l))) {
-    return true;
-  }
-  return false;
-}
-
-function formatServerTiming(d1LoadMs: number, appMs: number, d1FlushMs: number): string {
-  const f = (n: number) => Math.max(0, n).toFixed(2);
-  return `d1-load;dur=${f(d1LoadMs)}, app;dur=${f(appMs)}, d1-flush;dur=${f(d1FlushMs)}`;
-}
-
-function envGet(env: EdgeEnv, key: string): string | undefined {
-  const val = (env as unknown as Record<string, unknown>)[key];
-  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
-}
-
-function safeCustomBaseUrl(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  try {
-    return validateCustomBaseUrl(raw);
-  } catch {
-    return undefined;
-  }
-}
-
-interface ResolvedEnvProvider {
-  id: AiProviderId;
-  apiKeys: string[];
-  baseUrl?: string;
-  modelProp?: string;
-  tierProp?: string;
-  freePlanConfirmed: boolean;
-  paygConfirmed: boolean;
-}
-
-function resolveEnvProviderKey(env: EdgeEnv, id: AiProviderId): ResolvedEnvProvider {
-  const meta = PROVIDER_CATALOG[id];
-  const prefix = id === 'custom' ? 'AI' : id.toUpperCase();
-  const unifiedAllowed = id === 'custom' || envGet(env, 'AI_PROVIDER') === id;
-  const single = id === 'custom' ? undefined : envGet(env, meta.keyProperty);
-  const csv = id === 'custom' ? undefined : envGet(env, `${prefix}_API_KEYS`);
-  const numbered = [envGet(env, `${prefix}_API_KEY_2`), envGet(env, `${prefix}_API_KEY_3`)];
-  const uSingle = unifiedAllowed ? envGet(env, 'AI_API_KEY') : undefined;
-  const uCsv = unifiedAllowed ? envGet(env, 'AI_API_KEYS') : undefined;
-  const uNum = unifiedAllowed ? [envGet(env, 'AI_API_KEY_2'), envGet(env, 'AI_API_KEY_3')] : [];
-  const apiKeys = parseApiKeyPool(single ?? uSingle, csv ?? uCsv, [...numbered, ...uNum]);
-  const baseUrl = id === 'custom' ? safeCustomBaseUrl(envGet(env, 'AI_BASE_URL')) : undefined;
-  const modelProp = envGet(env, `${prefix}_MODEL`) ?? (unifiedAllowed ? envGet(env, 'AI_MODEL') : undefined);
-  const tierProp = envGet(env, `${prefix}_BILLING_TIER`) ?? (unifiedAllowed ? envGet(env, 'AI_BILLING_TIER') : undefined);
-  const freePlanConfirmed =
-    envGet(env, `${prefix}_FREE_PLAN_CONFIRMED`) === 'true' ||
-    (unifiedAllowed && envGet(env, 'AI_FREE_PLAN_CONFIRMED') === 'true');
-  const paygConfirmed =
-    envGet(env, `${prefix}_PAYG_CONFIRMED`) === 'true' ||
-    (unifiedAllowed && envGet(env, 'AI_PAYG_CONFIRMED') === 'true');
-  return { id, apiKeys, baseUrl, modelProp, tierProp, freePlanConfirmed, paygConfirmed };
-}
-
-type TenantAiKeyMap = Partial<Record<AiProviderId, StoredTenantAiKeyRecord>>;
-
-interface ResolvedEffectiveProvider extends ResolvedEnvProvider {
-  source: 'user_vault' | 'server_env' | 'none';
-  updatedAt?: string;
-}
-
-function isServerEnvAiAllowed(env: EdgeEnv, tenantEmail?: string): boolean {
-  if (env.ORBITDESK_MODE !== 'beta_multi_tenant') return true;
-  if (!tenantEmail) return true;
-  const owner = envGet(env, 'OWNER_EMAIL');
-  if (!owner) return false;
-  return tenantEmail.trim().toLowerCase() === owner.toLowerCase();
-}
-
-function resolveEffectiveProvider(
-  env: EdgeEnv,
-  id: AiProviderId,
-  tenantAiKeys?: TenantAiKeyMap,
-  tenantEmail?: string
-): ResolvedEffectiveProvider {
-  const vaultRecord = tenantAiKeys?.[id];
-  if (vaultRecord && vaultRecord.apiKeys.length > 0) {
-    return {
-      id,
-      apiKeys: vaultRecord.apiKeys,
-      baseUrl: vaultRecord.baseUrl,
-      modelProp: vaultRecord.model,
-      tierProp: vaultRecord.tier,
-      freePlanConfirmed: vaultRecord.freePlanConfirmed,
-      paygConfirmed: vaultRecord.paygConfirmed,
-      source: 'user_vault',
-      updatedAt: vaultRecord.updatedAt,
-    };
-  }
-  if (!isServerEnvAiAllowed(env, tenantEmail)) {
-    return {
-      id,
-      apiKeys: [],
-      baseUrl: undefined,
-      modelProp: undefined,
-      tierProp: undefined,
-      freePlanConfirmed: false,
-      paygConfirmed: false,
-      source: 'none',
-    };
-  }
-  const envInfo = resolveEnvProviderKey(env, id);
-  return {
-    ...envInfo,
-    source: envInfo.apiKeys.length > 0 ? 'server_env' : 'none',
-  };
-}
-
-function scrubKey(text: string, env: EdgeEnv, tenantAiKeys?: TenantAiKeyMap): string {
-  const secretKeys = new Set<string>([
-    env.GOOGLE_CLIENT_SECRET,
-    env.ZOHO_CLIENT_SECRET,
-    env.ORBITDESK_MASTER_KEY,
-    env.VAPID_PRIVATE_KEY,
-  ].filter((v): v is string => typeof v === 'string' && v.length >= 6));
-  for (const id of PROVIDER_IDS) {
-    for (const k of resolveEnvProviderKey(env, id).apiKeys) {
-      if (k.length >= 6) secretKeys.add(k);
-    }
-    const vaultKeys = tenantAiKeys?.[id]?.apiKeys;
-    if (vaultKeys) {
-      for (const k of vaultKeys) {
-        if (k.length >= 6) secretKeys.add(k);
-      }
-    }
-  }
-  return scrubSecretList(text, secretKeys);
-}
-
-function buildAiKeyMeta(
-  env: EdgeEnv,
-  tenantAiKeys?: TenantAiKeyMap,
-  tenantEmail?: string
-): AiKeyPoolEntryMeta[] {
-  return PROVIDER_IDS.map(id => {
-    const meta = PROVIDER_CATALOG[id];
-    const info = resolveEffectiveProvider(env, id, tenantAiKeys, tenantEmail);
-    const tier: AiBillingTier =
-      info.tierProp === 'byok_payg'
-        ? 'byok_payg'
-        : info.tierProp === 'free'
-          ? 'free'
-          : meta.supportsFreeTier
-            ? 'free'
-            : 'byok_payg';
-    const tierConfirmed = tier === 'byok_payg' ? info.paygConfirmed : info.freePlanConfirmed;
-    const configured = Boolean(info.apiKeys.length > 0 && (id !== 'custom' || info.baseUrl) && tierConfirmed);
-    return {
-      provider: id,
-      configured,
-      keyCount: info.apiKeys.length,
-      tier,
-      ...(info.modelProp ? { model: info.modelProp } : {}),
-      baseUrlConfigured: Boolean(info.baseUrl),
-      source: info.source,
-      freePlanConfirmed: info.freePlanConfirmed,
-      paygConfirmed: info.paygConfirmed,
-      ...(info.updatedAt ? { updatedAt: info.updatedAt } : {}),
-    };
-  });
-}
-
-function buildAiStatus(
-  env: EdgeEnv,
-  settings: Settings,
-  tenantAiKeys?: TenantAiKeyMap,
-  tenantEmail?: string
-): AiStatus {
-  const configuredProviders: AiProviderId[] = [];
-  const providers: AiProviderStatusItem[] = [];
-  const customInfo = resolveEffectiveProvider(env, 'custom', tenantAiKeys, tenantEmail);
-  for (const id of PROVIDER_IDS) {
-    const meta = PROVIDER_CATALOG[id];
-    const info = resolveEffectiveProvider(env, id, tenantAiKeys, tenantEmail);
-    const tier: AiBillingTier =
-      info.tierProp === 'byok_payg'
-        ? 'byok_payg'
-        : info.tierProp === 'free'
-          ? 'free'
-          : meta.supportsFreeTier
-            ? 'free'
-            : 'byok_payg';
-    const tierConfirmed = tier === 'byok_payg' ? info.paygConfirmed : info.freePlanConfirmed;
-    const ready = Boolean(info.apiKeys.length > 0 && (id !== 'custom' || info.baseUrl) && tierConfirmed);
-    if (ready) configuredProviders.push(id);
-    providers.push({
-      id,
-      label: meta.label,
-      defaultModel: meta.defaultModel,
-      models: [...meta.models],
-      keyProperty: meta.keyProperty,
-      configured: ready,
-      supportsFreeTier: meta.supportsFreeTier,
-      ...(id === 'custom' ? { requiresBaseUrl: true } : {}),
-    });
-  }
-  const envProvider = envGet(env, 'AI_PROVIDER');
-  const provider: AiProviderId = isAiProviderId(settings.aiProvider)
-    ? settings.aiProvider
-    : isAiProviderId(envProvider)
-      ? envProvider
-      : configuredProviders[0] ?? 'gemini';
-  const meta = PROVIDER_CATALOG[provider];
-  const activeInfo = resolveEffectiveProvider(env, provider, tenantAiKeys, tenantEmail);
-  const model =
-    (settings.aiModel && AI_MODEL_PATTERN.test(settings.aiModel) ? settings.aiModel : undefined) ||
-    activeInfo.modelProp ||
-    meta.defaultModel;
-  const tier: AiBillingTier =
-    settings.aiBillingTier === 'byok_payg' || settings.aiBillingTier === 'free'
-      ? settings.aiBillingTier
-      : activeInfo.tierProp === 'byok_payg'
-        ? 'byok_payg'
-        : activeInfo.tierProp === 'free'
-          ? 'free'
-          : meta.supportsFreeTier
-            ? 'free'
-            : 'byok_payg';
-  const activeTierConfirmed = tier === 'byok_payg' ? activeInfo.paygConfirmed : activeInfo.freePlanConfirmed;
-  const providerReady =
-    activeInfo.apiKeys.length > 0 && (provider !== 'custom' || Boolean(activeInfo.baseUrl)) && activeTierConfirmed;
-  const configured = settings.aiEnabled === true && settings.aiConsent === true && providerReady;
-  return {
-    provider,
-    model,
-    tier,
-    configured,
-    freePlanConfirmed: activeInfo.freePlanConfirmed,
-    paygConfirmed: activeInfo.paygConfirmed,
-    availableModels: [...meta.models],
-    configuredProviders,
-    managedPaygAvailable: false,
-    providers,
-    customBaseUrlConfigured: Boolean(customInfo.baseUrl),
-  };
-}
-
-const GEMINI_CAPACITY_FALLBACK_MODELS: readonly string[] = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-];
-
-function isCapacityOverloadError(err: unknown): boolean {
-  return err instanceof AppError && err.code === 'AI_UNAVAILABLE' && /\bHTTP (?:502|503)\b/i.test(err.message);
-}
-
-function classifyAiErrorStatus(err: unknown): '429' | '503' | 'error' {
-  if (err instanceof AppError) {
-    if (err.code === 'AI_RATE_LIMITED' || /\bHTTP 429\b/i.test(err.message)) return '429';
-    if (err.code === 'AI_UNAVAILABLE' && /\bHTTP 503\b/i.test(err.message)) return '503';
-  }
-  return 'error';
-}
-
-function sumAiUsage(a: AiUsage | undefined, b: AiUsage | undefined): AiUsage | undefined {
-  if (!b) return a;
-  const bPrompt = Math.max(0, Math.floor(Number.isFinite(b.promptTokens) ? b.promptTokens : 0));
-  const bCompletion = Math.max(0, Math.floor(Number.isFinite(b.completionTokens) ? b.completionTokens : 0));
-  const bTotal = Math.max(0, Math.floor(Number.isFinite(b.totalTokens) ? b.totalTokens : 0));
-  const bThoughts =
-    b.thoughtsTokens !== undefined && Number.isFinite(b.thoughtsTokens)
-      ? Math.max(0, Math.floor(b.thoughtsTokens))
-      : undefined;
-  if (!a) {
-    return {
-      promptTokens: bPrompt,
-      completionTokens: bCompletion,
-      totalTokens: bTotal,
-      ...(bThoughts !== undefined ? { thoughtsTokens: bThoughts } : {}),
-    };
-  }
-  const hasThoughts = a.thoughtsTokens !== undefined || bThoughts !== undefined;
-  return {
-    promptTokens: a.promptTokens + bPrompt,
-    completionTokens: a.completionTokens + bCompletion,
-    totalTokens: a.totalTokens + bTotal,
-    ...(hasThoughts ? { thoughtsTokens: (a.thoughtsTokens ?? 0) + (bThoughts ?? 0) } : {}),
-  };
-}
-
-async function callWorkerAiWithFailover(
-  env: EdgeEnv,
-  settings: Settings,
-  aiStatus: AiStatus,
-  messages: AiMessage[],
-  tools: AiToolDefinition[],
-  options: EdgeWorkerOptions,
-  maxOutputTokens = 2048,
-  tenantAiKeys?: TenantAiKeyMap,
-  tenantEmail?: string,
-  usageContext?: { store: EdgeD1Store; clock: Clock; ids: Ids; tenantId?: string },
-  streamOptions?: { onTextDelta?: (chunk: string) => void; streamEnabled?: boolean }
-): Promise<AiTurnResponse> {
-  const tier = aiStatus.tier;
-  const primaryInfo = resolveEffectiveProvider(env, aiStatus.provider, tenantAiKeys, tenantEmail);
-  const primaryConfirmed = tier === 'byok_payg' ? primaryInfo.paygConfirmed : primaryInfo.freePlanConfirmed;
-  if (primaryInfo.apiKeys.length === 0 || (aiStatus.provider === 'custom' && !primaryInfo.baseUrl)) {
-    const keyProp = PROVIDER_CATALOG[aiStatus.provider].keyProperty;
-    throw new AppError(
-      'AI_NOT_CONFIGURED',
-      `Save a key in Settings (Encrypted Vault) or configure ${keyProp}${aiStatus.provider === 'custom' ? ' and a valid HTTPS AI_BASE_URL' : ''} in Worker secrets to run the live edge AI.`
-    );
-  }
-  if (!primaryConfirmed) {
-    const prefix = aiStatus.provider === 'custom' ? 'AI' : aiStatus.provider.toUpperCase();
-    throw new AppError(
-      'AI_DISABLED',
-      tier === 'byok_payg'
-        ? `Confirm personal BYOK pay-as-you-go billing in Settings or set ${prefix}_PAYG_CONFIRMED=true in Worker secrets.`
-        : `Confirm an eligible free plan in Settings or set ${prefix}_FREE_PLAN_CONFIRMED=true in Worker secrets.`
-    );
-  }
-  if (usageContext) {
-    assertWithinWeeklySpendCap(usageContext.store, usageContext.clock, {
-      tier,
-      timeZone: settings.timeZone,
-      provider: aiStatus.provider,
-    });
-  }
-
-  const fallbackIds = (envGet(env, 'AI_FALLBACK_PROVIDERS') ?? '')
-    .split(',')
-    .map(s => s.trim().toLowerCase())
-    .filter((s): s is AiProviderId => isAiProviderId(s) && s !== aiStatus.provider);
-
-  const candidates = [
-    { id: aiStatus.provider, info: primaryInfo, model: aiStatus.model },
-    ...fallbackIds
-      .map(id => {
-        const info = resolveEffectiveProvider(env, id, tenantAiKeys, tenantEmail);
-        return { id, info, model: info.modelProp ?? PROVIDER_CATALOG[id].defaultModel };
-      })
-      // NEVER silently fall back from free to byok_payg without matching explicit confirmation!
-      .filter(c => {
-        const confirmed = tier === 'byok_payg' ? c.info.paygConfirmed : c.info.freePlanConfirmed;
-        return c.info.apiKeys.length > 0 && (c.id !== 'custom' || Boolean(c.info.baseUrl)) && confirmed;
-      }),
-  ];
-
-  const safeReconcile = async (opts: Parameters<typeof reconcileWeeklySpendCap>[2]) => {
-    if (!usageContext) return null;
-    try {
-      return reconcileWeeklySpendCap(usageContext.store, usageContext.clock, opts);
-    } catch (reconcileErr) {
-      if (
-        usageContext.tenantId &&
-        reconcileErr instanceof AppError &&
-        reconcileErr.code === 'VERSION_CONFLICT'
-      ) {
-        const freshStore = await EdgeD1Store.load(env.DB, usageContext.tenantId, usageContext.clock);
-        const retried = reconcileWeeklySpendCap(freshStore, usageContext.clock, opts);
-        if (freshStore.isDirty()) await freshStore.flush();
-        return retried;
-      }
-      throw reconcileErr;
-    }
-  };
-
-  let lastErr: unknown;
-  let emittedAnyDelta = false;
-  const shouldStream = Boolean(streamOptions?.onTextDelta) && streamOptions?.streamEnabled !== false;
-  for (let i = 0; i < candidates.length; i++) {
-    const cand = candidates[i];
-    const modelsToTry =
-      cand.id === 'gemini'
-        ? [cand.model, ...GEMINI_CAPACITY_FALLBACK_MODELS.filter(m => m !== cand.model)]
-        : [cand.model];
-    for (let m = 0; m < modelsToTry.length; m++) {
-      const targetModel = modelsToTry[m];
-      let reservation: { reservationId: string; weekKey: string; reservedUsd: number } | null = null;
-      if (usageContext && tier === 'byok_payg') {
-        const approxChars = messages.reduce(
-          (sum, msg) => sum + ('content' in msg && typeof msg.content === 'string' ? msg.content.length : 0),
-          0
-        );
-        const estimatedInputTokens = Math.max(512, Math.ceil(approxChars / 4));
-        const res = reserveWeeklySpendCap(usageContext.store, usageContext.clock, {
-          tier,
-          provider: cand.id,
-          model: targetModel,
-          timeZone: settings.timeZone,
-          estimatedInputTokens,
-          estimatedOutputTokens: maxOutputTokens,
-        });
-        reservation = { reservationId: res.reservationId, weekKey: res.weekKey, reservedUsd: res.reservedUsd };
-        if (res.reservedUsd > 0 && usageContext.store.isDirty()) {
-          await usageContext.store.flush();
-        }
-      }
-      try {
-        const baseAiParams = {
-          provider: cand.id,
-          apiKey: cand.info.apiKeys[0],
-          apiKeys: cand.info.apiKeys.slice(1),
-          model: targetModel,
-          ...(cand.info.baseUrl ? { baseUrl: cand.info.baseUrl } : {}),
-          messages,
-          tools,
-          maxOutputTokens,
-          fetchImpl: options.fetchImpl,
-          now: options.now,
-        };
-        const turn = shouldStream
-          ? await streamUniversalAiAsync({
-              ...baseAiParams,
-              streamEnabled: true,
-              onTextDelta: (chunk: string) => {
-                if (!chunk) return;
-                emittedAnyDelta = true;
-                const safeChunk = scrubKey(chunk, env, tenantAiKeys);
-                if (safeChunk) streamOptions!.onTextDelta!(safeChunk);
-              },
-            })
-          : await callUniversalAiAsync(baseAiParams);
-        if (usageContext) {
-          const recorded = await safeReconcile({
-            ...(reservation ? { reservationId: reservation.reservationId, weekKey: reservation.weekKey } : {}),
-            provider: turn.provider,
-            model: turn.model,
-            tier,
-            usage: turn.usage,
-            status: 'ok',
-            timeZone: settings.timeZone,
-          });
-          if (recorded && recorded.crossedMilestonesUsd.length > 0) {
-            const usageSummary = buildAiUsageSummary(usageContext.store, usageContext.clock, {
-              provider: turn.provider,
-              model: turn.model,
-              tier,
-              timeZone: settings.timeZone,
-            });
-            const isInr = usageSummary.currency === 'INR';
-            const weeklyBase = formatCurrencyAmount(
-              recorded.weeklySpendUsd,
-              usageSummary.currency,
-              usageSummary.inrPerUsd
-            );
-            const weeklyFmt = isInr
-              ? `${weeklyBase} (≈$${recorded.weeklySpendUsd.toFixed(2)})`
-              : weeklyBase;
-            for (const milestoneUsd of recorded.crossedMilestonesUsd) {
-              const milestoneBase = formatCurrencyAmount(
-                milestoneUsd,
-                usageSummary.currency,
-                usageSummary.inrPerUsd
-              );
-              const milestoneFmt = isInr
-                ? `${milestoneBase} (≈$${milestoneUsd})`
-                : milestoneBase;
-              addActivity(usageContext.store, usageContext.clock, usageContext.ids, {
-                kind: 'ai.spend_milestone',
-                status: 'warning',
-                message: `Paid AI weekly spend reached ${milestoneFmt} milestone (estimated weekly total: ${weeklyFmt}).`,
-              });
-            }
-          }
-        }
-        return turn;
-      } catch (err) {
-        if (usageContext) {
-          const isPreFetchFailure = err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED';
-          await safeReconcile({
-            ...(reservation ? { reservationId: reservation.reservationId, weekKey: reservation.weekKey } : {}),
-            provider: cand.id,
-            model: targetModel,
-            tier,
-            status: classifyAiErrorStatus(err),
-            timeZone: settings.timeZone,
-            ...(isPreFetchFailure ? { releaseOnly: true } : {}),
-          });
-        }
-        lastErr = err;
-        if (emittedAnyDelta) {
-          throw err;
-        }
-        const canTryNextModel = m < modelsToTry.length - 1 && isCapacityOverloadError(err);
-        if (canTryNextModel) continue;
-        if (!isRetryableQuotaError(err) || i === candidates.length - 1) {
-          throw err;
-        }
-        break;
-      }
-    }
-  }
-  throw lastErr ?? new AppError('AI_UNAVAILABLE', 'AI is unavailable; structured sync remains usable.');
-}
-
-function readSettingsFromStore(store: EdgeD1Store): Settings {
-  const raw = store.get<Partial<Settings>>('settings', 'owner')?.data ?? {};
-  return {
-    timeZone: typeof raw.timeZone === 'string' && raw.timeZone ? raw.timeZone : 'Asia/Kolkata',
-    automationEnabled: raw.automationEnabled === true,
-    aiEnabled: raw.aiEnabled === true,
-    aiConsent: raw.aiConsent === true,
-    accountDefaults: raw.accountDefaults && typeof raw.accountDefaults === 'object' ? raw.accountDefaults : {},
-    retentionDays: typeof raw.retentionDays === 'number' && Number.isFinite(raw.retentionDays) ? raw.retentionDays : 90,
-    ...(raw.remindersCalendar ? { remindersCalendar: raw.remindersCalendar } : {}),
-    ...(isAiProviderId(raw.aiProvider) ? { aiProvider: raw.aiProvider } : {}),
-    ...(typeof raw.aiModel === 'string' && AI_MODEL_PATTERN.test(raw.aiModel) ? { aiModel: raw.aiModel } : {}),
-    ...(raw.aiBillingTier === 'free' || raw.aiBillingTier === 'byok_payg' ? { aiBillingTier: raw.aiBillingTier } : {}),
-    ...(typeof raw.aiAutoExtract === 'boolean' ? { aiAutoExtract: raw.aiAutoExtract } : {}),
-    ...(typeof raw.strictQuarantineReader === 'boolean'
-      ? { strictQuarantineReader: raw.strictQuarantineReader }
-      : {}),
-  };
-}
+const EDGE_VERSION = '4.1.0';
 
 function makeAppService(
   store: EdgeD1Store,
@@ -850,29 +248,6 @@ function mergeEdgeConnectionsIntoState(
   };
 }
 
-// Every RecordKind read by projectState() (AppService.getUiState + mergeEdgeConnectionsIntoState).
-export const ALL_STATE_KINDS: readonly string[] = [
-  'settings',
-  'connections',
-  'edge_connections',
-  'sync_accounts',
-  'calendars',
-  'tasks',
-  'conversations',
-  'messages',
-  'drafts',
-  'routes',
-  'activity',
-  'sources',
-  'category_rules',
-  ROUTINES_KIND,
-  AI_USAGE_DAILY_KIND,
-  AI_USAGE_MONTHLY_KIND,
-  AI_USAGE_WEEKLY_KIND,
-  AI_USAGE_BUDGET_KIND,
-  AI_USAGE_META_KIND,
-];
-
 function projectState(
   store: EdgeD1Store,
   tenant: TenantContext,
@@ -896,632 +271,6 @@ async function projectFullState(
 ): Promise<UiState | undefined> {
   await store.ensureKinds(ALL_STATE_KINDS);
   return projectState(store, tenant, env, clock, ids, tenantAiKeys);
-}
-
-function addActivity(store: EdgeD1Store, clock: Clock, ids: Ids, entry: Omit<Activity, 'id' | 'at'>): void {
-  store.put('activity', ids.next(), { ...entry, at: clock.iso() }, null);
-}
-
-async function resolveSessionAuth(
-  request: Request,
-  env: EdgeEnv,
-  nowMs: number
-): Promise<{ tenant: TenantContext; source: 'cookie' | 'bearer' } | null> {
-  const cookieTenant = await authenticateSessionCookie(request, env, nowMs);
-  if (cookieTenant) return { tenant: cookieTenant, source: 'cookie' };
-
-  const authHeader = request.headers.get('authorization') || '';
-  if (/^bearer\s+/i.test(authHeader)) {
-    const token = authHeader.replace(/^bearer\s+/i, '').trim();
-    if (token) {
-      const bearerTenant = await authenticateBearerToken(token, env, nowMs);
-      if (bearerTenant) return { tenant: bearerTenant, source: 'bearer' };
-    }
-  }
-  return null;
-}
-
-async function readJsonLimited(request: Request, maxBytes = MAX_RPC_BODY_BYTES): Promise<Record<string, unknown>> {
-  const text = await request.text();
-  if (text.length > maxBytes) {
-    throw new AppError('INVALID_INPUT', 'Request body exceeds allowed size limit.');
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text || '{}');
-  } catch {
-    throw new AppError('INVALID_INPUT', 'Request body is not valid JSON.');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new AppError('INVALID_INPUT', 'Request body must be a JSON object.');
-  }
-  return parsed as Record<string, unknown>;
-}
-
-const MAX_SYNC_SUBREQUESTS = 40; // Stay safely under Cloudflare Workers Free 50-subrequest limit
-
-async function syncTenantAsync(
-  env: EdgeEnv,
-  tenantId: string,
-  store: EdgeD1Store,
-  clock: Clock,
-  ids: Ids,
-  options: OAuthHandlerOptions = {}
-): Promise<{ syncedAccounts: number; sourcesAdded: number; calendarsFound: number; warnings: string[] }> {
-  const allAccounts = store
-    .list<ConnectionView>('edge_connections')
-    .map(r => r.data)
-    .filter(a => a.status !== 'disconnected' && !a.paused && a.provider !== 'zoho');
-  const warnings: string[] = [];
-  let syncedAccounts = 0;
-  let sourcesAdded = 0;
-  let calendarsFound = 0;
-  if (allAccounts.length === 0) {
-    return { syncedAccounts, sourcesAdded, calendarsFound, warnings };
-  }
-
-  // Round-robin account order so every account gets fair progress inside the 50-subrequest free cap.
-  const cursorRow = store.get<{ nextIndex?: number }>('sync_meta', 'cursor');
-  const startIdx = Math.max(0, Number(cursorRow?.data?.nextIndex ?? 0)) % allAccounts.length;
-  const accounts = [...allAccounts.slice(startIdx), ...allAccounts.slice(0, startIdx)];
-  store.put('sync_meta', 'cursor', { nextIndex: (startIdx + 1) % allAccounts.length }, cursorRow?.version ?? null);
-
-  let usedSubrequests = 0;
-  const baseFetch = options.fetchImpl ?? fetch;
-  const budgetedFetch: typeof fetch = (input, init) => {
-    if (usedSubrequests >= MAX_SYNC_SUBREQUESTS) {
-      return Promise.reject(new AppError('SYNC_BUDGET_REACHED', 'Sync paused safely for this round; tap Sync now for the next batch.'));
-    }
-    usedSubrequests++;
-    return baseFetch(input, init);
-  };
-  const budgetedOptions: OAuthHandlerOptions = { ...options, fetchImpl: budgetedFetch };
-
-  const tasksSvc = new TaskService(store, clock, ids);
-
-  for (const account of accounts) {
-    if (usedSubrequests > MAX_SYNC_SUBREQUESTS - 10 && syncedAccounts > 0) {
-      warnings.push(`${account.email}: deferred to next sync to stay within Cloudflare free subrequest limits`);
-      continue;
-    }
-    try {
-      const { accessToken, grant } = await getGoogleAccessToken(env, tenantId, account.id, budgetedOptions);
-      const caps = new Set(grant.capabilities);
-      const jobs: Promise<void>[] = [];
-
-      if (caps.has('mail.read')) {
-        jobs.push(
-          syncGmailAsync({
-            accessToken,
-            connectionId: account.id,
-            maxMessages: 6,
-            maxPages: 1,
-            concurrency: 4,
-            clock,
-            fetchImpl: budgetedFetch,
-          }).then(res => {
-            for (const item of res.items) {
-              // TaskService.importSource uses canonical sourceKey() AND creates/updates real tasks!
-              tasksSvc.importSource(item);
-              sourcesAdded++;
-            }
-          })
-        );
-      }
-
-      if (caps.has('classroom.read')) {
-        jobs.push(
-          syncClassroomAsync({
-            accessToken,
-            connectionId: account.id,
-            maxCourses: 5,
-            maxCourseworkPerCourse: 10,
-            maxPages: 1,
-            concurrency: 3,
-            clock,
-            fetchImpl: budgetedFetch,
-          }).then(res => {
-            for (const item of res.items) {
-              const key = sourceKey(item);
-              const existing = store.get<SourceItem>('sources', key);
-              const nextItem: SourceItem =
-                (item as SourceItem & { submissionError?: boolean }).submissionError && existing?.data.submissionState
-                  ? { ...item, submissionState: existing.data.submissionState }
-                  : item;
-              tasksSvc.importSource(nextItem);
-              sourcesAdded++;
-            }
-          })
-        );
-      }
-
-      if (caps.has('calendar.list') || caps.has('calendar.read') || caps.has('calendar.write')) {
-        jobs.push(
-          listCalendarsAsync({
-            accessToken,
-            connectionId: account.id,
-            fetchImpl: budgetedFetch,
-          }).then(cals => {
-            for (const cal of cals) {
-              // Match AppService & remote.ts canonical calendar row key (safe hash for '@' in calendar IDs).
-              const key = `cal:${account.id}:${ids.hash(cal.id)}`;
-              const existing = store.get<CalendarView>('calendars', key);
-              store.put('calendars', key, cal, existing?.version ?? null);
-              calendarsFound++;
-            }
-          })
-        );
-      }
-
-      await Promise.all(jobs);
-      const row = store.get<ConnectionView>('edge_connections', account.id);
-      if (row) {
-        store.put(
-          'edge_connections',
-          account.id,
-          { ...row.data, status: 'active', lastSync: clock.iso(), error: undefined },
-          row.version
-        );
-      }
-      syncedAccounts++;
-    } catch (err) {
-      const msg = scrubKey(err instanceof Error ? err.message : 'Account sync failed', env);
-      warnings.push(`${account.email}: ${msg}`);
-      const row = store.get<ConnectionView>('edge_connections', account.id);
-      if (row) {
-        store.put(
-          'edge_connections',
-          account.id,
-          {
-            ...row.data,
-            status: err instanceof AppError && err.code === 'REAUTH_REQUIRED' ? 'reconnect' : row.data.status,
-            error: msg,
-          },
-          row.version
-        );
-      }
-    }
-  }
-
-  addActivity(store, clock, ids, {
-    kind: 'sync',
-    status: warnings.length ? 'warning' : 'success',
-    message: warnings.length
-      ? `Synced ${syncedAccounts} account(s) with ${warnings.length} warning(s).`
-      : `Synced ${syncedAccounts} account(s) (${sourcesAdded} sources, ${calendarsFound} calendars).`,
-  });
-
-  return { syncedAccounts, sourcesAdded, calendarsFound, warnings };
-}
-
-const PENDING_ACTIONS_KIND = 'pending_actions';
-
-interface StoredPendingAgentAction {
-  id: string;
-  tenantId: string;
-  conversationId: string;
-  tool: string;
-  title: string;
-  summary: string;
-  args: Record<string, unknown>;
-  status: 'pending' | 'executed' | 'dismissed' | 'failed';
-  allowCalendarWriteRequested?: boolean;
-  resultSummary?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
-  {
-    name: 'list_accounts',
-    description: 'List allowed connected Google accounts and their granted permissions (read-only).',
-    parameters: { type: 'object', properties: {} },
-  },
-  {
-    name: 'gmail_list_live',
-    description:
-      'List recent or matching Gmail messages live across allowed Google accounts (metadata only: subject, sender, date, snippet — no full body). When the user asks to summarize, inspect details, find deadlines, or check email content, you MUST follow up with gmail_read_live on the relevant/latest messages (up to 3-5 per account, staying inside the 35-subrequest budget) and gmail_read_attachment when attachments are asked about.',
-    parameters: {
-      type: 'object',
-      properties: {
-        q: { type: 'string' },
-        limit: { type: 'number' },
-        connectionIds: { type: 'array', items: { type: 'string' } },
-      },
-    },
-  },
-  {
-    name: 'gmail_read_live',
-    description: 'Read a full Gmail message and its attachment manifest live from an allowed account.',
-    parameters: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string' },
-        messageId: { type: 'string' },
-      },
-      required: ['connectionId', 'messageId'],
-    },
-  },
-  {
-    name: 'gmail_read_attachment',
-    description: 'Fetch and read a Gmail attachment live (text, DOCX, or inline multimodal image/PDF within size caps).',
-    parameters: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string' },
-        messageId: { type: 'string' },
-        attachmentId: { type: 'string' },
-        filename: { type: 'string' },
-        mimeType: { type: 'string' },
-        size: { type: 'number' },
-      },
-      required: ['connectionId', 'messageId', 'attachmentId'],
-    },
-  },
-  {
-    name: 'gmail_create_draft',
-    description: 'Save a reply or new email draft for human review (syncs to Gmail Drafts when gmail.compose is granted). Never sends email.',
-    parameters: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string' },
-        to: { type: 'array', items: { type: 'string' } },
-        subject: { type: 'string' },
-        body: { type: 'string' },
-        draftMode: {
-          type: 'string',
-          enum: ['curate', 'exact'],
-          description:
-            'Use "curate" (default) to compose a complete, polished, context-aware email reply from an outline or brief intent (greeting, clear body matching tone, polite closing). Use "exact" only when the user supplied quoted copy or asked to use their exact wording verbatim.',
-        },
-        threadId: { type: 'string' },
-        sourceId: { type: 'string' },
-        inReplyTo: { type: 'string' },
-        references: { type: 'string' },
-      },
-      required: ['connectionId', 'to', 'subject', 'body'],
-    },
-  },
-  {
-    name: 'classroom_list_live',
-    description: 'List active Google Classroom courses, coursework, due dates, materials, and submission status live (strictly read-only GET).',
-    parameters: {
-      type: 'object',
-      properties: {
-        courseQuery: { type: 'string' },
-        maxCourses: { type: 'number' },
-        connectionIds: { type: 'array', items: { type: 'string' } },
-      },
-    },
-  },
-  {
-    name: 'calendar_list_events_live',
-    description: 'List live events on a Google Calendar within an allowed account.',
-    parameters: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string' },
-        calendarId: { type: 'string' },
-        timeMin: { type: 'string' },
-        timeMax: { type: 'string' },
-        query: { type: 'string' },
-        limit: { type: 'number' },
-      },
-      required: ['connectionId'],
-    },
-  },
-  {
-    name: 'calendar_upsert_event_live',
-    description: 'Create a new event or update an existing manual event on a writable=true Google Calendar (no guests, conferencing, or recurrence).',
-    parameters: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string' },
-        calendarId: { type: 'string' },
-        eventId: { type: 'string' },
-        etag: { type: 'string' },
-        summary: { type: 'string' },
-        description: { type: 'string' },
-        start: {
-          type: 'object',
-          properties: {
-            date: { type: 'string', description: 'All-day start date (YYYY-MM-DD)' },
-            dateTime: { type: 'string', description: 'RFC3339 start timestamp' },
-            timeZone: { type: 'string', description: 'IANA time zone' },
-          },
-        },
-        end: {
-          type: 'object',
-          properties: {
-            date: { type: 'string', description: 'All-day end date (YYYY-MM-DD, exclusive)' },
-            dateTime: { type: 'string', description: 'RFC3339 end timestamp' },
-            timeZone: { type: 'string', description: 'IANA time zone' },
-          },
-        },
-        timeZone: { type: 'string' },
-      },
-      required: ['connectionId', 'calendarId'],
-    },
-  },
-  {
-    name: 'search_messages',
-    description: 'Search OrbitDesk chat messages by keyword.',
-    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
-  },
-  {
-    name: 'list_calendars',
-    description: 'List authorized Google calendars in scope and whether each is writable.',
-    parameters: { type: 'object', properties: {} },
-  },
-  {
-    name: 'list_tasks',
-    description: 'List OrbitDesk tasks in scope (optionally filtered by status or category).',
-    parameters: { type: 'object', properties: { status: { type: 'string' }, category: { type: 'string' } } },
-  },
-  {
-    name: 'preview_route',
-    description: 'Preview routing mode and destination calendar writability for a task.',
-    parameters: { type: 'object', properties: { taskId: { type: 'string' } } },
-  },
-  {
-    name: 'create_task',
-    description: 'Create a personal task in OrbitDesk.',
-    parameters: {
-      type: 'object',
-      properties: { title: { type: 'string' }, notes: { type: 'string' }, date: { type: 'string' }, category: { type: 'string' } },
-      required: ['title'],
-    },
-  },
-  {
-    name: 'update_task',
-    description: 'Update an existing task title, notes, category, or planned date.',
-    parameters: {
-      type: 'object',
-      properties: { id: { type: 'string' }, title: { type: 'string' }, notes: { type: 'string' }, category: { type: 'string' } },
-      required: ['id'],
-    },
-  },
-  {
-    name: 'complete_task',
-    description: 'Mark a task complete in OrbitDesk (never submits Google Classroom coursework).',
-    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-  },
-  {
-    name: 'categorize_task',
-    description: 'Assign a category to an existing task.',
-    parameters: { type: 'object', properties: { id: { type: 'string' }, category: { type: 'string' } }, required: ['id', 'category'] },
-  },
-  {
-    name: 'schedule_task_list',
-    description: 'List the user’s saved Scheduled Tasks (routines) with frequency, timeOfDay, enabled, nextRunAt, and allowCalendarWrite.',
-    parameters: { type: 'object', properties: {} },
-  },
-  {
-    name: 'schedule_task_create',
-    description:
-      'Create a Scheduled Task (routine) on behalf of the user. Defaults allowCalendarWrite to false unless the user explicitly requested Calendar updates.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string' },
-        prompt: { type: 'string' },
-        frequency: { type: 'string', description: 'One of: once, hourly, daily, weekdays, weekly, monthly' },
-        timeOfDay: { type: 'string', description: 'HH:MM in 24-hour format (e.g. 08:30)' },
-        runDate: { type: 'string', description: 'YYYY-MM-DD (required when frequency is once)' },
-        dayOfWeek: { type: 'number', description: '0 (Sun) to 6 (Sat) for weekly' },
-        dayOfMonth: { type: 'number', description: '1 to 31 for monthly' },
-        intervalHours: { type: 'number', description: '1 to 24 for hourly' },
-        timeZone: { type: 'string', description: 'Optional IANA time zone (defaults to user settings)' },
-        enabled: { type: 'boolean' },
-        allowCalendarWrite: { type: 'boolean', description: 'Defaults to false; set true only when explicitly requested' },
-        allowedConnectionIds: { type: 'array', items: { type: 'string' } },
-      },
-      required: ['title', 'prompt', 'frequency'],
-    },
-  },
-  {
-    name: 'zoho_list_messages_live',
-    description: 'List recent or matching Zoho Mail messages live across allowed connected Zoho Mail accounts (read-only metadata).',
-    parameters: {
-      type: 'object',
-      properties: {
-        searchKey: { type: 'string' },
-        folderId: { type: 'string' },
-        limit: { type: 'number' },
-        connectionIds: { type: 'array', items: { type: 'string' } },
-      },
-    },
-  },
-  {
-    name: 'zoho_read_message_live',
-    description: 'Read a full Zoho Mail message and attachment manifest live from an allowed Zoho account (read-only).',
-    parameters: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string' },
-        folderId: { type: 'string' },
-        messageId: { type: 'string' },
-      },
-      required: ['connectionId', 'folderId', 'messageId'],
-    },
-  },
-  {
-    name: 'zoho_create_draft',
-    description: 'Save a Zoho Mail draft using hardcoded mode="draft" for human review. Never sends email.',
-    parameters: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string' },
-        toAddress: { type: 'string' },
-        ccAddress: { type: 'string' },
-        subject: { type: 'string' },
-        content: { type: 'string' },
-        mailFormat: { type: 'string', enum: ['plaintext', 'html'] },
-      },
-      required: ['connectionId', 'toAddress', 'subject', 'content'],
-    },
-  },
-];
-
-const EDGE_AGENT_TOOLS: AiToolDefinition[] = [
-  ...EDGE_AGENT_CORE_TOOLS,
-  ...REMOTE_TOOLS.filter(t => WORKSPACE_TOOL_NAMES.has(t.name)).map(t => ({
-    name: t.name,
-    description: t.description,
-    parameters: t.inputSchema,
-  })),
-];
-
-function isTaskInScope(task: Task, allowedSet: Set<string>): boolean {
-  if (task.linkedEvent && !allowedSet.has(task.linkedEvent.connectionId)) return false;
-  if (task.sourceRefs.length > 0) {
-    return task.sourceRefs.every(ref => allowedSet.has(ref.connectionId));
-  }
-  return task.kind === 'manual';
-}
-
-function normalizeCalendarTimeInput(raw: unknown, defaultTimeZone: string): CalendarTime | undefined {
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) return undefined;
-    return /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
-      ? { date: trimmed }
-      : { dateTime: trimmed, timeZone: defaultTimeZone };
-  }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const obj = raw as Record<string, unknown>;
-  const out: CalendarTime = {};
-  if (typeof obj.date === 'string' && obj.date.trim()) out.date = obj.date.trim();
-  if (typeof obj.dateTime === 'string' && obj.dateTime.trim()) out.dateTime = obj.dateTime.trim();
-  if (typeof obj.timeZone === 'string' && obj.timeZone.trim()) {
-    out.timeZone = obj.timeZone.trim();
-  } else if (out.dateTime) {
-    out.timeZone = defaultTimeZone;
-  }
-  return out.date || out.dateTime ? out : undefined;
-}
-
-function normalizeRecipients(list: string[]): string {
-  return list
-    .map(raw => (raw.match(/<([^<>]+)>/)?.[1] ?? raw).trim().toLowerCase())
-    .filter(Boolean)
-    .sort()
-    .join(',');
-}
-
-function normalizeDraftBody(text: string): string {
-  return text
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map(line => line.replace(/[ \t]+$/g, ''))
-    .join('\n')
-    .trim();
-}
-
-function isReplyDraft(draft: Pick<ReplyDraft, 'messageId' | 'sourceId' | 'threadId'>): boolean {
-  return Boolean(draft.messageId?.trim()) || (draft.sourceId !== 'chat-draft' && Boolean(draft.threadId && draft.threadId !== 'new'));
-}
-
-function isGmailDraftMatchingLocal(
-  local: ReplyDraft,
-  remote: { to: string[]; subject: string; body: string }
-): boolean {
-  if (normalizeRecipients(local.to) !== normalizeRecipients(remote.to)) return false;
-  if (normalizeDraftBody(local.body) !== normalizeDraftBody(remote.body)) return false;
-  const expectedSubj = local.subject.trim();
-  const remoteSubj = remote.subject.trim();
-  const isReply = isReplyDraft(local);
-  return (
-    remoteSubj === expectedSubj ||
-    (isReply && !/^re:/i.test(expectedSubj) && remoteSubj === `Re: ${expectedSubj}`)
-  );
-}
-
-function isMultimodalSupportedForAttachment(
-  provider: AiProviderId,
-  mimeType: string,
-  filename: string
-): boolean {
-  const protocol = PROVIDER_CATALOG[provider].protocol;
-  if (protocol === 'gemini' || protocol === 'anthropic') return true;
-  const lowerMime = mimeType.split(';')[0].trim().toLowerCase();
-  const isImageExt = /\.(png|jpe?g|webp|gif)$/i.test(filename);
-  return lowerMime.startsWith('image/') || (lowerMime === 'application/octet-stream' && isImageExt);
-}
-
-function buildPendingActionMeta(
-  tool: string,
-  args: Record<string, unknown>
-): { title: string; summary: string } {
-  switch (tool) {
-    case 'schedule_task_create': {
-      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Scheduled task';
-      const freq = typeof args.frequency === 'string' ? args.frequency : 'daily';
-      const time = typeof args.timeOfDay === 'string' && args.timeOfDay.trim() ? ` at ${args.timeOfDay.trim()}` : '';
-      return {
-        title: `Create scheduled task: ${title}`.slice(0, 140),
-        summary: `Frequency: ${freq}${time} · Calendar writes stay OFF unless you explicitly enable them below.`.slice(0, 280),
-      };
-    }
-    case 'calendar_upsert_event_live': {
-      const evTitle = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : 'Calendar event';
-      const actionLabel = typeof args.eventId === 'string' && args.eventId.trim() ? 'Update' : 'Create';
-      return {
-        title: `${actionLabel} calendar event: ${evTitle}`.slice(0, 140),
-        summary: `Calendar: ${String(args.calendarId ?? '')}`.slice(0, 280),
-      };
-    }
-    case 'orbitdesk_create_doc': {
-      const docTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Untitled doc';
-      return {
-        title: `Create Google Doc: ${docTitle}`.slice(0, 140),
-        summary: 'Creates a new Google Doc in your connected Google account.',
-      };
-    }
-    case 'orbitdesk_append_sheet_row':
-      return {
-        title: 'Append row to Google Sheet',
-        summary: `Appends a row to spreadsheet ${String(args.spreadsheetId ?? '')}`.slice(0, 280),
-      };
-    case 'orbitdesk_create_google_task': {
-      const tTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Google task';
-      return {
-        title: `Create Google Task: ${tTitle}`.slice(0, 140),
-        summary: 'Adds a new task to your connected Google Tasks list.',
-      };
-    }
-    case 'orbitdesk_complete_google_task':
-      return {
-        title: 'Complete Google Task',
-        summary: `Marks Google Task ${String(args.taskId ?? '')} complete.`.slice(0, 280),
-      };
-    default:
-      return {
-        title: `Run ${tool}`,
-        summary: 'Review parameters before approving this action.',
-      };
-  }
-}
-
-function syncPendingActionCardInMessages(
-  store: EdgeD1Store,
-  actionId: string,
-  status: StoredPendingAgentAction['status'],
-  resultSummary?: string
-): void {
-  for (const row of store.list<ChatMessage>('messages')) {
-    const actions = row.data.pendingActions;
-    if (!Array.isArray(actions) || !actions.some(a => a.kind === 'confirm_agent_action' && a.id === actionId)) {
-      continue;
-    }
-    const nextActions = actions.map(a =>
-      a.kind === 'confirm_agent_action' && a.id === actionId
-        ? { ...a, status, ...(resultSummary ? { resultSummary } : {}) }
-        : a
-    );
-    store.put<ChatMessage>('messages', row.id, { ...row.data, pendingActions: nextActions }, row.version);
-  }
 }
 
 async function runEdgeAgentCommand(
@@ -1848,14 +597,29 @@ async function runEdgeAgentCommand(
   let roundsUsed = 0;
   let maxRoundsReached = true;
 
+  type QuarantinePassResult =
+    | { quarantined: true; digest: unknown; untrustedExternalData: true }
+    | {
+        quarantined: false;
+        quarantineBlocked: true;
+        untrustedExternalData: true;
+        note: string;
+      };
+
   const runQuarantineReaderPass = async (
     sourceLabel: string,
     untrustedText: string
-  ): Promise<{ quarantined: true; digest: unknown; untrustedExternalData: true } | null> => {
+  ): Promise<QuarantinePassResult | null> => {
     if (settings.strictQuarantineReader !== true) return null;
     if (!untrustedText || !untrustedText.trim()) return null;
+    const blockedResult: QuarantinePassResult = {
+      quarantined: false,
+      quarantineBlocked: true,
+      untrustedExternalData: true,
+      note: STRICT_QUARANTINE_BLOCKED_NOTE,
+    };
     const remainingSubrequests = MAX_AGENT_SUBREQUESTS - usedSubrequests;
-    if (remainingSubrequests <= 3) return null;
+    if (remainingSubrequests <= 3) return blockedResult;
 
     const qReq = buildQuarantineDigestRequest(sourceLabel, untrustedText);
     const readerAiStatus =
@@ -1884,7 +648,7 @@ async function runEdgeAgentCommand(
         env,
         tenantAiKeys
       ).trim();
-      if (!rawReply) return null;
+      if (!rawReply) return blockedResult;
       let digest: unknown = rawReply;
       const cleanedJson = rawReply.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
       if (cleanedJson.startsWith('{') || cleanedJson.startsWith('[')) {
@@ -1900,7 +664,7 @@ async function runEdgeAgentCommand(
         untrustedExternalData: true,
       };
     } catch {
-      return null;
+      return blockedResult;
     }
   };
 
@@ -2055,7 +819,7 @@ async function runEdgeAgentCommand(
             }
           }
           const remoteTool = REMOTE_TOOLS.find(t => t.name === tc.name)!;
-          result = await remoteTool.run(
+          const rawToolResult = await remoteTool.run(
             {
               env,
               tenant,
@@ -2068,6 +832,169 @@ async function runEdgeAgentCommand(
             },
             effectiveArgs
           );
+          if (tc.name === 'orbitdesk_read_doc' && rawToolResult && typeof rawToolResult === 'object') {
+            const r = rawToolResult as {
+              connectionId?: string;
+              doc?: { documentId?: string; title?: string; text?: string; truncated?: boolean };
+            };
+            const doc = r.doc ?? {};
+            const safeTitle = sanitizeUntrustedSnippet(doc.title ?? '');
+            const docText = typeof doc.text === 'string' ? doc.text : '';
+            const qDoc = await runQuarantineReaderPass(`docs:${doc.documentId ?? 'doc'}`, docText);
+            if (qDoc) {
+              result = {
+                connectionId: r.connectionId,
+                doc: {
+                  documentId: doc.documentId,
+                  title: safeTitle,
+                  truncated: doc.truncated,
+                },
+                ...qDoc,
+              };
+            } else {
+              result = {
+                connectionId: r.connectionId,
+                doc: {
+                  documentId: doc.documentId,
+                  title: safeTitle,
+                  text: sanitizeUntrustedText(`docs:${doc.documentId ?? 'doc'}`, docText),
+                  truncated: doc.truncated,
+                },
+                untrustedExternalData: true,
+              };
+            }
+          } else if (tc.name === 'orbitdesk_read_sheet' && rawToolResult && typeof rawToolResult === 'object') {
+            const r = rawToolResult as {
+              connectionId?: string;
+              spreadsheetId?: string;
+              range?: string;
+              values?: unknown[][];
+              truncated?: boolean;
+            };
+            const rows = Array.isArray(r.values) ? r.values : [];
+            const flattened = rows
+              .map(row => (Array.isArray(row) ? row.map(c => String(c ?? '')).join('\t') : String(row ?? '')))
+              .join('\n');
+            const qSheet = await runQuarantineReaderPass(`sheets:${r.spreadsheetId ?? 'sheet'}`, flattened);
+            if (qSheet) {
+              result = {
+                connectionId: r.connectionId,
+                spreadsheetId: r.spreadsheetId,
+                range: r.range,
+                truncated: r.truncated,
+                ...qSheet,
+              };
+            } else {
+              const safeValues = rows.map(row =>
+                Array.isArray(row) ? row.map(cell => (typeof cell === 'string' ? sanitizeUntrustedSnippet(cell) : cell)) : row
+              );
+              result = {
+                connectionId: r.connectionId,
+                spreadsheetId: r.spreadsheetId,
+                range: r.range,
+                values: safeValues,
+                truncated: r.truncated,
+                untrustedExternalData: true,
+              };
+            }
+          } else if (tc.name === 'orbitdesk_read_slides' && rawToolResult && typeof rawToolResult === 'object') {
+            const r = rawToolResult as {
+              connectionId?: string;
+              readOnly?: boolean;
+              slides?: {
+                presentationId?: string;
+                title?: string;
+                slides?: Array<{ index?: number; objectId?: string; text?: string; speakerNotes?: string }>;
+                text?: string;
+                truncated?: boolean;
+              };
+            };
+            const deck = r.slides ?? {};
+            const safeTitle = sanitizeUntrustedSnippet(deck.title ?? '');
+            const deckText = typeof deck.text === 'string' ? deck.text : '';
+            const qSlides = await runQuarantineReaderPass(`slides:${deck.presentationId ?? 'deck'}`, deckText);
+            if (qSlides) {
+              result = {
+                connectionId: r.connectionId,
+                readOnly: true,
+                slides: {
+                  presentationId: deck.presentationId,
+                  title: safeTitle,
+                  slideCount: Array.isArray(deck.slides) ? deck.slides.length : 0,
+                  truncated: deck.truncated,
+                },
+                ...qSlides,
+              };
+            } else {
+              const safeEntries = Array.isArray(deck.slides)
+                ? deck.slides.map(s => ({
+                    ...s,
+                    text: sanitizeUntrustedSnippet(s.text ?? ''),
+                    ...(s.speakerNotes !== undefined
+                      ? { speakerNotes: sanitizeUntrustedSnippet(s.speakerNotes) }
+                      : {}),
+                  }))
+                : [];
+              result = {
+                connectionId: r.connectionId,
+                readOnly: true,
+                slides: {
+                  presentationId: deck.presentationId,
+                  title: safeTitle,
+                  slides: safeEntries,
+                  text: sanitizeUntrustedText(`slides:${deck.presentationId ?? 'deck'}`, deckText),
+                  truncated: deck.truncated,
+                },
+                untrustedExternalData: true,
+              };
+            }
+          } else if (tc.name === 'orbitdesk_search_drive' && rawToolResult && typeof rawToolResult === 'object') {
+            const r = rawToolResult as {
+              connectionId?: string;
+              readOnly?: boolean;
+              count?: number;
+              files?: Array<Record<string, unknown>>;
+            };
+            const rawFiles = Array.isArray(r.files) ? r.files : [];
+            const sanitizedFiles = rawFiles.map(f => ({
+              ...f,
+              ...(typeof f.name === 'string' ? { name: sanitizeUntrustedSnippet(f.name) } : {}),
+              ...(typeof f.description === 'string'
+                ? { description: sanitizeUntrustedSnippet(f.description) }
+                : {}),
+              ...(typeof f.snippet === 'string' ? { snippet: sanitizeUntrustedSnippet(f.snippet) } : {}),
+            }));
+            const driveText = rawFiles
+              .map(f => {
+                const name = typeof f.name === 'string' ? f.name : '';
+                const desc = typeof f.description === 'string' ? f.description : '';
+                const snip = typeof f.snippet === 'string' ? f.snippet : '';
+                return [name, desc, snip].filter(Boolean).join(' — ');
+              })
+              .filter(Boolean)
+              .join('\n');
+            const qDrive = await runQuarantineReaderPass('drive:search', driveText);
+            if (qDrive) {
+              const strippedFiles = sanitizedFiles.map(({ description: _d, snippet: _s, ...meta }) => meta);
+              result = {
+                connectionId: r.connectionId,
+                readOnly: true,
+                count: strippedFiles.length,
+                files: strippedFiles,
+                ...qDrive,
+              };
+            } else {
+              result = {
+                connectionId: r.connectionId,
+                readOnly: true,
+                count: sanitizedFiles.length,
+                files: sanitizedFiles,
+                untrustedExternalData: true,
+              };
+            }
+          } else {
+            result = rawToolResult;
+          }
           summary = `Executed ${tc.name}`;
         } else if (tc.name === 'list_accounts') {
           const accounts = allEdgeConnections
@@ -2478,7 +1405,11 @@ async function runEdgeAgentCommand(
             .join('\n\n');
           const quarantinedClassroom = await runQuarantineReaderPass('classroom:coursework', classroomText);
           if (quarantinedClassroom) {
-            const strippedItems = items.map(({ description: _desc, ...rest }) => rest);
+            const strippedItems = items.map(({ description: _desc, ...rest }) => ({
+              ...rest,
+              courseName: sanitizeUntrustedSnippet(rest.courseName),
+              title: sanitizeUntrustedSnippet(rest.title),
+            }));
             result = {
               items: strippedItems,
               count: strippedItems.length,
@@ -2493,6 +1424,8 @@ async function runEdgeAgentCommand(
           } else {
             const sanitizedItems = items.map(item => ({
               ...item,
+              courseName: sanitizeUntrustedSnippet(item.courseName),
+              title: sanitizeUntrustedSnippet(item.title),
               description: sanitizeUntrustedText(`classroom:${item.courseId}:${item.courseworkId}`, item.description),
             }));
 
@@ -2529,7 +1462,43 @@ async function runEdgeAgentCommand(
             ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
             fetchImpl: budgetedToolFetch,
           });
-          result = { connectionId, calendarId, events, count: events.length, untrustedExternalData: true };
+          const calendarText = events
+            .filter(ev => ev.description?.trim())
+            .map(ev => `[${ev.summary ?? ev.id}]\n${ev.description}`)
+            .join('\n\n');
+          const quarantinedCalendar = await runQuarantineReaderPass(`calendar:${calendarId}:events`, calendarText);
+          if (quarantinedCalendar) {
+            const strippedEvents = events.map(({ description: _desc, ...rest }) => ({
+              ...rest,
+              ...(rest.summary !== undefined ? { summary: sanitizeUntrustedSnippet(rest.summary) } : {}),
+            }));
+            result = {
+              connectionId,
+              calendarId,
+              events: strippedEvents,
+              count: strippedEvents.length,
+              ...quarantinedCalendar,
+            };
+          } else {
+            const sanitizedEvents = events.map(ev => ({
+              ...ev,
+              ...(ev.summary !== undefined ? { summary: sanitizeUntrustedSnippet(ev.summary) } : {}),
+              ...(ev.description !== undefined
+                ? {
+                    description: ev.description.trim()
+                      ? sanitizeUntrustedText(`calendar:${calendarId}:${ev.id}`, ev.description)
+                      : '',
+                  }
+                : {}),
+            }));
+            result = {
+              connectionId,
+              calendarId,
+              events: sanitizedEvents,
+              count: sanitizedEvents.length,
+              untrustedExternalData: true,
+            };
+          }
           summary = `Listed ${events.length} live calendar event(s)`;
         } else if (tc.name === 'calendar_upsert_event_live') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
@@ -3018,47 +1987,6 @@ async function runEdgeAgentCommand(
   };
 }
 
-function ensureRoutineConversation(
-  store: EdgeD1Store,
-  clock: Clock,
-  ids: Ids,
-  routine: ScheduledRoutine
-): string {
-  if (routine.conversationId) {
-    const existing = store.get<Conversation>('conversations', routine.conversationId);
-    if (existing) return existing.id;
-  }
-  const conversationId = ids.next();
-  const nowIso = clock.iso();
-  store.put<Conversation>(
-    'conversations',
-    conversationId,
-    {
-      id: conversationId,
-      title: `Routine: ${routine.title}`.slice(0, 80),
-      version: 1,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      ...(routine.allowedConnectionIds ? { allowedConnectionIds: routine.allowedConnectionIds } : {}),
-    },
-    null
-  );
-  return conversationId;
-}
-
-const SESSION_ONLY_RPC_COMMANDS = new Set([
-  'draft.send',
-  'agent.action.confirm',
-  'ai.key.save',
-  'ai.key.remove',
-  'ai.usage.budget.save',
-  'ai.usage.week.reset',
-  'ai.usage.alerts.dismiss',
-  'routine.save',
-  'routine.delete',
-  'routine.runNow',
-]);
-
 async function executeApprovedAgentAction(
   env: EdgeEnv,
   store: EdgeD1Store,
@@ -3223,47 +2151,6 @@ async function executeApprovedAgentAction(
   throw new AppError('TOOL_FORBIDDEN', `Tool "${action.tool}" cannot be executed via confirmation.`);
 }
 
-export function kindsForRpcCommand(cmdType: string): readonly string[] | null {
-  switch (cmdType) {
-    case 'draft.send':
-      return ['drafts', 'edge_connections', 'connections', 'activity', 'settings'];
-    case 'ai.key.save':
-    case 'ai.key.remove':
-      return ['settings', 'activity'];
-    case 'ai.usage.get':
-    case 'ai.usage.budget.save':
-    case 'ai.usage.week.reset':
-    case 'ai.usage.alerts.dismiss':
-      return [
-        'settings',
-        'activity',
-        'ai_usage_daily',
-        'ai_usage_monthly',
-        'ai_usage_weekly',
-        'ai_usage_budget',
-        'ai_usage_meta',
-      ];
-    case 'routine.list':
-    case 'routine.save':
-    case 'routine.delete':
-      return ['settings', 'edge_connections', 'connections', ROUTINES_KIND, 'activity'];
-    case 'conversation.create':
-      return ['conversations', 'settings'];
-    case 'message.append':
-      return ['conversations', 'messages', 'settings', 'requests'];
-    default:
-      return null;
-  }
-}
-
-// Read-only RPCs that return a scoped `value` without `state`, preserving P3
-// selective single-query D1 loading while never emitting partial/wiped UiState.
-const LIGHTWEIGHT_NO_STATE_RPC_COMMANDS = new Set(['routine.list', 'ai.usage.get']);
-
-function isFirstPartyHumanAuth(auth: { source: 'cookie' | 'bearer'; tenant: TenantContext }): boolean {
-  return auth.source === 'cookie' || auth.tenant.clientId === ANDROID_CLIENT_ID;
-}
-
 async function handleApiRpc(
   request: Request,
   env: EdgeEnv,
@@ -3290,6 +2177,14 @@ async function handleApiRpc(
     return jsonResp(
       { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site RPC requests are blocked.' } },
       403
+    );
+  }
+  const rpcRl = await checkRateLimit(env, `rpc:${auth.tenant.tenantId}`, 120, 60_000, nowFn());
+  if (!rpcRl.allowed) {
+    return jsonResp(
+      { ok: false, error: { code: 'RATE_LIMITED', message: 'Too many requests. Try again shortly.' } },
+      429,
+      { 'Retry-After': String(rpcRl.retryAfterSeconds) }
     );
   }
 
@@ -3984,785 +2879,6 @@ async function handleApiRpc(
   });
 }
 
-async function executeConfirmedDraftSend(
-  env: EdgeEnv,
-  store: EdgeD1Store,
-  tenant: TenantContext,
-  payload: Record<string, unknown>,
-  clock: Clock,
-  ids: Ids,
-  options: OAuthHandlerOptions
-): Promise<{ draftId: string; status: 'sent'; messageId: string; threadId: string }> {
-  const draftId = typeof payload.id === 'string' ? payload.id : '';
-  const version = Number(payload.version);
-  const instruction = payload.instruction;
-  if (!draftId || !Number.isInteger(version) || instruction !== 'send') {
-    throw new AppError('CONFIRMATION_REQUIRED', 'Explicit instruction="send", draft id, and exact saved version are required.');
-  }
-
-  const row = store.get<ReplyDraft>('drafts', draftId);
-  if (!row) throw new AppError('NOT_FOUND', 'Reply draft not found.');
-  const draft = row.data;
-  if (draft.version !== version) {
-    throw new AppError('VERSION_CONFLICT', 'This draft changed on another device. Reload and review the latest version.');
-  }
-  if (draft.importedUnreviewed) {
-    throw new AppError('REVIEW_REQUIRED', 'Review and keep this imported draft before sending.');
-  }
-  if (['sent', 'pending', 'unknown'].includes(draft.status)) {
-    throw new AppError('DRAFT_LOCKED', `Draft is already "${draft.status}"; automatic retry is disabled.`);
-  }
-  if (!draft.userContent.trim() || !draft.body.trim() || !draft.to.length) {
-    throw new AppError('CONTENT_REQUIRED', 'Add recipients, your reply content, and a draft body before sending.');
-  }
-
-  // Optional exact-recipient / exact-subject verification when provided by /api/drafts/send.
-  if (Array.isArray(payload.to)) {
-    const expectedTo = payload.to.map(x => String(x).trim().toLowerCase()).sort().join(',');
-    const actualTo = draft.to.map(x => x.trim().toLowerCase()).sort().join(',');
-    if (expectedTo !== actualTo) {
-      throw new AppError('VERSION_CONFLICT', 'Recipients do not match the saved draft version.');
-    }
-  }
-  if (typeof payload.subject === 'string' && payload.subject.trim() !== draft.subject.trim()) {
-    throw new AppError('VERSION_CONFLICT', 'Subject does not match the saved draft version.');
-  }
-  if (typeof payload.bodyHash === 'string' && payload.bodyHash.trim()) {
-    const canonical = `${draft.to.map(a => a.trim().toLowerCase()).sort().join(',')}\0${draft.subject.trim()}\0${draft.body.replace(/\r\n?/g, '\n').trim()}`;
-    const expectedHash = await sha256Hex(canonical);
-    if (!timingSafeEqual(payload.bodyHash.trim().toLowerCase(), expectedHash.toLowerCase())) {
-      throw new AppError('VERSION_CONFLICT', 'Draft bodyHash does not match the saved draft version.');
-    }
-  }
-
-  const { accessToken, grant } = await getGoogleAccessToken(env, tenant.tenantId, draft.connectionId, options);
-  if (!grant.capabilities.includes('mail.send')) {
-    throw new AppError(
-      'INSUFFICIENT_SCOPE',
-      'This Google account does not have Gmail send permission (mail.send). Reconnect this account in Accounts and enable approved replies.'
-    );
-  }
-
-  const hasComposeScope = grant.scopes.includes(GMAIL_COMPOSE_SCOPE);
-  if (draft.gmailDraftId && hasComposeScope) {
-    const remoteDraft = await getGmailDraftAsync({
-      accessToken,
-      gmailDraftId: draft.gmailDraftId,
-      fetchImpl: options.fetchImpl,
-    });
-    if (!remoteDraft || !isGmailDraftMatchingLocal(draft, remoteDraft)) {
-      throw new AppError(
-        'DRAFT_DIVERGED',
-        'This Gmail draft was edited or deleted outside OrbitDesk. Reload the draft, review the latest changes, and confirm again before sending.'
-      );
-    }
-  }
-
-  // Durable pending marker BEFORE calling Gmail (fail-closed against duplicate sends!).
-  const pendingDraft: ReplyDraft = {
-    ...draft,
-    status: 'pending',
-    version: draft.version + 1,
-    updatedAt: clock.iso(),
-  };
-  store.put('drafts', draft.id, pendingDraft, draft.version);
-  await store.flush();
-
-  try {
-    const isReply = isReplyDraft(draft);
-    const sent = await sendGmailReplyAsync({
-      accessToken,
-      to: draft.to,
-      subject: draft.subject,
-      body: draft.body,
-      threadId: draft.threadId && draft.threadId !== 'new' ? draft.threadId : undefined,
-      isReply,
-      inReplyTo: draft.messageId || undefined,
-      references: draft.references || undefined,
-      fetchImpl: options.fetchImpl,
-    });
-    const completed: ReplyDraft = {
-      ...pendingDraft,
-      status: 'sent',
-      version: pendingDraft.version + 1,
-      updatedAt: clock.iso(),
-    };
-    store.put('drafts', draft.id, completed, pendingDraft.version);
-    addActivity(store, clock, ids, {
-      kind: 'draft.send',
-      status: 'success',
-      message: `Sent approved reply to ${draft.to.join(', ')} — "${draft.subject}" (v${draft.version}).`,
-    });
-    if (draft.gmailDraftId && hasComposeScope) {
-      try {
-        await deleteGmailDraftAsync({
-          accessToken,
-          gmailDraftId: draft.gmailDraftId,
-          fetchImpl: options.fetchImpl,
-        });
-      } catch {
-        // Best-effort cleanup after message is durably sent.
-      }
-    }
-    return { draftId: draft.id, status: 'sent', messageId: sent.id, threadId: sent.threadId };
-  } catch (err) {
-    const unknown: ReplyDraft = {
-      ...pendingDraft,
-      status: 'unknown',
-      version: pendingDraft.version + 1,
-      updatedAt: clock.iso(),
-    };
-    store.put('drafts', draft.id, unknown, pendingDraft.version);
-    addActivity(store, clock, ids, {
-      kind: 'draft.send',
-      status: 'unknown',
-      message: `Send outcome unknown for "${draft.subject}". Automatic retry disabled.`,
-    });
-    if (err instanceof AppError && err.code === 'PROVIDER_RATE_LIMITED') {
-      throw new AppError(
-        'PROVIDER_RATE_LIMITED',
-        'Gmail rate limit reached while sending. Check Sent Mail before retrying — automatic retry is disabled to prevent duplicates.',
-        err.retryAfterSeconds
-      );
-    }
-    if (err instanceof AppError && err.code === 'PROVIDER_UNAVAILABLE') {
-      throw new AppError(
-        'PROVIDER_UNAVAILABLE',
-        'Gmail was temporarily unavailable while sending. Check Sent Mail before retrying — automatic retry is disabled to prevent duplicates.'
-      );
-    }
-    throw err;
-  }
-}
-
-async function handleConfirmedDraftSendRoute(
-  request: Request,
-  env: EdgeEnv,
-  options: EdgeWorkerOptions
-): Promise<Response> {
-  const nowFn = options.now ?? Date.now;
-  const clock = nowClock(nowFn);
-  const ids = edgeIds();
-
-  // Strictly browser-session cookie ONLY — Bearer MCP tokens are ALWAYS rejected!
-  const cookieTenant = await authenticateSessionCookie(request, env, nowFn());
-  if (!cookieTenant) {
-    const hasBearer = /^bearer\s+/i.test(request.headers.get('authorization') || '');
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: hasBearer ? 'MCP_TOKEN_FORBIDDEN' : 'UNAUTHENTICATED',
-          message: hasBearer
-            ? 'MCP/Bearer tokens cannot send email. Open the draft in your OrbitDesk browser session to review and send.'
-            : 'Browser session required to send an approved reply.',
-        },
-      },
-      hasBearer ? 403 : 401
-    );
-  }
-  if (!isSameOriginPost(request, env)) {
-    return jsonResp(
-      { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site draft send requests are blocked.' } },
-      403
-    );
-  }
-
-  let body: Record<string, unknown>;
-  try {
-    body = await readJsonLimited(request);
-  } catch (err) {
-    return jsonResp(
-      { ok: false, error: { code: 'INVALID_INPUT', message: err instanceof Error ? err.message : 'Invalid body' } },
-      400
-    );
-  }
-
-  const headerConfirmed = request.headers.get('x-orbitdesk-confirm') === 'send';
-  const bodyConfirmed = body.confirm === true && body.instruction === 'send';
-  if (!headerConfirmed && !bodyConfirmed) {
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: 'CONFIRMATION_REQUIRED',
-          message: 'Explicit human confirmation (X-OrbitDesk-Confirm: send or confirm:true + instruction:"send") is required.',
-        },
-      },
-      400
-    );
-  }
-
-  const store = await EdgeD1Store.loadKinds(
-    env.DB,
-    cookieTenant.tenantId,
-    kindsForRpcCommand('draft.send')!,
-    clock
-  );
-  const loadMs = store.metrics().loadMs;
-  const appStart = performance.now();
-
-  try {
-    const value = await executeConfirmedDraftSend(
-      env,
-      store,
-      cookieTenant,
-      { ...body, instruction: 'send' },
-      clock,
-      ids,
-      options
-    );
-    const appMs = performance.now() - appStart;
-    const flushMs = store.isDirty() ? (await store.flush()).flushMs : 0;
-    return jsonResp({ ok: true, value }, 200, {
-      'server-timing': formatServerTiming(loadMs, appMs, flushMs),
-    });
-  } catch (err) {
-    const appMs = performance.now() - appStart;
-    const flushMs = store.isDirty() ? (await store.flush()).flushMs : 0;
-    const status =
-      err instanceof AppError && (err.code === 'VERSION_CONFLICT' || err.code === 'DRAFT_DIVERGED')
-        ? 409
-        : err instanceof AppError && err.code === 'INSUFFICIENT_SCOPE'
-          ? 403
-          : 400;
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: err instanceof AppError ? err.code : 'INTERNAL_ERROR',
-          message: scrubKey(err instanceof Error ? err.message : 'Send failed', env),
-        },
-      },
-      status,
-      { 'server-timing': formatServerTiming(loadMs, appMs, flushMs) }
-    );
-  }
-}
-
-function formatSseFrame(event: string, data: unknown): Uint8Array {
-  const encoded = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  return new TextEncoder().encode(encoded);
-}
-
-async function handleAgentStream(
-  request: Request,
-  env: EdgeEnv,
-  options: EdgeWorkerOptions,
-  ctx?: ExecutionContextLike
-): Promise<Response> {
-  const nowFn = options.now ?? Date.now;
-  const clock = nowClock(nowFn);
-  const ids = edgeIds();
-
-  const auth = await resolveSessionAuth(request, env, nowFn());
-  if (!auth) {
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: 'UNAUTHENTICATED',
-          message: 'Sign in with Google at /oauth/login to open your OrbitDesk workspace.',
-        },
-      },
-      401
-    );
-  }
-  if (auth.source === 'cookie' && !isSameOriginPost(request, env)) {
-    return jsonResp(
-      { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site stream requests are blocked.' } },
-      403
-    );
-  }
-
-  let rawBody: Record<string, unknown>;
-  try {
-    rawBody = await readJsonLimited(request);
-  } catch (err) {
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: err instanceof AppError ? err.code : 'INVALID_INPUT',
-          message: err instanceof Error ? err.message : 'Invalid request body.',
-        },
-      },
-      400
-    );
-  }
-
-  // Accept either wrapped `{ type: 'agent.run', payload: {...} }` (from streamAgent)
-  // or a flat payload `{ conversationId, text, allowedConnectionIds }`.
-  const payload =
-    rawBody.payload && typeof rawBody.payload === 'object' && !Array.isArray(rawBody.payload)
-      ? (rawBody.payload as Record<string, unknown>)
-      : rawBody;
-
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  const writer = writable.getWriter();
-  let streamClosed = false;
-  let writeChain: Promise<void> = Promise.resolve();
-
-  const send = (event: string, data: unknown) => {
-    if (streamClosed) return;
-    const frame = formatSseFrame(event, data);
-    writeChain = writeChain
-      .then(() => {
-        if (streamClosed) return;
-        return writer.write(frame);
-      })
-      .catch(() => {
-        streamClosed = true;
-      });
-  };
-
-  const pump = (async () => {
-    const store = await EdgeD1Store.load(env.DB, auth.tenant.tenantId, clock);
-    let tenantAiKeys: TenantAiKeyMap = {};
-    if (env.ORBITDESK_MASTER_KEY?.trim()) {
-      try {
-        const vault = createEdgeSecretVault(env, auth.tenant.tenantId, clock);
-        tenantAiKeys = await loadTenantAiKeyMap(vault);
-      } catch {
-        // Surface missing/corrupt vault cleanly inside runEdgeAgentCommand.
-      }
-    }
-
-    let streamedChars = 0;
-    try {
-      const value = await runEdgeAgentCommand(
-        env,
-        store,
-        auth.tenant,
-        payload,
-        clock,
-        ids,
-        options,
-        tenantAiKeys,
-        false,
-        false,
-        (event, data) => send(event, data),
-        {
-          streamEnabled: true,
-          onTextDelta: (chunk: string) => {
-            if (!chunk) return;
-            streamedChars += chunk.length;
-            send('delta', { text: chunk });
-          },
-          onRoundReset: (nextRound: number) => {
-            streamedChars = 0;
-            send('round_reset', { round: nextRound });
-          },
-        }
-      );
-      if (streamedChars === 0) {
-        const fullText = value.assistantMessage.text || '';
-        const chunkSize = 48;
-        for (let i = 0; i < fullText.length; i += chunkSize) {
-          send('delta', { text: fullText.slice(i, i + chunkSize) });
-        }
-      }
-      if (store.isDirty()) {
-        await store.flush();
-      }
-      const state = await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys);
-      send('done', {
-        ok: true,
-        value,
-        ...(state ? { state } : {}),
-      });
-    } catch (err) {
-      if (store.isDirty()) {
-        try {
-          await store.flush();
-        } catch {
-          // Preserve original agent error when reporting over SSE.
-        }
-      }
-      const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
-      const message = scrubKey(err instanceof Error ? err.message : 'Agent stream failed.', env, tenantAiKeys);
-      send('error', { ok: false, error: { code, message } });
-    } finally {
-      await writeChain;
-      if (!streamClosed) {
-        streamClosed = true;
-        try {
-          await writer.close();
-        } catch {
-          // Already closed.
-        }
-      }
-    }
-  })();
-
-  ctx?.waitUntil?.(pump);
-  pump.catch(() => {});
-
-  return new Response(readable, {
-    status: 200,
-    headers: securityHeaders({
-      'content-type': 'text/event-stream; charset=utf-8',
-      'x-accel-buffering': 'no',
-    }),
-  });
-}
-
-async function handleAccountDeleteRoute(
-  request: Request,
-  env: EdgeEnv,
-  options: EdgeWorkerOptions
-): Promise<Response> {
-  const nowFn = options.now ?? Date.now;
-  const auth = await resolveSessionAuth(request, env, nowFn());
-  if (!auth) {
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: 'UNAUTHENTICATED',
-          message: 'Sign in with OrbitDesk to delete your account.',
-        },
-      },
-      401
-    );
-  }
-  if (!isFirstPartyHumanAuth(auth)) {
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: 'MCP_TOKEN_FORBIDDEN',
-          message: 'Dynamic MCP/Bearer tokens cannot delete accounts. Open OrbitDesk directly to manage your account.',
-        },
-      },
-      403
-    );
-  }
-  if (auth.source === 'cookie' && !isSameOriginPost(request, env)) {
-    return jsonResp(
-      { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site account deletion requests are blocked.' } },
-      403
-    );
-  }
-
-  const headerConfirm = request.headers.get('x-orbitdesk-confirm')?.trim();
-  let confirmed = headerConfirm === 'DELETE';
-  if (!confirmed) {
-    const rawText = await request.text();
-    if (rawText.trim()) {
-      try {
-        const parsed = JSON.parse(rawText) as Record<string, unknown>;
-        confirmed = parsed?.confirm === 'DELETE';
-      } catch {
-        return jsonResp(
-          { ok: false, error: { code: 'INVALID_INPUT', message: 'Request body must be valid JSON.' } },
-          400
-        );
-      }
-    }
-  }
-  if (!confirmed) {
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: 'CONFIRMATION_REQUIRED',
-          message: 'Explicit confirmation (X-OrbitDesk-Confirm: DELETE or JSON { "confirm": "DELETE" }) is required.',
-        },
-      },
-      400
-    );
-  }
-
-  // Best-effort upstream OAuth token revocation before wiping encrypted grants.
-  // Never log token values; account deletion must always proceed even if a provider fails.
-  try {
-    const clock = nowClock(nowFn);
-    const activeVault = createEdgeSecretVault(env, auth.tenant.tenantId, clock);
-    const grants = await activeVault.getJsonManyByPrefix<Record<string, unknown>>('grant:');
-    const baseFetch = options.fetchImpl ?? fetch;
-    const revokeTasks: Promise<void>[] = [];
-    for (const grant of Object.values(grants)) {
-      if (!grant || typeof grant !== 'object') continue;
-      const refreshToken = typeof grant.refreshToken === 'string' ? grant.refreshToken.trim() : '';
-      const accessToken = typeof grant.accessToken === 'string' ? grant.accessToken.trim() : '';
-      const token = refreshToken || accessToken;
-      if (!token) continue;
-      if (grant.provider === 'zoho' && typeof grant.region === 'string' && isValidZohoRegion(grant.region)) {
-        const region = grant.region;
-        revokeTasks.push(
-          revokeWithTimeout(baseFetch, ACCOUNT_DELETE_REVOKE_TIMEOUT_MS, boundedFetch =>
-            revokeZohoTokenAsync({
-              region,
-              token,
-              fetchImpl: boundedFetch,
-              timeoutMs: ACCOUNT_DELETE_REVOKE_TIMEOUT_MS,
-            })
-          )
-        );
-      } else {
-        revokeTasks.push(
-          revokeWithTimeout(baseFetch, ACCOUNT_DELETE_REVOKE_TIMEOUT_MS, boundedFetch =>
-            revokeGoogleTokenAsync(token, boundedFetch)
-          )
-        );
-      }
-    }
-    if (revokeTasks.length > 0) {
-      await Promise.allSettled(revokeTasks);
-    }
-  } catch {
-    // Proceed unconditionally with tenant deletion even if vault setup/listing fails.
-  }
-
-  const deleted = await deleteTenantData(env.DB, auth.tenant.tenantId);
-  return jsonResp({ ok: true, value: deleted }, 200, {
-    'set-cookie': clearSessionCookieHeader(env),
-  });
-}
-
-async function handlePushStatusRoute(
-  request: Request,
-  env: EdgeEnv,
-  options: EdgeWorkerOptions
-): Promise<Response> {
-  const nowFn = options.now ?? Date.now;
-  const clock = nowClock(nowFn);
-  const auth = await resolveSessionAuth(request, env, nowFn());
-  if (!auth) {
-    return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to check push status.' } },
-      401
-    );
-  }
-  if (!isFirstPartyHumanAuth(auth)) {
-    return jsonResp(
-      { ok: false, error: { code: 'MCP_TOKEN_FORBIDDEN', message: 'Dynamic MCP/Bearer tokens cannot inspect push subscriptions.' } },
-      403
-    );
-  }
-  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
-  const subs = listPushSubscriptions(store);
-  const vapid = getVapidConfig(env);
-  return jsonResp({
-    ok: true,
-    value: {
-      vapidConfigured: Boolean(vapid),
-      ...(vapid ? { vapidPublicKey: vapid.publicKey } : {}),
-      hasPushSubscription: subs.length > 0,
-      pushSubscriptionCount: subs.length,
-      subscriptions: subs.map(s => ({
-        id: s.id,
-        ...(s.label ? { label: s.label } : {}),
-        createdAt: s.createdAt,
-        updatedAt: s.updatedAt,
-      })),
-    },
-  });
-}
-
-async function handlePushTestRoute(
-  request: Request,
-  env: EdgeEnv,
-  options: EdgeWorkerOptions
-): Promise<Response> {
-  const nowFn = options.now ?? Date.now;
-  const nowMs = nowFn();
-  const clock = nowClock(nowFn);
-  const auth = await resolveSessionAuth(request, env, nowMs);
-  if (!auth) {
-    return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to send a test push.' } },
-      401
-    );
-  }
-  if (!isFirstPartyHumanAuth(auth)) {
-    return jsonResp(
-      { ok: false, error: { code: 'MCP_TOKEN_FORBIDDEN', message: 'Dynamic MCP/Bearer tokens cannot trigger push notifications.' } },
-      403
-    );
-  }
-  if (auth.source === 'cookie' && !isSameOriginPost(request, env)) {
-    return jsonResp(
-      { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site push test requests are blocked.' } },
-      403
-    );
-  }
-  const rl = await checkRateLimit(env, `push:test:${auth.tenant.tenantId}`, 10, 3600_000, nowMs);
-  if (!rl.allowed) {
-    return jsonResp(
-      { ok: false, error: { code: 'RATE_LIMITED', message: 'Too many test push notifications. Try again later.' } },
-      429,
-      { 'Retry-After': String(rl.retryAfterSeconds) }
-    );
-  }
-
-  const vapid = getVapidConfig(env);
-  if (!vapid) {
-    return jsonResp(
-      {
-        ok: false,
-        error: {
-          code: 'SETUP_REQUIRED',
-          message: 'Web Push VAPID keys are not configured on this server yet. Run `node scripts/generate-vapid.mjs` and upload VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY.',
-        },
-      },
-      400
-    );
-  }
-
-  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
-  const summary = await sendPushToTenant(
-    store,
-    clock,
-    env,
-    {
-      title: 'OrbitDesk Push Active',
-      body: 'Browser push alerts are configured and working on this device.',
-      url: '/',
-      tag: 'orbitdesk-push-test',
-      urgency: 'normal',
-    },
-    { fetchImpl: options.fetchImpl, now: nowFn }
-  );
-  if (store.isDirty()) await store.flush();
-  const remaining = listPushSubscriptions(store);
-  return jsonResp({
-    ok: true,
-    value: {
-      ...summary,
-      hasPushSubscription: remaining.length > 0,
-      pushSubscriptionCount: remaining.length,
-    },
-  });
-}
-
-async function handlePushSubscribeRoute(
-  request: Request,
-  env: EdgeEnv,
-  options: EdgeWorkerOptions
-): Promise<Response> {
-  const nowFn = options.now ?? Date.now;
-  const clock = nowClock(nowFn);
-  const auth = await resolveSessionAuth(request, env, nowFn());
-  if (!auth) {
-    return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to enable push notifications.' } },
-      401
-    );
-  }
-  if (!isFirstPartyHumanAuth(auth)) {
-    return jsonResp(
-      { ok: false, error: { code: 'MCP_TOKEN_FORBIDDEN', message: 'Dynamic MCP/Bearer tokens cannot register push subscriptions.' } },
-      403
-    );
-  }
-  if (auth.source === 'cookie' && !isSameOriginPost(request, env)) {
-    return jsonResp(
-      { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site push subscription requests are blocked.' } },
-      403
-    );
-  }
-
-  let body: Record<string, unknown>;
-  try {
-    body = await readJsonLimited(request, 16_384);
-  } catch (err) {
-    return jsonResp(
-      { ok: false, error: { code: 'INVALID_INPUT', message: err instanceof Error ? err.message : 'Invalid body' } },
-      400
-    );
-  }
-
-  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
-  try {
-    const saved = savePushSubscription(store, clock, body);
-    if (store.isDirty()) await store.flush();
-    const subs = listPushSubscriptions(store);
-    return jsonResp({
-      ok: true,
-      value: {
-        id: saved.id,
-        ...(saved.label ? { label: saved.label } : {}),
-        createdAt: saved.createdAt,
-        updatedAt: saved.updatedAt,
-        hasPushSubscription: subs.length > 0,
-        pushSubscriptionCount: subs.length,
-      },
-    });
-  } catch (err) {
-    const code = err instanceof AppError ? err.code : 'INVALID_INPUT';
-    const status = code === 'RECORD_LIMIT' ? 429 : 400;
-    return jsonResp(
-      { ok: false, error: { code, message: scrubKey(err instanceof Error ? err.message : 'Push subscription rejected', env) } },
-      status
-    );
-  }
-}
-
-async function handlePushUnsubscribeRoute(
-  request: Request,
-  env: EdgeEnv,
-  options: EdgeWorkerOptions
-): Promise<Response> {
-  const nowFn = options.now ?? Date.now;
-  const clock = nowClock(nowFn);
-  const auth = await resolveSessionAuth(request, env, nowFn());
-  if (!auth) {
-    return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to remove push subscriptions.' } },
-      401
-    );
-  }
-  if (!isFirstPartyHumanAuth(auth)) {
-    return jsonResp(
-      { ok: false, error: { code: 'MCP_TOKEN_FORBIDDEN', message: 'Dynamic MCP/Bearer tokens cannot remove push subscriptions.' } },
-      403
-    );
-  }
-  if (auth.source === 'cookie' && !isSameOriginPost(request, env)) {
-    return jsonResp(
-      { ok: false, error: { code: 'CSRF_BLOCKED', message: 'Cross-site push removal requests are blocked.' } },
-      403
-    );
-  }
-
-  let endpoint = new URL(request.url).searchParams.get('endpoint')?.trim() ?? '';
-  if (!endpoint) {
-    const rawText = await request.text();
-    if (rawText.trim()) {
-      try {
-        const parsed = JSON.parse(rawText) as Record<string, unknown>;
-        if (typeof parsed?.endpoint === 'string') endpoint = parsed.endpoint.trim();
-      } catch {
-        return jsonResp(
-          { ok: false, error: { code: 'INVALID_INPUT', message: 'Request body must be valid JSON.' } },
-          400
-        );
-      }
-    }
-  }
-  if (!endpoint) {
-    return jsonResp(
-      { ok: false, error: { code: 'INVALID_INPUT', message: 'Push subscription endpoint is required.' } },
-      400
-    );
-  }
-
-  const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, [PUSH_SUBS_KIND], clock);
-  const removed = removePushSubscription(store, endpoint);
-  if (store.isDirty()) await store.flush();
-  const subs = listPushSubscriptions(store);
-  return jsonResp({
-    ok: true,
-    value: {
-      ...removed,
-      hasPushSubscription: subs.length > 0,
-      pushSubscriptionCount: subs.length,
-    },
-  });
-}
-
 export async function handleEdgeRequest(
   request: Request,
   env: EdgeEnv,
@@ -4800,7 +2916,13 @@ export async function handleEdgeRequest(
 
   // SSE agent streaming endpoint (cookie or Bearer authenticated)
   if (path === '/api/agent/stream' && method === 'POST') {
-    return handleAgentStream(request, env, options, _ctx);
+    return handleAgentStream(
+      request,
+      env,
+      options,
+      { runEdgeAgentCommand, projectFullState },
+      _ctx
+    );
   }
 
   // Explicit human-only confirmed email send route (NOT reachable by MCP tokens)
@@ -4831,267 +2953,12 @@ export async function handleEdgeRequest(
 }
 
 export async function handleEdgeScheduled(
-  _event: ScheduledEventLike,
+  event: ScheduledEventLike,
   env: EdgeEnv,
-  _ctx?: ExecutionContextLike,
+  ctx?: ExecutionContextLike,
   options: OAuthHandlerOptions = {}
-): Promise<{
-  checkedTenants: number;
-  syncedTenants: number;
-  warnings: string[];
-  prunedRows: PruneExpiredEdgeRowsResult | null;
-}> {
-  const clock = nowClock(options.now ?? Date.now);
-  const ids = edgeIds();
-  const warnings: string[] = [];
-
-  let prunedRows: PruneExpiredEdgeRowsResult | null = null;
-  try {
-    prunedRows = await pruneExpiredEdgeRows(env.DB, clock.now(), 200);
-  } catch (err) {
-    warnings.push(scrubKey(err instanceof Error ? err.message : 'D1 GC prune failed', env));
-  }
-
-  const limit = Math.min(
-    MAX_CRON_TENANTS,
-    Math.max(1, Number.parseInt(env.MAX_BETA_TENANTS ?? '', 10) || MAX_CRON_TENANTS)
-  );
-
-  // Round-robin tenant selection persisted in rate_limits to prevent starvation.
-  const cursorRow = await env.DB.prepare('SELECT updated_at FROM rate_limits WHERE bucket_key = ?')
-    .bind(CRON_TENANT_CURSOR_KEY)
-    .first<{ updated_at?: string }>();
-  const afterTenantId = typeof cursorRow?.updated_at === 'string' ? cursorRow.updated_at : '';
-
-  const afterRes = afterTenantId
-    ? await env.DB.prepare(
-        'SELECT tenant_id, email FROM tenants WHERE tenant_id > ? ORDER BY tenant_id ASC LIMIT ?'
-      )
-        .bind(afterTenantId, limit)
-        .all<{ tenant_id: string; email?: string }>()
-    : await env.DB.prepare('SELECT tenant_id, email FROM tenants ORDER BY tenant_id ASC LIMIT ?')
-        .bind(limit)
-        .all<{ tenant_id: string; email?: string }>();
-
-  const batch = [...(afterRes.results ?? [])];
-  if (afterTenantId && batch.length < limit) {
-    const remaining = limit - batch.length;
-    const wrapRes = await env.DB.prepare('SELECT tenant_id, email FROM tenants ORDER BY tenant_id ASC LIMIT ?')
-      .bind(remaining)
-      .all<{ tenant_id: string; email?: string }>();
-    const seen = new Set(batch.map(r => r.tenant_id));
-    for (const r of wrapRes.results ?? []) {
-      if (!seen.has(r.tenant_id) && batch.length < limit) {
-        batch.push(r);
-        seen.add(r.tenant_id);
-      }
-    }
-  }
-
-  let cronSubrequestsUsed = 0;
-  const baseCronFetch = options.fetchImpl ?? globalThis.fetch;
-  const cronBudgetedFetch: typeof fetch = (input, init) => {
-    if (cronSubrequestsUsed >= MAX_CRON_SUBREQUESTS) {
-      return Promise.reject(
-        new AppError('SYNC_BUDGET_REACHED', 'Scheduled run reached shared subrequest limit; remaining work deferred to next tick.')
-      );
-    }
-    cronSubrequestsUsed++;
-    return baseCronFetch(input, init);
-  };
-  const cronBudgetedOptions: OAuthHandlerOptions = { ...options, fetchImpl: cronBudgetedFetch };
-
-  let checkedTenants = 0;
-  let syncedTenants = 0;
-  let lastProcessedTenantId = '';
-
-  for (const row of batch) {
-    if (cronSubrequestsUsed >= MAX_CRON_SUBREQUESTS) break;
-    const prevProcessedTenantId = lastProcessedTenantId;
-    checkedTenants++;
-    lastProcessedTenantId = row.tenant_id;
-    let tenantAiKeys: TenantAiKeyMap = {};
-    try {
-      const store = await EdgeD1Store.load(env.DB, row.tenant_id, clock);
-      const settings = readSettingsFromStore(store);
-      if (!settings.automationEnabled) continue;
-
-      // Load tenant encrypted BYOK AI keys (zero cost when no ai_keys:* rows exist).
-      if (env.ORBITDESK_MASTER_KEY?.trim()) {
-        try {
-          const vault = createEdgeSecretVault(env, row.tenant_id, clock);
-          tenantAiKeys = await loadTenantAiKeyMap(vault);
-        } catch (err) {
-          warnings.push(scrubKey(err instanceof Error ? err.message : 'Failed to load tenant AI keys', env));
-        }
-      }
-
-      const tenantEmail =
-        row.email?.trim() ||
-        (env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'unknown@local' : env.OWNER_EMAIL || 'owner@local');
-
-      // Run at most 1 due scheduled routine FIRST (skipping full syncTenantAsync on that tick)
-      // to protect the shared per-invocation subrequest budget. Unattended runs forbid external writes
-      // except Calendar when explicitly opted in via allowCalendarWrite.
-      const dueRoutines = listRoutines(store, clock.now()).filter(r => isRoutineDue(r, clock.now()));
-      if (dueRoutines.length > 0) {
-        const routine = dueRoutines[0];
-        const dateKey = localDateKeyAndClock(clock.now(), routine.timeZone).dateKey;
-        const aiStatus = buildAiStatus(env, settings, tenantAiKeys, tenantEmail);
-        if (!aiStatus.configured) {
-          recordRoutineOutcome(store, clock, routine.id, {
-            dateKey,
-            status: 'skipped',
-            summary: 'AI is not enabled or no confirmed API key is configured. Enable AI and save a key in Settings.',
-          });
-          addActivity(store, clock, ids, {
-            kind: 'routine.run',
-            status: 'warning',
-            message: `Skipped routine "${routine.title}" (AI not configured).`,
-          });
-        } else {
-          if (cronSubrequestsUsed >= MAX_CRON_SUBREQUESTS - 2) {
-            // Defer cleanly to next tick without advancing cursor past this tenant.
-            checkedTenants--;
-            lastProcessedTenantId = prevProcessedTenantId;
-            break;
-          }
-          const conversationId = ensureRoutineConversation(store, clock, ids, routine);
-          const tenantCtx: TenantContext = {
-            tenantId: row.tenant_id,
-            email: tenantEmail,
-            scopes: [],
-          };
-          try {
-            const agentRes = await runEdgeAgentCommand(
-              env,
-              store,
-              tenantCtx,
-              {
-                conversationId,
-                text: routine.prompt,
-                ...(routine.allowedConnectionIds ? { allowedConnectionIds: routine.allowedConnectionIds } : {}),
-              },
-              clock,
-              ids,
-              cronBudgetedOptions,
-              tenantAiKeys,
-              true,
-              routine.allowCalendarWrite === true
-            );
-            const summaryPreview = scrubKey(agentRes.assistantMessage.text, env, tenantAiKeys).slice(0, 280);
-            recordRoutineOutcome(store, clock, routine.id, {
-              dateKey,
-              status: 'success',
-              summary: summaryPreview,
-              conversationId,
-            });
-            addActivity(store, clock, ids, {
-              kind: 'routine.run',
-              status: 'success',
-              message: `Ran scheduled routine "${routine.title}".`,
-            });
-            if (getVapidConfig(env) && cronSubrequestsUsed < MAX_CRON_SUBREQUESTS - 1) {
-              await sendPushToTenant(
-                store,
-                clock,
-                env,
-                {
-                  title: `Routine: ${routine.title}`,
-                  body: summaryPreview || 'Scheduled task finished cleanly.',
-                  url: '/',
-                  tag: `routine-${routine.id}`,
-                },
-                {
-                  fetchImpl: cronBudgetedFetch,
-                  now: options.now,
-                  maxDevices: Math.max(1, MAX_CRON_SUBREQUESTS - cronSubrequestsUsed),
-                }
-              );
-            }
-          } catch (err) {
-            const errMsg = scrubKey(err instanceof Error ? err.message : 'Scheduled routine failed.', env, tenantAiKeys).slice(0, 280);
-            recordRoutineOutcome(store, clock, routine.id, {
-              dateKey,
-              status: 'error',
-              summary: errMsg,
-              conversationId,
-            });
-            addActivity(store, clock, ids, {
-              kind: 'routine.run',
-              status: 'error',
-              message: `Scheduled routine "${routine.title}" failed: ${errMsg}`,
-            });
-            warnings.push(`Routine "${routine.title}": ${errMsg}`);
-          }
-        }
-      } else {
-        const result = await syncTenantAsync(env, row.tenant_id, store, clock, ids, cronBudgetedOptions);
-        warnings.push(...result.warnings);
-        if (getVapidConfig(env) && cronSubrequestsUsed < MAX_CRON_SUBREQUESTS - 1) {
-          const todayKey = localDateKeyAndClock(clock.now(), settings.timeZone).dateKey;
-          const digestMeta = store.get<{ lastSentDateKey?: string }>('ai_usage_meta', 'push_daily_digest');
-          if (digestMeta?.data?.lastSentDateKey !== todayKey) {
-            const pendingDrafts = store
-              .list<ReplyDraft>('drafts')
-              .filter(r => r.data.status === 'draft').length;
-            const dueToday = store
-              .list<Task>('tasks')
-              .filter(
-                r =>
-                  r.data.status === 'open' &&
-                  r.data.officialDue?.kind === 'date' &&
-                  r.data.officialDue.date <= todayKey
-              ).length;
-            if (pendingDrafts > 0 || dueToday > 0) {
-              const parts: string[] = [];
-              if (dueToday > 0) parts.push(`${dueToday} deadline${dueToday === 1 ? '' : 's'} due`);
-              if (pendingDrafts > 0) parts.push(`${pendingDrafts} draft${pendingDrafts === 1 ? '' : 's'} awaiting approval`);
-              const pushRes = await sendPushToTenant(
-                store,
-                clock,
-                env,
-                {
-                  title: 'OrbitDesk Daily Heads-Up',
-                  body: `${parts.join(' · ')}. Open OrbitDesk to review.`,
-                  url: '/',
-                  tag: `daily-digest-${todayKey}`,
-                },
-                {
-                  fetchImpl: cronBudgetedFetch,
-                  now: options.now,
-                  maxDevices: Math.max(1, MAX_CRON_SUBREQUESTS - cronSubrequestsUsed),
-                }
-              );
-              if (pushRes.delivered > 0) {
-                store.put(
-                  'ai_usage_meta',
-                  'push_daily_digest',
-                  { lastSentDateKey: todayKey },
-                  digestMeta?.version ?? null
-                );
-              }
-            }
-          }
-        }
-      }
-
-      if (store.isDirty()) await store.flush();
-      syncedTenants++;
-    } catch (err) {
-      warnings.push(scrubKey(err instanceof Error ? err.message : 'Scheduled sync error', env, tenantAiKeys));
-    }
-  }
-
-  if (lastProcessedTenantId) {
-    await env.DB.prepare(
-      'INSERT OR REPLACE INTO rate_limits (bucket_key, window_start, count, updated_at) VALUES (?, ?, ?, ?)'
-    )
-      .bind(CRON_TENANT_CURSOR_KEY, clock.now(), checkedTenants, lastProcessedTenantId)
-      .run();
-  }
-
-  return { checkedTenants, syncedTenants, warnings, prunedRows };
+): Promise<EdgeScheduledResult> {
+  return runEdgeScheduled(event, env, ctx, options, runEdgeAgentCommand);
 }
 
 const worker = {

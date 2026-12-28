@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { EdgeD1Store } from '../../src/edge/d1-store.js';
 import { SESSION_COOKIE_NAME, createSessionToken } from '../../src/edge/oauth21.js';
 import { ALL_STATE_KINDS, handleEdgeRequest } from '../../src/edge/worker.js';
+import { handleRemoteMcp } from '../../src/mcp/remote.js';
 import type { D1Database, D1PreparedStatement, D1Result, EdgeEnv } from '../../src/edge/types.js';
 import { AppError, type Clock, type ConnectionView, type UiState } from '../../src/shared/contracts.js';
 import {
@@ -560,6 +561,71 @@ describe('EdgeD1Store selective loading (real node:sqlite + 0001_init.sql)', () 
     expect(usageGet.ok).toBe(true);
     expect((usageGet.value as { dailyRequestLimit?: number }).dailyRequestLimit).toBe(250);
     expect(usageGet.state).toBeUndefined();
+  });
+
+  it('preflights multi-chunk (>50-row) flush() before committing chunk 1 so conflicts never partially commit', async () => {
+    const db = createRealSqliteD1();
+    const writer1 = await EdgeD1Store.load(db, 'tenant-chunk', fixedClock);
+    for (let i = 0; i < 60; i++) {
+      writer1.put('tasks', `t${String(i).padStart(2, '0')}`, { title: `Initial ${i}` }, null);
+    }
+    await writer1.flush();
+
+    const stale = await EdgeD1Store.load(db, 'tenant-chunk', fixedClock);
+    const other = await EdgeD1Store.load(db, 'tenant-chunk', fixedClock);
+
+    // Concurrent writer bumps row 55 (in chunk 2, after first 50 rows).
+    other.put('tasks', 't55', { title: 'Concurrent update' }, 1);
+    await other.flush();
+
+    // Stale writer modifies all 60 rows (chunk 1: 0..49, chunk 2: 50..59).
+    for (let i = 0; i < 60; i++) {
+      stale.put('tasks', `t${String(i).padStart(2, '0')}`, { title: `Stale ${i}` }, 1);
+    }
+    await expect(stale.flush()).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect(stale.isDirty()).toBe(true);
+
+    // Verify chunk 1 row t00 was NOT committed in D1!
+    const reloaded = await EdgeD1Store.load(db, 'tenant-chunk', fixedClock);
+    expect(reloaded.get<{ title: string }>('tasks', 't00')?.data.title).toBe('Initial 0');
+    expect(reloaded.get<{ title: string }>('tasks', 't55')?.data.title).toBe('Concurrent update');
+  });
+
+  it('handleRemoteMcp loads selective record kinds for scoped tools instead of full tenant scan', async () => {
+    const db = createRealSqliteD1();
+    await seedTenantRecords(db);
+    const env: EdgeEnv = {
+      DB: db,
+      ORBITDESK_MODE: 'self_hosted',
+      ORBITDESK_BASE_URL: 'https://orbitdesk.example.workers.dev',
+      ORBITDESK_MASTER_KEY: 'mcp-selective-load-master-key-32-bytes!',
+      OWNER_EMAIL: 'owner@example.com',
+      GOOGLE_CLIENT_ID: 'gcid',
+      GOOGLE_CLIENT_SECRET: 'gsec',
+    };
+    db.queries = [];
+    const res = await handleRemoteMcp(
+      new Request('https://orbitdesk.example.workers.dev/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'orbitdesk_list_tasks', arguments: {} },
+        }),
+      }),
+      env,
+      {
+        tenant: { tenantId: 'tenant-a', email: 'owner@example.com', scopes: ['orbitdesk:read'] },
+        now: fixedClock.now,
+      }
+    );
+    expect(res.status).toBe(200);
+    const recordQueries = db.queries.filter(q => /FROM records\b/i.test(q.sql));
+    expect(recordQueries).toHaveLength(1);
+    expect(recordQueries[0].sql).toMatch(/WHERE tenant_id = \? AND kind IN \(/i);
+    expect(recordQueries[0].bindings.slice(1)).toEqual(['tasks', 'category_rules']);
   });
 });
 

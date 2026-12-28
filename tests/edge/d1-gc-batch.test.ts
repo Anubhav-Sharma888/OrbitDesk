@@ -13,6 +13,7 @@ import {
 } from '../../src/edge/d1-store.js';
 import {
  CRON_TENANT_CURSOR_KEY,
+ OAUTH_CLIENT_RETENTION_MS,
  RATE_LIMIT_RETENTION_MS,
  pruneExpiredEdgeRows
 } from '../../src/edge/gc.js';
@@ -189,6 +190,7 @@ describe('pruneExpiredEdgeRows (src/edge/gc.ts)', () => {
    oauthPendingGoogle: 1,
    mcpSessions: 1,
    rateLimits: 1,
+   oauthClients: 0,
    total: 7
   });
 
@@ -240,6 +242,74 @@ describe('pruneExpiredEdgeRows (src/edge/gc.ts)', () => {
 
   const pass4 = await pruneExpiredEdgeRows(db, nowMs, 2);
   expect(pass4.total).toBe(0);
+ });
+
+ it('prunes stale public DCR oauth_clients (>30d with no active tokens/codes) while protecting orbitdesk-android', async () => {
+  const db = createRealSqliteD1();
+  const nowMs = fixedClock.now();
+  const oldIso = new Date(nowMs - OAUTH_CLIENT_RETENTION_MS - 1000).toISOString();
+  const freshIso = new Date(nowMs - OAUTH_CLIENT_RETENTION_MS + 60_000).toISOString();
+
+  const insertClient = (clientId: string, createdAt: string) =>
+   db
+    .prepare(
+     'INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, grant_types_json, response_types_json, token_endpoint_auth_method, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+    .bind(clientId, clientId, '["https://example.com/cb"]', '["authorization_code"]', '["code"]', 'none', 'orbitdesk:read', createdAt)
+    .run();
+
+  await insertClient('orbitdesk-android', oldIso); // MUST survive
+  await insertClient('dcr_stale_unused', oldIso); // MUST be pruned
+  await insertClient('dcr_stale_only_dead', oldIso); // MUST be pruned (only revoked/consumed)
+  await insertClient('dcr_stale_active_tok', oldIso); // MUST survive (active token)
+  await insertClient('dcr_stale_active_code', oldIso); // MUST survive (active auth code)
+  await insertClient('dcr_recent_unused', freshIso); // MUST survive (<30 days)
+
+  // Dead token + dead auth code for dcr_stale_only_dead
+  await db
+   .prepare(
+    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   )
+   .bind('tok_dead', 'access', 'f_dead', 'dcr_stale_only_dead', 't1', 's', nowMs + 60_000, nowMs - 100, oldIso)
+   .run();
+  await db
+   .prepare(
+    'INSERT INTO oauth_auth_codes (code_hash, client_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   )
+   .bind('code_dead', 'dcr_stale_only_dead', 't1', 'https://cb', 's', 'ch', 'S256', nowMs + 60_000, nowMs - 100, oldIso)
+   .run();
+
+  // Active token for dcr_stale_active_tok
+  await db
+   .prepare(
+    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   )
+   .bind('tok_active_c', 'access', 'f_act', 'dcr_stale_active_tok', 't1', 's', nowMs + 60_000, null, oldIso)
+   .run();
+
+  // Active auth code for dcr_stale_active_code
+  await db
+   .prepare(
+    'INSERT INTO oauth_auth_codes (code_hash, client_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+   )
+   .bind('code_active_c', 'dcr_stale_active_code', 't1', 'https://cb', 's', 'ch', 'S256', nowMs + 60_000, null, oldIso)
+   .run();
+
+  const res = await pruneExpiredEdgeRows(db, nowMs, 200);
+  expect(res.oauthClients).toBe(2);
+  expect(res.oauthTokens).toBe(1);
+  expect(res.oauthAuthCodes).toBe(1);
+  expect(res.total).toBe(4);
+
+  const remaining = (
+   await db.prepare('SELECT client_id FROM oauth_clients ORDER BY client_id ASC').all<{ client_id: string }>()
+  ).results.map(r => r.client_id);
+  expect(remaining).toEqual([
+   'dcr_recent_unused',
+   'dcr_stale_active_code',
+   'dcr_stale_active_tok',
+   'orbitdesk-android'
+  ]);
  });
 });
 

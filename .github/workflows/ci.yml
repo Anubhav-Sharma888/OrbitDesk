@@ -27,6 +27,49 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Static UI security hygiene check
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const forbidden = [
+              { name: "innerHTML", re: /\binnerHTML\b/ },
+              { name: "outerHTML", re: /\bouterHTML\b/ },
+              { name: "insertAdjacentHTML", re: /\binsertAdjacentHTML\b/ },
+              { name: "eval(", re: /\beval\s*\(/ },
+              { name: "new Function(", re: /\bnew\s+Function\s*\(/ },
+            ];
+            function walk(dir, out = []) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(full, out);
+                else if (/\.(ts|js|mjs|cjs|html)$/.test(ent.name)) out.push(full);
+              }
+              return out;
+            }
+            const stripComments = (src) =>
+              src
+                .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+                .replace(/(^|\s)\/\/[^\n]*/g, "$1");
+            const hits = [];
+            for (const file of walk("src/ui")) {
+              const cleaned = stripComments(fs.readFileSync(file, "utf8"));
+              cleaned.split(/\r?\n/).forEach((line, idx) => {
+                for (const { name, re } of forbidden) {
+                  if (re.test(line)) hits.push(`${file}:${idx + 1}: forbidden ${name}`);
+                }
+              });
+            }
+            if (hits.length) {
+              console.error(hits.join("\n"));
+              process.exit(1);
+            }
+            console.log("Static UI security hygiene check passed (0 hits in src/ui/).");
+          '
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -84,6 +127,7 @@ jobs:
 
   browser-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -104,5 +148,15 @@ jobs:
             npx playwright install chrome
           fi
 
-      - name: Run Playwright browser smoke test
-        run: npx playwright test tests/browser/wave3-ui.spec.ts
+      - name: Run all Playwright browser tests
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+        run: npx playwright test --reporter=list,html
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

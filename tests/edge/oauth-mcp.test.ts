@@ -1518,4 +1518,75 @@ describe('Wave 1 OAuth 2.1 Security Hardening', () => {
   });
   expect(isSameOriginPost(reqWithCookieAndOrigin, env)).toBe(true);
  });
+
+ it('validates MCP-Session-Id on POST /mcp (non-initialize), updates last_seen_at, and preserves stateless requests', async () => {
+  const env = makeEnv({ ORBITDESK_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
+  const flowA = await completeOAuthFlow(env, { sub: 'sess-a', email: 'a@example.com' });
+  const flowB = await completeOAuthFlow(env, { sub: 'sess-b', email: 'b@example.com' });
+
+  // 1. initialize creates a session and returns MCP-Session-Id
+  const initRes = await callMcp(env, flowA.accessToken, {
+   jsonrpc: '2.0',
+   id: 1,
+   method: 'initialize',
+   params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } }
+  });
+  expect(initRes.status).toBe(200);
+  const sessionId = initRes.headers.get('mcp-session-id');
+  expect(sessionId).toMatch(/^odm_/);
+
+  // Set last_seen_at back so we can confirm validation updates it.
+  await env.DB.prepare('UPDATE mcp_sessions SET last_seen_at = ? WHERE session_id = ?')
+   .bind('2020-01-01T00:00:00.000Z', sessionId!)
+   .run();
+
+  // 2. Stateless request without MCP-Session-Id still succeeds.
+  const stateless = await callMcp(env, flowA.accessToken, { jsonrpc: '2.0', id: 2, method: 'ping' });
+  expect(stateless.status).toBe(200);
+  expect(stateless.json.result).toEqual({});
+
+  // 3. Valid MCP-Session-Id succeeds and updates last_seen_at.
+  const validSess = await callMcp(
+   env,
+   flowA.accessToken,
+   { jsonrpc: '2.0', id: 3, method: 'ping' },
+   { 'MCP-Session-Id': sessionId! }
+  );
+  expect(validSess.status).toBe(200);
+  const updatedRow = await env.DB.prepare('SELECT last_seen_at FROM mcp_sessions WHERE session_id = ?')
+   .bind(sessionId!)
+   .first<{ last_seen_at: string }>();
+  expect(updatedRow?.last_seen_at).not.toBe('2020-01-01T00:00:00.000Z');
+
+  // 4. Unknown MCP-Session-Id returns 404 JSON-RPC error.
+  const unknownSess = await callMcp(
+   env,
+   flowA.accessToken,
+   { jsonrpc: '2.0', id: 4, method: 'ping' },
+   { 'MCP-Session-Id': 'odm_does_not_exist' }
+  );
+  expect(unknownSess.status).toBe(404);
+  expect(unknownSess.json.error).toBeDefined();
+
+  // 5. Cross-tenant MCP-Session-Id returns 404 JSON-RPC error.
+  const crossTenant = await callMcp(
+   env,
+   flowB.accessToken,
+   { jsonrpc: '2.0', id: 5, method: 'ping' },
+   { 'MCP-Session-Id': sessionId! }
+  );
+  expect(crossTenant.status).toBe(404);
+
+  // 6. Expired MCP-Session-Id returns 404 JSON-RPC error.
+  await env.DB.prepare('UPDATE mcp_sessions SET expires_at = ? WHERE session_id = ?')
+   .bind(1, sessionId!)
+   .run();
+  const expiredSess = await callMcp(
+   env,
+   flowA.accessToken,
+   { jsonrpc: '2.0', id: 6, method: 'ping' },
+   { 'MCP-Session-Id': sessionId! }
+  );
+  expect(expiredSess.status).toBe(404);
+ });
 });

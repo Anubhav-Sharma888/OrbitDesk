@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// OrbitDesk Edge — Interactive Self-Host Onboarding CLI (v3.1.0)
+// OrbitDesk Edge — Interactive Self-Host Onboarding CLI
+// Version is read dynamically from package.json.
 // Pure Node 24+ built-ins, zero external dependencies.
 //
 // Usage:
@@ -13,6 +14,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { createVapidKeyPairNode } from './generate-vapid.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(SCRIPT_DIR, '..');
@@ -24,6 +26,115 @@ const UUID_INLINE_RE = /\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 
 export const DEFAULT_DRY_RUN_WORKER_URL = 'https://orbitdesk-edge.<your-subdomain>.workers.dev';
 export const REDACTED_D1_DATABASE_ID = 'REDACTED_D1_DATABASE_ID_PREVIEW';
+
+/**
+ * Reads the current OrbitDesk version from `package.json` so CLI banners never drift.
+ */
+export function readPackageVersion(repoRoot = DEFAULT_REPO_ROOT) {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
+    if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+      return pkg.version.trim();
+    }
+  } catch {
+    // Fall back to unknown if package.json is absent in an isolated fixture dir.
+  }
+  return '0.0.0';
+}
+
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
+const SUBDOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function normalizeSubdomainCandidate(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase().replace(/\.workers\.dev\.?$/i, '');
+  if (!cleaned || !SUBDOMAIN_LABEL_RE.test(cleaned)) return null;
+  if (/^replace[-_]with/i.test(cleaned)) return null;
+  if (cleaned === 'your-subdomain' || cleaned === 'subdomain') return null;
+  return cleaned;
+}
+
+function extractSubdomainFromJson(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const found = extractSubdomainFromJson(item);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const key of ['workers_dev_subdomain', 'workersDevSubdomain', 'subdomain']) {
+    if (typeof parsed[key] === 'string') {
+      const candidate = normalizeSubdomainCandidate(parsed[key]);
+      if (candidate) return candidate;
+    }
+  }
+  for (const nestedKey of ['account', 'result', 'accounts']) {
+    if (parsed[nestedKey] && typeof parsed[nestedKey] === 'object') {
+      const found = extractSubdomainFromJson(parsed[nestedKey]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure helper that attempts to extract the user's `workers.dev` account subdomain
+ * from `wrangler whoami` output (text, table, URL, or JSON).
+ *
+ * @param {string} whoamiOutput Raw stdout/stderr from `wrangler whoami`
+ * @returns {string | null} Normalized lowercase subdomain label (without `.workers.dev`), or null
+ */
+export function parseWorkersSubdomain(whoamiOutput) {
+  if (typeof whoamiOutput !== 'string' || !whoamiOutput.trim()) {
+    return null;
+  }
+
+  const stripped = whoamiOutput.replace(ANSI_ESCAPE_RE, '').trim();
+
+  // 1. Try JSON output if provided.
+  if (stripped.startsWith('{') || stripped.startsWith('[')) {
+    try {
+      const found = extractSubdomainFromJson(JSON.parse(stripped));
+      if (found) return found;
+    } catch {
+      // Fall through to text parsing.
+    }
+  }
+
+  // 2. Match explicit labeled subdomain line (e.g. "Subdomain: alice-dev.workers.dev" or table row).
+  const labeledPatterns = [
+    /workers\.dev\s+subdomain\s*(?:is)?\s*[:│|=]\s*([a-z0-9][a-z0-9-]{0,61}[a-z0-9]?)(?:\.workers\.dev)?\b/i,
+    /(?:^|[\n│|])\s*subdomain\s*[:│|=]\s*([a-z0-9][a-z0-9-]{0,61}[a-z0-9]?)(?:\.workers\.dev)?\b/im,
+  ];
+  for (const re of labeledPatterns) {
+    const match = re.exec(stripped);
+    if (match) {
+      const candidate = normalizeSubdomainCandidate(match[1]);
+      if (candidate) return candidate;
+    }
+  }
+
+  // 3. Match `https://<worker>.<subdomain>.workers.dev` or `https://<subdomain>.workers.dev`.
+  const hostMatch = /(?:https?:\/\/|\*\.)(?:([a-z0-9-]+)\.)?([a-z0-9-]+)\.workers\.dev\b/i.exec(
+    stripped
+  );
+  if (hostMatch) {
+    const candidate = normalizeSubdomainCandidate(hostMatch[2]);
+    if (candidate) return candidate;
+  }
+
+  // 4. Fallback bare `<subdomain>.workers.dev` (prefer rightmost label before `.workers.dev`).
+  const bareMatch = /\b(?:[a-z0-9-]+\.)?([a-z0-9][a-z0-9-]{0,61}[a-z0-9]?)\.workers\.dev\b/i.exec(
+    stripped
+  );
+  if (bareMatch) {
+    const candidate = normalizeSubdomainCandidate(bareMatch[1]);
+    if (candidate) return candidate;
+  }
+
+  return null;
+}
 
 /**
  * Generates a cryptographically strong 32-byte AES-256-GCM master key
@@ -320,16 +431,25 @@ export function parseD1CreateOutput(output) {
 export function buildGcpChecklist(workerUrl) {
   const origin = normalizeWorkerOrigin(workerUrl, { allowPlaceholder: true });
   const redirectUri = `${origin}/oauth/google/callback`;
+  const zohoRedirectUri = `${origin}/oauth/zoho/callback`;
   const healthUrl = `${origin}/api/health`;
   const mcpUrl = `${origin}/mcp`;
 
   return [
     '=== Google Cloud Console OAuth 2.0 Checklist (Free / Testing Mode) ===',
     '1. Open https://console.cloud.google.com/ and select or create a project.',
-    '2. Enable APIs (APIs & Services -> Library):',
+    '2. Enable APIs (APIs & Services -> Library) — 9 Google Workspace APIs:',
+    '   Core APIs (3 — required):',
     '   - Gmail API',
     '   - Google Calendar API',
     '   - Google Classroom API (read-only)',
+    '   Optional APIs (6 — enable only what you use):',
+    '   - Google Docs API',
+    '   - Google Sheets API',
+    '   - Google Slides API',
+    '   - Google Drive API',
+    '   - Google Tasks API',
+    '   - People API / Contacts',
     '3. Configure OAuth consent screen (APIs & Services -> OAuth consent screen):',
     '   - User Type: External -> keep Publishing status in "Testing" (₹0 / $0, no CASA audit).',
     '   - Test users: add your Google email address (and up to 100 testers in beta mode).',
@@ -337,6 +457,7 @@ export function buildGcpChecklist(workerUrl) {
     '   - Application type: Web application',
     `   - Authorized JavaScript origin: ${origin}`,
     `   - Authorized redirect URI:      ${redirectUri}`,
+    `   - Optional Zoho Mail callback:  ${zohoRedirectUri} (if configuring ZOHO_CLIENT_ID / ZOHO_CLIENT_SECRET)`,
     '5. Copy the generated Client ID & Client Secret for the `wrangler secret put` prompts below.',
     '   NEVER paste OAuth secrets, API keys, or master keys into `wrangler.toml` or Git.',
     `   Health check URL: ${healthUrl}`,
@@ -387,9 +508,10 @@ export function parseArgs(argv) {
   return parsed;
 }
 
-function getHelpText() {
+function getHelpText(repoRoot = DEFAULT_REPO_ROOT) {
+  const version = readPackageVersion(repoRoot);
   return [
-    'OrbitDesk Edge Self-Host Setup CLI',
+    `OrbitDesk Edge Self-Host Setup CLI (v${version})`,
     '',
     'Usage:',
     '  node scripts/setup.mjs [options]',
@@ -463,10 +585,11 @@ export function runPreflightCheck({ repoRoot = DEFAULT_REPO_ROOT, checkWrangler 
   const wranglerTomlExists = existsSync(wranglerTomlPath);
   const wrangler = checkWrangler(repoRoot);
 
+  const version = readPackageVersion(repoRoot);
   const ok = nodeOk && templateExists && migrationExists;
 
   const lines = [
-    'OrbitDesk Edge Setup — Preflight Diagnostics (--check)',
+    `OrbitDesk Edge Setup v${version} — Preflight Diagnostics (--check)`,
     `  [${nodeOk ? 'PASS' : 'FAIL'}] Node.js version: v${nodeVersion} (requires >= ${MIN_NODE_MAJOR})`,
     `  [${templateExists ? 'PASS' : 'FAIL'}] wrangler.template.toml: ${templateExists ? 'present' : 'missing'}`,
     `  [${migrationExists ? 'PASS' : 'FAIL'}] migrations/0001_init.sql: ${migrationExists ? 'present' : 'missing'}`,
@@ -516,6 +639,7 @@ export function runDryRun({
     throw new Error(`Missing required template: ${templatePath}`);
   }
 
+  const version = readPackageVersion(repoRoot);
   const normalizedOrigin = normalizeWorkerOrigin(workerUrl, { allowPlaceholder: true });
   const templateRaw = readFileSync(templatePath, 'utf8');
   const previewConfig = renderWranglerConfig(templateRaw, {
@@ -528,13 +652,13 @@ export function runDryRun({
   const gcpChecklist = buildGcpChecklist(normalizedOrigin);
 
   const plan = [
-    '[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan',
-    '  1. Preflight check: verify Node.js >= 24 and Cloudflare auth (`wrangler whoami`).',
-    '  2. D1 database & config: run `wrangler d1 create orbitdesk-db` (or use existing database_id) and render `wrangler.toml` from `wrangler.template.toml` (refuses to overwrite existing `wrangler.toml` without confirmation).',
+    `[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan (v${version})`,
+    '  1. Preflight check: verify Node.js >= 24 and Cloudflare auth (`wrangler whoami`, auto-detecting `workers.dev` subdomain when available).',
+    '  2. D1 database & config: run `wrangler d1 create orbitdesk-db` (or use existing database_id) and render `wrangler.toml` from `wrangler.template.toml` (OWNER_EMAIL and optional GEMINI_FREE_PLAN_CONFIRMED live in `[vars]`, never duplicated as secrets; refuses to overwrite existing `wrangler.toml` without confirmation; supports placeholder URL until first deploy).',
     '  3. Apply SQL schema: run `wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql`.',
     '  4. Master encryption key: auto-generate 32-byte base64url `ORBITDESK_MASTER_KEY` and pipe via stdin to `wrangler secret put ORBITDESK_MASTER_KEY` (value is NEVER printed).',
-    `  5. Google OAuth & secrets: print Google Cloud Console checklist (${normalizedOrigin}/oauth/google/callback) and run \`wrangler secret put\` for OWNER_EMAIL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and optional GEMINI_API_KEY + GEMINI_FREE_PLAN_CONFIRMED.`,
-    `  6. Build, deploy & verify: run \`npm run build:edge\`, \`wrangler deploy\`, and verify \`GET ${normalizedOrigin}/api/health\`.`,
+    `  5. Google OAuth, optional VAPID & secrets: print Google Cloud Console checklist (${normalizedOrigin}/oauth/google/callback, 9 Workspace APIs + optional Zoho callback) and run \`wrangler secret put\` for GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, optional GEMINI_API_KEY, and optional Web Push VAPID keys (auto-generated ES256 VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT piped via stdin; private key is NEVER printed). Note: OWNER_EMAIL and GEMINI_FREE_PLAN_CONFIRMED are configured in wrangler.toml [vars], NOT as secrets.`,
+    `  6. Build, deploy & verify: run \`npm run build:edge\`, \`wrangler deploy\`, and verify \`GET ${normalizedOrigin}/api/health\` (if using a placeholder URL, deploy first, copy the real workers.dev URL into ORBITDESK_BASE_URL + GCP Redirect URI, and re-deploy).`,
     '',
     '--- Generated wrangler.toml preview (database_id redacted, zero secrets) ---',
     previewConfig.trimEnd(),
@@ -558,6 +682,29 @@ function scrubSecret(text, secret) {
   return text.split(secret).join('[REDACTED]');
 }
 
+function putSecretViaStdin(
+  wranglerCmd,
+  repoRoot,
+  secretName,
+  secretValue,
+  { successMessage } = {}
+) {
+  const result = runWrangler(wranglerCmd, ['secret', 'put', secretName], {
+    repoRoot,
+    input: `${secretValue}\n`,
+  });
+  if (result.error || result.status !== 0) {
+    const safeErr = scrubSecret(result.stderr || '', secretValue);
+    process.stderr.write(`Failed to upload ${secretName} secret.\n`);
+    if (safeErr.trim()) process.stderr.write(`${safeErr}\n`);
+    return false;
+  }
+  if (successMessage) {
+    process.stdout.write(`${successMessage}\n`);
+  }
+  return true;
+}
+
 async function promptYesNo(rl, question, defaultYes = false) {
   const hint = defaultYes ? '(Y/n)' : '(y/N)';
   const answer = (await rl.question(`${question} ${hint}: `)).trim().toLowerCase();
@@ -566,8 +713,11 @@ async function promptYesNo(rl, question, defaultYes = false) {
 }
 
 async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
+  const version = readPackageVersion(repoRoot);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
+    process.stdout.write(`\nOrbitDesk Edge Self-Host Setup CLI (v${version})\n`);
+
     // Step 1: Preflight check (node >= 24, wrangler whoami)
     process.stdout.write('\n[Step 1/6] Preflight check\n');
     const preflight = runPreflightCheck({ repoRoot });
@@ -587,7 +737,15 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       );
       return 1;
     }
-    process.stdout.write('Cloudflare account authenticated.\n');
+    const detectedSubdomain = parseWorkersSubdomain(`${whoami.stdout || ''}\n${whoami.stderr || ''}`);
+    const suggestedWorkerUrl = detectedSubdomain
+      ? `https://orbitdesk-edge.${detectedSubdomain}.workers.dev`
+      : null;
+    process.stdout.write(
+      suggestedWorkerUrl
+        ? `Cloudflare account authenticated (detected workers.dev subdomain: ${detectedSubdomain}).\n`
+        : 'Cloudflare account authenticated.\n'
+    );
 
     // Step 2: Create D1 database or accept existing database_id; render wrangler.toml
     process.stdout.write('\n[Step 2/6] Cloudflare D1 database & wrangler.toml\n');
@@ -600,12 +758,25 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       return 1;
     }
 
-    const workerUrlInput = (
-      await rl.question(
-        'Public Worker HTTPS URL (e.g. https://orbitdesk-edge.<subdomain>.workers.dev): '
-      )
-    ).trim();
-    const workerOrigin = normalizeWorkerOrigin(workerUrlInput);
+    const workerUrlPrompt = suggestedWorkerUrl
+      ? `Public Worker HTTPS URL (Enter for ${suggestedWorkerUrl}): `
+      : 'Public Worker HTTPS URL (Enter to use placeholder & update after first deploy): ';
+    const workerUrlInput = (await rl.question(workerUrlPrompt)).trim();
+    let workerOrigin = DEFAULT_DRY_RUN_WORKER_URL;
+    let deferredWorkerUrl = false;
+    if (!workerUrlInput) {
+      if (suggestedWorkerUrl) {
+        workerOrigin = normalizeWorkerOrigin(suggestedWorkerUrl);
+      } else {
+        workerOrigin = DEFAULT_DRY_RUN_WORKER_URL;
+        deferredWorkerUrl = true;
+        process.stdout.write(
+          'Using placeholder ORBITDESK_BASE_URL for now. Post-deploy steps: run `npx wrangler deploy` first -> copy your real `https://orbitdesk-edge.<subdomain>.workers.dev` URL -> update ORBITDESK_BASE_URL in wrangler.toml and Google Cloud Redirect URI -> re-deploy.\n'
+        );
+      }
+    } else {
+      workerOrigin = normalizeWorkerOrigin(workerUrlInput);
+    }
 
     let ownerEmail = null;
     if (mode === 'self_hosted') {
@@ -664,8 +835,10 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       baseUrl: workerOrigin,
       mode,
       ownerEmail,
+      allowPlaceholderUrl: deferredWorkerUrl,
     });
 
+    let wroteWranglerToml = false;
     if (existsSync(wranglerTomlPath)) {
       const confirmedOverwrite = await promptYesNo(
         rl,
@@ -674,12 +847,14 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       );
       if (confirmedOverwrite) {
         writeFileSync(wranglerTomlPath, renderedToml, 'utf8');
+        wroteWranglerToml = true;
         process.stdout.write('Updated wrangler.toml.\n');
       } else {
         process.stdout.write('Kept existing wrangler.toml without overwriting.\n');
       }
     } else {
       writeFileSync(wranglerTomlPath, renderedToml, 'utf8');
+      wroteWranglerToml = true;
       process.stdout.write('Created wrangler.toml from wrangler.template.toml.\n');
     }
 
@@ -698,19 +873,14 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
     // Step 4: Auto-generate ORBITDESK_MASTER_KEY and pipe via stdin (NEVER print value!)
     process.stdout.write('\n[Step 4/6] Generate & upload ORBITDESK_MASTER_KEY\n');
     const masterKey = generateMasterKey();
-    const putMaster = runWrangler(wranglerCmd, ['secret', 'put', 'ORBITDESK_MASTER_KEY'], {
-      repoRoot,
-      input: `${masterKey}\n`,
-    });
-    if (putMaster.error || putMaster.status !== 0) {
-      const safeErr = scrubSecret(putMaster.stderr || '', masterKey);
-      process.stderr.write('Failed to upload ORBITDESK_MASTER_KEY secret.\n');
-      if (safeErr.trim()) process.stderr.write(`${safeErr}\n`);
+    if (
+      !putSecretViaStdin(wranglerCmd, repoRoot, 'ORBITDESK_MASTER_KEY', masterKey, {
+        successMessage:
+          'Generated 32-byte base64url ORBITDESK_MASTER_KEY and uploaded via stdin (secret value hidden).',
+      })
+    ) {
       return 1;
     }
-    process.stdout.write(
-      'Generated 32-byte base64url ORBITDESK_MASTER_KEY and uploaded via stdin (secret value hidden).\n'
-    );
 
     // Step 5: Print Google Cloud Console checklist & run wrangler secret put prompts
     process.stdout.write('\n[Step 5/6] Google Cloud Console OAuth checklist & Cloudflare secrets\n');
@@ -718,24 +888,13 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
     await rl.question('Press Enter once your Google Cloud OAuth 2.0 Web Client is ready...');
 
     if (ownerEmail) {
-      const putOwner = runWrangler(wranglerCmd, ['secret', 'put', 'OWNER_EMAIL'], {
-        repoRoot,
-        input: `${ownerEmail}\n`,
-      });
-      if (putOwner.error || putOwner.status !== 0) {
-        process.stderr.write('Failed to set OWNER_EMAIL secret.\n');
-        return 1;
-      }
-      process.stdout.write('Uploaded OWNER_EMAIL secret.\n');
-    } else if (await promptYesNo(rl, 'Set optional OWNER_EMAIL secret?', false)) {
-      const putOwner = runWrangler(wranglerCmd, ['secret', 'put', 'OWNER_EMAIL'], {
-        repoRoot,
-        inheritStdio: true,
-      });
-      if (putOwner.error || putOwner.status !== 0) {
-        process.stderr.write('Failed to set OWNER_EMAIL secret.\n');
-        return 1;
-      }
+      process.stdout.write(
+        'OWNER_EMAIL is already configured in wrangler.toml [vars] (skipping secret upload to avoid Cloudflare [vars]/secret collision).\n'
+      );
+    } else {
+      process.stdout.write(
+        'Note: In beta_multi_tenant mode, OWNER_EMAIL stays commented out in wrangler.toml [vars]. Set it in [vars] only if you want an admin override — never mix [vars] and secret bindings.\n'
+      );
     }
 
     for (const secretName of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET']) {
@@ -763,23 +922,66 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       if (
         await promptYesNo(
           rl,
-          'Confirm Gemini free plan (`GEMINI_FREE_PLAN_CONFIRMED=true`)?',
+          'Confirm Gemini free plan (`GEMINI_FREE_PLAN_CONFIRMED = "true"` in wrangler.toml [vars])?',
           true
         )
       ) {
-        const putConfirm = runWrangler(
-          wranglerCmd,
-          ['secret', 'put', 'GEMINI_FREE_PLAN_CONFIRMED'],
-          {
-            repoRoot,
-            input: 'true\n',
+        if (wroteWranglerToml && existsSync(wranglerTomlPath)) {
+          const currentToml = readFileSync(wranglerTomlPath, 'utf8');
+          const updatedToml = renderWranglerConfig(currentToml, {
+            geminiFreePlanConfirmed: true,
+          });
+          if (updatedToml !== currentToml) {
+            writeFileSync(wranglerTomlPath, updatedToml, 'utf8');
+            process.stdout.write(
+              'Enabled GEMINI_FREE_PLAN_CONFIRMED = "true" in wrangler.toml [vars] (not uploaded as a secret).\n'
+            );
+          } else {
+            process.stdout.write(
+              'GEMINI_FREE_PLAN_CONFIRMED is already set or not templated; verify it under wrangler.toml [vars].\n'
+            );
           }
-        );
-        if (putConfirm.error || putConfirm.status !== 0) {
-          process.stderr.write('Failed to set GEMINI_FREE_PLAN_CONFIRMED secret.\n');
+        } else {
+          process.stdout.write(
+            'Reminder: uncomment `GEMINI_FREE_PLAN_CONFIRMED = "true"` under [vars] in wrangler.toml (do NOT upload it as a secret).\n'
+          );
+        }
+      }
+    }
+
+    if (
+      await promptYesNo(
+        rl,
+        'Auto-generate & upload optional Web Push VAPID secrets for browser/PWA alerts?',
+        false
+      )
+    ) {
+      let vapidSubject = ownerEmail ? `mailto:${ownerEmail}` : '';
+      if (!vapidSubject) {
+        const subjectInput = (
+          await rl.question('VAPID_SUBJECT contact URI (e.g. mailto:you@example.com): ')
+        ).trim();
+        if (!subjectInput || (!subjectInput.startsWith('mailto:') && !subjectInput.startsWith('https://'))) {
+          process.stderr.write('Invalid VAPID_SUBJECT. Expected a mailto: or https:// URI.\n');
           return 1;
         }
-        process.stdout.write('Uploaded GEMINI_FREE_PLAN_CONFIRMED secret.\n');
+        vapidSubject = subjectInput;
+      }
+
+      const vapid = createVapidKeyPairNode();
+      const vapidOk =
+        putSecretViaStdin(wranglerCmd, repoRoot, 'VAPID_PUBLIC_KEY', vapid.publicKey, {
+          successMessage: 'Uploaded VAPID_PUBLIC_KEY secret via stdin.',
+        }) &&
+        putSecretViaStdin(wranglerCmd, repoRoot, 'VAPID_PRIVATE_KEY', vapid.privateKey, {
+          successMessage:
+            'Generated ES256 VAPID_PRIVATE_KEY and uploaded via stdin (private key hidden).',
+        }) &&
+        putSecretViaStdin(wranglerCmd, repoRoot, 'VAPID_SUBJECT', vapidSubject, {
+          successMessage: 'Uploaded VAPID_SUBJECT secret via stdin.',
+        });
+      if (!vapidOk) {
+        return 1;
       }
     }
 
@@ -795,6 +997,19 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
     if (deployRes.error || deployRes.status !== 0) {
       process.stderr.write('`wrangler deploy` failed.\n');
       return 1;
+    }
+
+    if (deferredWorkerUrl) {
+      process.stdout.write('\n[Post-deploy action required]\n');
+      process.stdout.write(
+        '1. Copy the deployed `https://orbitdesk-edge.<subdomain>.workers.dev` URL printed by `wrangler deploy` above.\n'
+      );
+      process.stdout.write('2. Update `ORBITDESK_BASE_URL` in `wrangler.toml` with that exact HTTPS origin.\n');
+      process.stdout.write(
+        '3. Update Google Cloud Console -> Authorized JavaScript origin & redirect URI (`<your-url>/oauth/google/callback`).\n'
+      );
+      process.stdout.write('4. Re-run `npx wrangler deploy` and check `GET <your-url>/api/health`.\n');
+      return 0;
     }
 
     const healthUrl = `${workerOrigin}/api/health`;
@@ -835,7 +1050,7 @@ export async function main(argv = process.argv.slice(2), repoRoot = DEFAULT_REPO
   }
 
   if (args.help) {
-    process.stdout.write(`${getHelpText()}\n`);
+    process.stdout.write(`${getHelpText(repoRoot)}\n`);
     return 0;
   }
 

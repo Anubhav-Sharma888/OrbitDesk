@@ -161,11 +161,11 @@ export async function handleStaticRoute(
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method.toUpperCase();
 
-  // Health check — zero secrets exposed.
+  // Health check — zero secrets exposed. Uses O(1) LIMIT 1 probe instead of full COUNT(*).
   if (path === '/api/health' && method === 'GET') {
     let d1: 'ok' | 'error' = 'ok';
     try {
-      await env.DB.prepare('SELECT COUNT(*) AS count FROM tenants').first();
+      await env.DB.prepare('SELECT 1 AS ok FROM tenants LIMIT 1').first();
     } catch {
       d1 = 'error';
     }

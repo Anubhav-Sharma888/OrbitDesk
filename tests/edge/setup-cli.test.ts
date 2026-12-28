@@ -7,7 +7,9 @@ import { describe, expect, it } from 'vitest';
 interface SetupModule {
   DEFAULT_DRY_RUN_WORKER_URL: string;
   REDACTED_D1_DATABASE_ID: string;
+  readPackageVersion: (repoRoot?: string) => string;
   generateMasterKey: () => string;
+  parseWorkersSubdomain: (whoamiOutput: string) => string | null;
   renderWranglerConfig: (
     template: string,
     opts?: {
@@ -162,17 +164,62 @@ Created your new D1 database.
     expect(setupMod.parseD1CreateOutput('')).toBeNull();
   });
 
-  it('buildGcpChecklist() produces the exact Google OAuth callback URL and required APIs', () => {
+  it('parseWorkersSubdomain() extracts workers.dev subdomains across wrangler whoami formats', () => {
+    expect(
+      setupMod.parseWorkersSubdomain('Workers.dev Subdomain: Alice-Dev.workers.dev\nAccount ID: abc')
+    ).toBe('alice-dev');
+    expect(setupMod.parseWorkersSubdomain('│ Subdomain │ my-team.workers.dev │')).toBe('my-team');
+    expect(
+      setupMod.parseWorkersSubdomain('Subdomain: \u001b[36mmy-org-123\u001b[0m')
+    ).toBe('my-org-123');
+    expect(
+      setupMod.parseWorkersSubdomain('Deployed to https://orbitdesk-edge.builder99.workers.dev')
+    ).toBe('builder99');
+    expect(setupMod.parseWorkersSubdomain('https://solo-dev.workers.dev')).toBe('solo-dev');
+    expect(
+      setupMod.parseWorkersSubdomain(JSON.stringify({ account: { subdomain: 'json-sub.workers.dev' } }))
+    ).toBe('json-sub');
+
+    // Placeholders, missing info, or invalid input return null
+    expect(
+      setupMod.parseWorkersSubdomain('https://orbitdesk-edge.<your-subdomain>.workers.dev')
+    ).toBeNull();
+    expect(
+      setupMod.parseWorkersSubdomain('https://orbitdesk-edge.REPLACE_WITH_SUBDOMAIN.workers.dev')
+    ).toBeNull();
+    expect(
+      setupMod.parseWorkersSubdomain('You are logged in with an OAuth Token, no subdomain shown.')
+    ).toBeNull();
+    expect(setupMod.parseWorkersSubdomain('')).toBeNull();
+  });
+
+  it('buildGcpChecklist() produces the exact Google OAuth callback URL, all 9 Workspace APIs, and Zoho note', () => {
     const checklist = setupMod.buildGcpChecklist('https://orbitdesk-edge.alice.workers.dev/');
 
     expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/oauth/google/callback');
     expect(checklist).toContain('Authorized JavaScript origin: https://orbitdesk-edge.alice.workers.dev');
+    expect(checklist).toContain('Core APIs (3');
     expect(checklist).toContain('Gmail API');
     expect(checklist).toContain('Google Calendar API');
     expect(checklist).toContain('Google Classroom API');
+    expect(checklist).toContain('Optional APIs (6');
+    expect(checklist).toContain('Google Docs API');
+    expect(checklist).toContain('Google Sheets API');
+    expect(checklist).toContain('Google Slides API');
+    expect(checklist).toContain('Google Drive API');
+    expect(checklist).toContain('Google Tasks API');
+    expect(checklist).toContain('People API / Contacts');
+    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/oauth/zoho/callback');
     expect(checklist).toContain('Testing');
     expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/api/health');
     expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/mcp');
+  });
+
+  it('readPackageVersion() matches package.json dynamically', () => {
+    const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    expect(setupMod.readPackageVersion(ROOT)).toBe(pkg.version);
   });
 });
 
@@ -216,17 +263,32 @@ describe('scripts/setup.mjs CLI flags', () => {
       'https://orbitdesk-edge.demo.workers.dev',
     ]);
 
-    expect(stdout).toContain('[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan');
+    const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    expect(stdout).toContain(`[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan (v${pkg.version})`);
     expect(stdout).toContain('1. Preflight check');
     expect(stdout).toContain('2. D1 database & config');
     expect(stdout).toContain('3. Apply SQL schema');
     expect(stdout).toContain('4. Master encryption key');
-    expect(stdout).toContain('5. Google OAuth & secrets');
+    expect(stdout).toContain('5. Google OAuth, optional VAPID & secrets');
     expect(stdout).toContain('6. Build, deploy & verify');
     expect(stdout).toContain(`database_id = "${setupMod.REDACTED_D1_DATABASE_ID}"`);
     expect(stdout).toContain('https://orbitdesk-edge.demo.workers.dev/oauth/google/callback');
     expect(stdout).toContain('GET https://orbitdesk-edge.demo.workers.dev/api/health');
+    expect(stdout).toContain('VAPID_PUBLIC_KEY');
+    expect(stdout).toContain('VAPID_PRIVATE_KEY');
+    expect(stdout).toContain('VAPID_SUBJECT');
+    expect(stdout).toContain('private key is NEVER printed');
+    expect(stdout).toContain('OWNER_EMAIL and GEMINI_FREE_PLAN_CONFIRMED are configured in wrangler.toml [vars], NOT as secrets');
     expect(stdout).toContain('No files were modified');
+
+    // Guard against [vars] vs Secret collision regressions in setup.mjs source
+    const setupSource = readFileSync(SETUP_SCRIPT, 'utf8');
+    expect(setupSource).not.toContain("['secret', 'put', 'OWNER_EMAIL']");
+    expect(setupSource).not.toContain("['secret', 'put', 'GEMINI_FREE_PLAN_CONFIRMED']");
+    expect(setupSource).not.toMatch(/putSecretViaStdin\([^)]*'OWNER_EMAIL'/);
+    expect(setupSource).not.toMatch(/putSecretViaStdin\([^)]*'GEMINI_FREE_PLAN_CONFIRMED'/);
 
     // Zero real UUIDs or secret tokens leaked
     expect(stdout).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
@@ -242,8 +304,12 @@ describe('scripts/setup.mjs CLI flags', () => {
     }
   }, 30_000);
 
-  it('prints usage for --help and exits non-zero on unknown flags', () => {
+  it('prints usage with dynamic version for --help and exits non-zero on unknown flags', () => {
+    const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+    };
     const helpOutput = runSetupCli(['--help']);
+    expect(helpOutput).toContain(`v${pkg.version}`);
     expect(helpOutput).toContain('--check');
     expect(helpOutput).toContain('--dry-run');
 
