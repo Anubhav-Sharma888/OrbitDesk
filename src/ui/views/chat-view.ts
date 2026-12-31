@@ -520,7 +520,7 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
   const headCopy = el('div', 'agent-header-copy');
   add(
     headCopy,
-    el('p', 'eyebrow', 'OrbitDesk Agent'),
+    el('p', 'eyebrow', 'WorkEnvoy Agent'),
     el(
       'h2',
       'agent-conv-title',
@@ -645,16 +645,16 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
     add(
       bCopy,
       el('strong', 'ai-activate-title', 'AI key ready to activate'),
-      el('p', 'xs muted', 'Turn on OrbitDesk Agent with consent to send selected context to your configured provider.')
+      el('p', 'xs muted', 'Turn on WorkEnvoy Agent with consent to send selected context to your configured provider.')
     );
     const enableBtn = btn(
-      'Enable OrbitDesk Agent',
+      'Enable WorkEnvoy Agent',
       () =>
         ctx.perform(
           'settings.save',
           { settings: { ...s.settings, aiEnabled: true, aiConsent: true } },
           undefined,
-          'OrbitDesk Agent enabled.'
+          'WorkEnvoy Agent enabled.'
         ),
       'button primary'
     );
@@ -1022,11 +1022,11 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
     'Message',
     savedDraftText,
     2,
-    'Ask OrbitDesk to summarize emails, route deadlines, or draft a reply…'
+    'Ask WorkEnvoy to summarize emails, route deadlines, or draft a reply…'
   );
   text.input.required = true;
   text.input.dataset.focusKey = 'chat-composer-textarea';
-  text.input.setAttribute('aria-label', 'Ask OrbitDesk');
+  text.input.setAttribute('aria-label', 'Ask WorkEnvoy');
   const chatIdForDraft = draftKey;
 
   const triggerSubmit = () => {
@@ -1043,7 +1043,7 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
     if (agentUnavailable) {
       ctx.onShowError(
         showActivateBanner
-          ? 'Tap Enable OrbitDesk Agent above to activate the agent, or tap Save message.'
+          ? 'Tap Enable WorkEnvoy Agent above to activate the agent, or tap Save message.'
           : 'Configure your own AI API key in Settings → AI & Keys to run live AI, or tap Save message.'
       );
       return;
@@ -1436,7 +1436,7 @@ export function buildHavenLeftRail(ctx: NavigationChromeContext): HTMLElement {
   const brandBadge = el('span', 'brand-orb');
   brandBadge.append(orbitMark(22));
   const brandCopy = el('div', 'haven-rail-brand-copy');
-  add(brandCopy, el('span', 'brand-name', 'OrbitDesk'), el('span', 'haven-rail-brand-sub', 'Personal Workspace'));
+  add(brandCopy, el('span', 'brand-name', 'WorkEnvoy'), el('span', 'haven-rail-brand-sub', 'Personal Workspace'));
   add(brandLockup, brandBadge, brandCopy);
 
   const mkItem = (label: string, glyph: IconName, active: boolean, onClick: () => void, count = 0, tone = 'teal', subtle = false) => {
@@ -1663,7 +1663,7 @@ export function buildDrawerElement(ctx: NavigationChromeContext): HTMLElement {
   const dBrand = el('div', 'drawer-brand');
   const dOrb = el('div', 'brand-orb drawer-orb');
   dOrb.append(orbitMark(18));
-  add(dBrand, dOrb, el('span', 'brand-name', 'OrbitDesk'));
+  add(dBrand, dOrb, el('span', 'brand-name', 'WorkEnvoy'));
   add(dHead, dBrand, icoBtn('close', () => ctx.onCloseDrawer(true), 'Close menu', 'icon-button', 16));
 
   const newChatDrawerBtn = btn(

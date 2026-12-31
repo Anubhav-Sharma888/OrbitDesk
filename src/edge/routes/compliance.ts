@@ -44,15 +44,15 @@ function escapeHtml(value: string): string {
 
 function normalizeDisplayBaseUrl(raw: string): string {
   const trimmed = String(raw ?? '').trim().replace(/\/+$/, '');
-  if (!trimmed) return 'this OrbitDesk instance';
+  if (!trimmed) return 'this WorkEnvoy instance';
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return 'this OrbitDesk instance';
+      return 'this WorkEnvoy instance';
     }
     return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
   } catch {
-    return 'this OrbitDesk instance';
+    return 'this WorkEnvoy instance';
   }
 }
 
@@ -212,21 +212,21 @@ export function renderPrivacyPolicyHtml(baseUrl: string): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Privacy Policy — OrbitDesk</title>
+<title>Privacy Policy — WorkEnvoy</title>
 ${HAVEN_LEGAL_FONTS}
 <style>${HAVEN_LEGAL_CSS}</style>
 </head>
 <body>
   <main class="container">
     <div class="eyebrow-row">
-      <a class="brand" href="/">OrbitDesk</a>
+      <a class="brand" href="/">WorkEnvoy</a>
       <span class="badge">Privacy Policy</span>
     </div>
     <h1>Privacy Policy</h1>
     <p class="meta">Effective date: December 2026 · Instance: <code>${safeBase}</code></p>
 
     <div class="callout">
-      <p><strong>Plain-language summary:</strong> OrbitDesk is a self-hosted, tenant-isolated workspace assistant. Your email, calendar, Classroom, and Zoho data are stored solely in your configured database for your account, never sold, and never used for advertising.</p>
+      <p><strong>Plain-language summary:</strong> WorkEnvoy is a self-hosted, tenant-isolated workspace assistant. Your email, calendar, Classroom, and Zoho data are stored solely in your configured database for your account, never sold, and never used for advertising.</p>
     </div>
 
     <h2>1. Self-Hosted Storage &amp; Tenant Isolation</h2>
@@ -236,9 +236,9 @@ ${HAVEN_LEGAL_FONTS}
     <p>Provider OAuth tokens and Bring-Your-Own-Key (BYOK) AI API keys are encrypted at rest in <code>tenant_secrets</code> using per-tenant AES-256-GCM encryption with Additional Authenticated Data (AAD) binding each ciphertext to its tenant and key identifier. Your AI keys are only decrypted in memory for requests you initiate or scheduled routines you enable, and are redacted from logs, compacted context, and error responses.</p>
 
     <h2>3. Google API Limited Use &amp; Read-Only Guarantees</h2>
-    <p>OrbitDesk&rsquo;s use and transfer of information received from Google APIs adheres to the <strong>Google API Services User Data Policy</strong>, including the Limited Use requirements:</p>
+    <p>WorkEnvoy&rsquo;s use and transfer of information received from Google APIs adheres to the <strong>Google API Services User Data Policy</strong>, including the Limited Use requirements:</p>
     <ul>
-      <li><strong>Google Classroom:</strong> Strictly read-only. OrbitDesk never submits, modifies, or deletes coursework or grades.</li>
+      <li><strong>Google Classroom:</strong> Strictly read-only. WorkEnvoy never submits, modifies, or deletes coursework or grades.</li>
       <li><strong>Google Drive, Contacts &amp; Slides:</strong> Strictly read-only metadata/text lookup when enabled by you.</li>
       <li><strong>Gmail:</strong> Reads messages/attachments you request to sync or inspect. Outbound replies are created as drafts and are only sent after your explicit human confirmation with canonical recipient, subject, and body-hash verification.</li>
       <li><strong>Google Calendar:</strong> Writes occur only on calendars explicitly marked <code>writable=true</code> and only after approval (or explicit routine opt-in).</li>
@@ -246,7 +246,7 @@ ${HAVEN_LEGAL_FONTS}
     </ul>
 
     <h2>4. Zoho Mail Draft-Only Access</h2>
-    <p>When you optionally connect a Zoho Mail account, OrbitDesk accesses only the data-center region you selected and stores its encrypted tokens in your tenant vault. Zoho Mail integration is strictly read and draft-only (<code>mode: 'draft'</code>): OrbitDesk cannot autonomously send email through Zoho Mail.</p>
+    <p>When you optionally connect a Zoho Mail account, WorkEnvoy accesses only the data-center region you selected and stores its encrypted tokens in your tenant vault. Zoho Mail integration is strictly read and draft-only (<code>mode: 'draft'</code>): WorkEnvoy cannot autonomously send email through Zoho Mail.</p>
 
     <h2>5. AI Providers &amp; Prompt-Injection Defenses</h2>
     <p>If you enable AI features with explicit consent, only the context required for your prompt is sent to your chosen BYOK AI provider under your own API key and billing tier. External email, attachment, Classroom, and calendar text is isolated as untrusted data and cannot authorize outbound sends or write actions without human approval.</p>
@@ -255,10 +255,10 @@ ${HAVEN_LEGAL_FONTS}
     <p>You may disconnect any linked Google or Zoho account at any time inside <strong>Accounts</strong> (which revokes provider tokens where supported and deletes stored grants). Full tenant deletion removes all rows associated with your account across <code>records</code>, <code>tenant_secrets</code>, <code>oauth_auth_codes</code>, <code>oauth_tokens</code>, <code>oauth_pending_google</code>, <code>mcp_sessions</code>, and <code>tenants</code>. Expired OAuth codes, revoked tokens, pending OAuth states, and stale MCP sessions are pruned automatically.</p>
 
     <h2>7. Contact</h2>
-    <p>For privacy requests, self-hosted data exports, or full tenant deletion on <code>${safeBase}</code>, contact the operator of this OrbitDesk deployment or use the account controls inside Settings.</p>
+    <p>For privacy requests, self-hosted data exports, or full tenant deletion on <code>${safeBase}</code>, contact the operator of this WorkEnvoy deployment or use the account controls inside Settings.</p>
 
     <footer>
-      <a href="/">Back to OrbitDesk</a>
+      <a href="/">Back to WorkEnvoy</a>
       <a href="/terms">Terms of Service</a>
     </footer>
   </main>
@@ -273,25 +273,25 @@ export function renderTermsOfServiceHtml(baseUrl: string): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Terms of Service — OrbitDesk</title>
+<title>Terms of Service — WorkEnvoy</title>
 ${HAVEN_LEGAL_FONTS}
 <style>${HAVEN_LEGAL_CSS}</style>
 </head>
 <body>
   <main class="container">
     <div class="eyebrow-row">
-      <a class="brand" href="/">OrbitDesk</a>
+      <a class="brand" href="/">WorkEnvoy</a>
       <span class="badge">Terms of Service</span>
     </div>
     <h1>Terms of Service</h1>
     <p class="meta">Effective date: December 2026 · Instance: <code>${safeBase}</code></p>
 
     <div class="callout">
-      <p><strong>Key principle:</strong> You remain in control of every outbound email, calendar change, and Workspace write. OrbitDesk drafts and proposes; you review and confirm.</p>
+      <p><strong>Key principle:</strong> You remain in control of every outbound email, calendar change, and Workspace write. WorkEnvoy drafts and proposes; you review and confirm.</p>
     </div>
 
     <h2>1. Acceptance &amp; Service Description</h2>
-    <p>By signing in to or operating OrbitDesk on <code>${safeBase}</code>, you agree to these Terms of Service. OrbitDesk provides a personal workspace assistant connecting authorized Google Workspace accounts, optional Zoho Mail (draft-only), encrypted BYOK AI models, and OAuth 2.1 Remote MCP tools.</p>
+    <p>By signing in to or operating WorkEnvoy on <code>${safeBase}</code>, you agree to these Terms of Service. WorkEnvoy provides a personal workspace assistant connecting authorized Google Workspace accounts, optional Zoho Mail (draft-only), encrypted BYOK AI models, and OAuth 2.1 Remote MCP tools.</p>
 
     <h2>2. Accounts, Authorization &amp; Security</h2>
     <ul>
@@ -301,22 +301,22 @@ ${HAVEN_LEGAL_FONTS}
     </ul>
 
     <h2>3. Human-in-the-Loop &amp; Read-Only Limits</h2>
-    <p>OrbitDesk enforces strict operational guardrails: Google Classroom, Drive, Contacts, and Slides are read-only; Zoho Mail is read and draft-only; Gmail sending and interactive external writes require explicit human confirmation. You are responsible for reviewing drafted messages, extracted deadlines, and proposed calendar events before confirming execution.</p>
+    <p>WorkEnvoy enforces strict operational guardrails: Google Classroom, Drive, Contacts, and Slides are read-only; Zoho Mail is read and draft-only; Gmail sending and interactive external writes require explicit human confirmation. You are responsible for reviewing drafted messages, extracted deadlines, and proposed calendar events before confirming execution.</p>
 
     <h2>4. BYOK AI Usage &amp; Billing</h2>
-    <p>When using Bring-Your-Own-Key (BYOK) AI providers, all API usage, quotas, and charges are governed by your direct agreement with each provider. OrbitDesk provides optional local spend-cap controls on a best-effort basis; provider billing consoles remain the authoritative record of cost.</p>
+    <p>When using Bring-Your-Own-Key (BYOK) AI providers, all API usage, quotas, and charges are governed by your direct agreement with each provider. WorkEnvoy provides optional local spend-cap controls on a best-effort basis; provider billing consoles remain the authoritative record of cost.</p>
 
     <h2>5. Acceptable Use</h2>
-    <p>You may not use OrbitDesk for unlawful activity, spam, automated harassment, credential harvesting, or unauthorized access to third-party systems or data.</p>
+    <p>You may not use WorkEnvoy for unlawful activity, spam, automated harassment, credential harvesting, or unauthorized access to third-party systems or data.</p>
 
     <h2>6. Disclaimers &amp; Limitation of Liability</h2>
-    <p>OrbitDesk is provided &ldquo;as is&rdquo; without warranties of uninterrupted availability, completeness, or fitness for a particular purpose. AI-generated summaries, deadlines, and drafts may contain errors and must be independently verified. To the maximum extent permitted by law, the deployment operator is not liable for indirect, incidental, or consequential damages arising from use of the service.</p>
+    <p>WorkEnvoy is provided &ldquo;as is&rdquo; without warranties of uninterrupted availability, completeness, or fitness for a particular purpose. AI-generated summaries, deadlines, and drafts may contain errors and must be independently verified. To the maximum extent permitted by law, the deployment operator is not liable for indirect, incidental, or consequential damages arising from use of the service.</p>
 
     <h2>7. Termination &amp; Data Deletion</h2>
-    <p>You may stop using OrbitDesk and revoke access at any time via <strong>Accounts</strong>, your Google/Zoho security settings, or by requesting full deletion of your tenant record and associated encrypted data.</p>
+    <p>You may stop using WorkEnvoy and revoke access at any time via <strong>Accounts</strong>, your Google/Zoho security settings, or by requesting full deletion of your tenant record and associated encrypted data.</p>
 
     <footer>
-      <a href="/">Back to OrbitDesk</a>
+      <a href="/">Back to WorkEnvoy</a>
       <a href="/privacy">Privacy Policy</a>
     </footer>
   </main>
@@ -404,12 +404,12 @@ export function buildOfflineSafeServiceWorker(cacheVersion = 'orbitdesk-shell-v5
     '    return r;',
     '  }).catch(()=>caches.match(isNav?"/":u.pathname).then(hit=>{',
     '    if(hit)return hit;',
-    '    if(isNav)return new Response("OrbitDesk is offline. Reconnect to load your workspace.",{status:503,headers:{"content-type":"text/plain; charset=utf-8"}});',
+    '    if(isNav)return new Response("WorkEnvoy is offline. Reconnect to load your workspace.",{status:503,headers:{"content-type":"text/plain; charset=utf-8"}});',
     '    return new Response("",{status:503,statusText:"Offline"});',
     '  })));',
     '});',
     'self.addEventListener("push",e=>{',
-    '  let data={title:"OrbitDesk",body:"You have a new workspace update.",url:"/",tag:"orbitdesk-alert"};',
+    '  let data={title:"WorkEnvoy",body:"You have a new workspace update.",url:"/",tag:"orbitdesk-alert"};',
     '  try{if(e.data){const parsed=e.data.json();if(parsed&&typeof parsed==="object"){if(typeof parsed.title==="string"&&parsed.title.trim())data.title=parsed.title.trim().slice(0,120);if(typeof parsed.body==="string")data.body=parsed.body.trim().slice(0,400);data.url=safeTargetUrl(parsed.url);if(typeof parsed.tag==="string"&&parsed.tag.trim())data.tag=parsed.tag.trim().slice(0,80);}}}catch{try{if(e.data){const txt=e.data.text();if(txt)data.body=String(txt).slice(0,400);}}catch{}}',
     '  if(self.registration&&typeof self.registration.showNotification==="function"){',
     '    e.waitUntil(self.registration.showNotification(data.title,{body:data.body,icon:"/icon.svg",badge:"/icon.svg",tag:data.tag,data:{url:data.url}}));',

@@ -43,7 +43,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * OrbitDesk Android WebView wrapper with:
+ * WorkEnvoy Android WebView wrapper with:
  * - Android 15/16 (API 35-36) edge-to-edge WindowInsets padding + WebView-synced system bar polarity.
  * - Slim non-overlapping native top strip shown ONLY in offline demo mode.
  * - Real Chrome Custom Tabs + orbitdesk://auth OAuth 2.1 + mandatory PKCE (delegated to OAuthPkceHelper).
@@ -816,7 +816,7 @@ public class MainActivity extends Activity {
             try {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm == null) return false;
-                cm.setPrimaryClip(ClipData.newPlainText("OrbitDesk", text));
+                cm.setPrimaryClip(ClipData.newPlainText("WorkEnvoy", text));
                 return true;
             } catch (Exception e) {
                 return false;

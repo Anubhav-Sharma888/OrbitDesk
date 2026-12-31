@@ -1,4 +1,4 @@
-# OrbitDesk setup and run guide
+# WorkEnvoy setup and run guide
 
 Status: code-ready development checkpoint. Deployment and live Google access require the human steps in [tomorrow-checklist.md](tomorrow-checklist.md); nothing here authorizes live sends, calendar mutations or billing.
 
@@ -63,7 +63,7 @@ ORBITDESK_BASE_URL=http://127.0.0.1:4174 npm run test:browser     # window 2
 
 ### BYOK AI Agent setup (Gemini free tier or Groq)
 
-OrbitDesk never asks for raw API keys in the web UI, Google Sheets, exports, or browser storage. Configure your personal key strictly in Apps Script **Project Settings → Script Properties**:
+WorkEnvoy never asks for raw API keys in the web UI, Google Sheets, exports, or browser storage. Configure your personal key strictly in Apps Script **Project Settings → Script Properties**:
 
 | Script Property | Required | Purpose |
 | --- | --- | --- |
@@ -82,11 +82,11 @@ How to get a free Google AI Studio API key safely:
 2. Create a new API key on an eligible free-tier project (check your project's billing status before enabling).
 3. Copy the key directly into Apps Script **Project Settings → Script Properties → `GEMINI_API_KEY`**, set `GEMINI_FREE_PLAN_CONFIRMED` to `true`, and optionally set `GEMINI_MODEL` to `gemini-3.8-flash`.
 4. **Never** commit API keys to Git, paste them into chat/screenshots, or enter them into Google Sheets. If a key is accidentally exposed, revoke and rotate it immediately in Google AI Studio.
-5. Open OrbitDesk **Settings → AI Provider**, enable **AI Agent** (`aiEnabled`), tick **Explicit processing consent** (`aiConsent`), choose matching provider/model/tier settings, and save. Sending email always requires clicking **Review & send** manually.
+5. Open WorkEnvoy **Settings → AI Provider**, enable **AI Agent** (`aiEnabled`), tick **Explicit processing consent** (`aiConsent`), choose matching provider/model/tier settings, and save. Sending email always requires clicking **Review & send** manually.
 
 ### Secondary Google account callback
 
-The Apps Script `/usercallback` can fail before OrbitDesk runs when Google returns the consent response in the secondary account's session. For an explicitly selected secondary email, the optional callback deployment uses the same project and its private Script Properties. It checks a signed, ten-minute, single-use request and exchanges the code with the saved PKCE verifier. It returns plain text. The existing workspace URL and its RPCs stay owner-only. Owner grants continue to use the existing redirect.
+The Apps Script `/usercallback` can fail before WorkEnvoy runs when Google returns the consent response in the secondary account's session. For an explicitly selected secondary email, the optional callback deployment uses the same project and its private Script Properties. It checks a signed, ten-minute, single-use request and exchanges the code with the saved PKCE verifier. It returns plain text. The existing workspace URL and its RPCs stay owner-only. Owner grants continue to use the existing redirect.
 
 1. Keep automation off. Compare the generated `dist/apps-script/Code.gs` with the latest live source before saving the update. Use the same Apps Script project and preserve its existing owner-only deployment, properties, manifest scopes, and trigger.
 2. From the updated source, create a **separate Web app deployment** for the callback. Set **Execute as** to the deploying user and allow **Anyone** so the endpoint can receive consent from another session. Keep the main deployment's **Only myself** access. Copy the new callback deployment URL and append `/oauth/secondary` to its `/exec` path. From a signed-out window check that the callback with no state returns a generic failure and the root shows **Owner access required**.

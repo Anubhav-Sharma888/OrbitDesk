@@ -1,4 +1,4 @@
-# OrbitDesk active specification
+# WorkEnvoy active specification
 
 Updated 18 November 2026. This supersedes Microsoft references in earlier planning documents.
 
@@ -8,7 +8,7 @@ Build a private, zero-additional-service-cost personal assistant for multiple Gm
 
 The same saved chats, draft versions, tasks, routing rules and settings must be available on phone and laptop. Offer manual add/edit/dismiss/restore/complete/reschedule, account pause/disconnect, health and activity. Calendar routing supports any authorized source to explicit writable destinations, one master or separate routes. Item overrides outrank highest-priority enabled matching rule, then account default; no arbitrary fallback or accidental fanout.
 
-Import bounded Gmail changes and published student Classroom work. Keep missing or ambiguous email times unknown. Classroom due components are UTC. Exact coursework references merge notifications; similar titles do not. Personal completion never submits coursework. Track official deadlines separately from personal planned times. Only mutate verified OrbitDesk-owned calendar entries; no invitations.
+Import bounded Gmail changes and published student Classroom work. Keep missing or ambiguous email times unknown. Classroom due components are UTC. Exact coursework references merge notifications; similar titles do not. Personal completion never submits coursework. Track official deadlines separately from personal planned times. Only mutate verified WorkEnvoy-owned calendar entries; no invitations.
 
 Replies require the user's content and explicit send instruction bound to the exact draft version, recipients, account and thread. AI may propose/rephrase but cannot authorize actions. Unknown send outcomes must not automatically resend. AI is disabled without explicit data-processing consent and a supplied, eligible free API key. No paid fallback.
 
@@ -18,7 +18,7 @@ The user requests all independent implementation, tests and review now. Defer co
 
 ## First daily-use release
 
-OrbitDesk should reduce the time spent reviewing Gmail and Classroom by flagging actionable items and putting important dates and reminders on Google Calendar. The first rollout focuses on organizing work. In-app reply drafting and explicitly approved sending belong to the later action workflow. Optional AI rephrasing retains its separate approval.
+WorkEnvoy should reduce the time spent reviewing Gmail and Classroom by flagging actionable items and putting important dates and reminders on Google Calendar. The first rollout focuses on organizing work. In-app reply drafting and explicitly approved sending belong to the later action workflow. Optional AI rephrasing retains its separate approval.
 
 ### Triage and sync visibility
 
@@ -30,10 +30,10 @@ OrbitDesk should reduce the time spent reviewing Gmail and Classroom by flagging
 ### Dates and Calendar behavior
 
 - Automatically add clearly dated, eligible items through the existing routing precedence when the owner has enabled calendar writes for the source and destination. Scheduled calendar mutations require separately authorized background Calendar permissions and live validation. The [Gate 5 read-only Gmail pilot](tomorrow-checklist.md#gate-5--background-scheduling-validation-last-automation-gate) covers Gmail background import.
-- Use the source date and time when both are clear. When the source gives a clear date only, use 8 PM IST for the Calendar entry and label it **8 PM IST default · source time unspecified** in OrbitDesk and on Calendar. Keep the official source time unknown and the calendar placeholder and any personal plan in separate fields. Send absent or ambiguous dates to review.
+- Use the source date and time when both are clear. When the source gives a clear date only, use 8 PM IST for the Calendar entry and label it **8 PM IST default · source time unspecified** in WorkEnvoy and on Calendar. Keep the official source time unknown and the calendar placeholder and any personal plan in separate fields. Send absent or ambiguous dates to review.
 - Offer a manual **Add to Calendar** action when automatic placement fails. Retry through the same ownership and event mapping checks so an earlier write whose outcome was uncertain cannot create a duplicate.
-- When an existing Google Calendar event can be verified as the same event, link to it and put OrbitDesk alerts on the dedicated reminders calendar. Keep the linked event read-only.
-- When a clearly linked source update reschedules or cancels an item, update or remove the OrbitDesk-owned event and its future reminders and show the change in OrbitDesk. Keep personal plans distinct. Send uncertain matches to review. If the owner deletes an OrbitDesk-managed event directly in Google Calendar, keep the deletion conflict for review and avoid silently recreating the event.
+- When an existing Google Calendar event can be verified as the same event, link to it and put WorkEnvoy alerts on the dedicated reminders calendar. Keep the linked event read-only.
+- When a clearly linked source update reschedules or cancels an item, update or remove the WorkEnvoy-owned event and its future reminders and show the change in WorkEnvoy. Keep personal plans distinct. Send uncertain matches to review. If the owner deletes an WorkEnvoy-managed event directly in Google Calendar, keep the deletion conflict for review and avoid silently recreating the event.
 
 ### Saved reminder schedules
 

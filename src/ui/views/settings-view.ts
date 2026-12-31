@@ -151,7 +151,7 @@ async function handleTogglePush(ctx: SettingsViewContext, enable: boolean): Prom
   const { store, state: s } = ctx;
   if (!s || s.app.mode === 'demo') {
     store.persistPushEnabled(false);
-    ctx.onShowToast('Web Push notifications require a live OrbitDesk server.');
+    ctx.onShowToast('Web Push notifications require a live WorkEnvoy server.');
     ctx.onRerender();
     return;
   }
@@ -299,7 +299,7 @@ async function handleTogglePush(ctx: SettingsViewContext, enable: boolean): Prom
 async function handleSendTestPush(ctx: SettingsViewContext): Promise<void> {
   const { store, state: s } = ctx;
   if (!s || s.app.mode === 'demo') {
-    ctx.onShowToast('Test push alerts are available on live OrbitDesk deployments.');
+    ctx.onShowToast('Test push alerts are available on live WorkEnvoy deployments.');
     return;
   }
   store.setPushBusy(true);
@@ -340,7 +340,7 @@ async function handleDeleteAllData(ctx: SettingsViewContext): Promise<void> {
   const { store, state: s } = ctx;
   if (!s || s.app.mode === 'demo') {
     throw new Error(
-      'Delete My Data is disabled in Demo mode. Connect a live OrbitDesk server to manage stored data.'
+      'Delete My Data is disabled in Demo mode. Connect a live WorkEnvoy server to manage stored data.'
     );
   }
   store.setDeleteBusy(true);
@@ -350,7 +350,7 @@ async function handleDeleteAllData(ctx: SettingsViewContext): Promise<void> {
       credentials: 'same-origin',
       headers: buildEdgeAuthHeaders({
         'content-type': 'application/json',
-        'X-OrbitDesk-Confirm': 'DELETE',
+        'X-WorkEnvoy-Confirm': 'DELETE',
       }),
       body: JSON.stringify({ confirm: 'DELETE' }),
     });
@@ -363,7 +363,7 @@ async function handleDeleteAllData(ctx: SettingsViewContext): Promise<void> {
     store.persistPushEnabled(false);
     store.setPushSyncMetadata('', '');
     ctx.onAfterDeleteAllData();
-    ctx.onShowToast('All OrbitDesk data has been permanently deleted from this server.');
+    ctx.onShowToast('All WorkEnvoy data has been permanently deleted from this server.');
   } finally {
     store.setDeleteBusy(false);
     if (store.workspace) ctx.onRerender();
@@ -1166,7 +1166,7 @@ export function renderAuthScreen(root: HTMLElement, ctx: AuthScreenContext): voi
   const brandRow = el('div', 'auth-brand-row');
   const orb = el('div', 'brand-orb auth-orb');
   orb.append(orbitMark(24));
-  add(brandRow, orb, el('span', 'auth-brand-wordmark', 'OrbitDesk'));
+  add(brandRow, orb, el('span', 'auth-brand-wordmark', 'WorkEnvoy'));
   add(cardHead, brandRow, ctx.themeToggleBtn('topbar-icon-btn theme-toggle auth-theme-btn'));
 
   const serverRow = el('div', 'auth-server-row');

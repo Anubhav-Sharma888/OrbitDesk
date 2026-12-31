@@ -1,4 +1,4 @@
-// OrbitDesk frontend composition, bootstrap, and router shell.
+// WorkEnvoy frontend composition, bootstrap, and router shell.
 // Domain state lives in src/ui/app/, SSE streaming in src/ui/services/, and views in src/ui/views/.
 // Zero innerHTML/outerHTML/insertAdjacentHTML/document.write/eval/new Function.
 
@@ -436,7 +436,7 @@ function openMobilePulseForState(s: UiState): void {
 function buildBootSkeleton(): HTMLElement {
   const wrap = el('div', 'main');
   wrap.setAttribute('aria-busy', 'true');
-  wrap.setAttribute('aria-label', 'Loading OrbitDesk workspace');
+  wrap.setAttribute('aria-label', 'Loading WorkEnvoy workspace');
   const stack = el('div', 'skeleton-stack');
   stack.dataset.testid = 'boot-skeleton';
   for (let i = 0; i < 3; i += 1) {
@@ -459,7 +459,7 @@ function buildTopbar(s: UiState, isDesktop: boolean, activeHeading: string): HTM
   const brandBtn = button('', () => navigate('Chat'), 'topbar-brand', undefined, true);
   const orb = el('span', 'topbar-orb');
   orb.append(orbitMark(18));
-  add(brandBtn, orb, el('span', 'topbar-brand-name', 'OrbitDesk'));
+  add(brandBtn, orb, el('span', 'topbar-brand-name', 'WorkEnvoy'));
   const desktopContextLabel = el(isDesktop ? 'h1' : 'span', 'app-topbar-desktop-label app-topbar-title', activeHeading);
   const offlineSub = el('span', 'app-topbar-subtitle', 'Cached');
   offlineSub.dataset.offlineSub = 'true';

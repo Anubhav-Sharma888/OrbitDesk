@@ -1,17 +1,17 @@
-# OrbitDesk — Chat-First Live Agent Design Specification
+# WorkEnvoy — Chat-First Live Agent Design Specification
 
 **Date:** 2026-12-22  
 **Status:** Draft (Pending User Approval)  
 **Selected Approach:** Approach A — Chat-First Live Agent (Google Workspace now; Zoho Mail in Phase 2)  
-**Target Branch / Repo:** `Anubhav-Sharma888/OrbitDesk` (`main`, currently at `b126ccf`)
+**Target Branch / Repo:** `Anubhav-Sharma888/WorkEnvoy` (`main`, currently at `b126ccf`)
 
 ---
 
 ## 1. Intent & Why
 
-OrbitDesk already runs live on Cloudflare Workers + D1 (`https://orbitdesk-edge.anubhav-orbitdesk.workers.dev`) and Android 16 (`com.orbitdesk.app`), with encrypted Google OAuth tokens, 11-provider BYOK AI failover, and 9 connected Google Workspace apps. However, the app still feels cluttered because it opens to an 8-tab sync dashboard (`Dashboard`, `Tasks`, `Chat`, `Replies`, `Accounts`, `Routing`, `Activity`, `Settings`) where Chat can only read pre-synced cached titles from D1.
+WorkEnvoy already runs live on Cloudflare Workers + D1 (`https://orbitdesk-edge.anubhav-orbitdesk.workers.dev`) and Android 16 (`com.orbitdesk.app`), with encrypted Google OAuth tokens, 11-provider BYOK AI failover, and 9 connected Google Workspace apps. However, the app still feels cluttered because it opens to an 8-tab sync dashboard (`Dashboard`, `Tasks`, `Chat`, `Replies`, `Accounts`, `Routing`, `Activity`, `Settings`) where Chat can only read pre-synced cached titles from D1.
 
-The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
+The owner wants WorkEnvoy to work like Gemini, Claude, ChatGPT, or Grok:
 - Open directly to a **clean, calm chat screen**.
 - Toggle exactly which connected Google accounts the agent may touch (scaling smoothly to 4, 5, or 10+ accounts: e.g., 3 personal Gmail accounts + 1 BMU Edu account).
 - Ask natural instructions (e.g., *"pull my last 5 emails and explain the full context, including attachments"*, *"draft a reply to Sarah"*, *"check which Classroom assignments still need to be turned in"*, *"put that exam on my calendar"*).
@@ -36,23 +36,23 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
    - `gmail_read_live`: Live `GET /gmail/v1/users/me/messages/{id}?format=full` returning full decoded body (plain text preferred, HTML-stripped fallback, up to 16 KB), headers (`from`, `to`, `cc`, `subject`, `date`, `messageId`, `references`), and full attachment manifest.
    - `gmail_read_attachment`: Live `GET /gmail/v1/users/me/messages/{id}/attachments/{attachmentId}` (hard caps: 2 MB raw attachment bytes, 24 KB extracted text output). Decodes UTF-8 text MIME types (`text/*`, `application/json`, `text/csv`, `application/xml`, `text/calendar`, Markdown), extracts readable XML text from `.docx`, and supports forwarding small PDF/image attachments (`<= 1.5 MB`) to multimodal providers (Gemini, OpenAI, Anthropic) or returning structured metadata plus a clear unsupported-binary note when the active model is text-only.
 5. **Real Gmail Draft Creation — Never Auto-Send (`src/accounts/oauth.ts`, `src/edge/google-async.ts`, `src/edge/worker.ts`):**
-   - Update Gmail write scope mapping so `mail.send` (or a paired `mail.draft` capability alongside `mail.send`) requests `https://www.googleapis.com/auth/gmail.compose` (enabling `drafts.create` as well as human-confirmed sending), while keeping existing `gmail.send`-only tokens working seamlessly via OrbitDesk D1 drafts until the user reconnects.
+   - Update Gmail write scope mapping so `mail.send` (or a paired `mail.draft` capability alongside `mail.send`) requests `https://www.googleapis.com/auth/gmail.compose` (enabling `drafts.create` as well as human-confirmed sending), while keeping existing `gmail.send`-only tokens working seamlessly via WorkEnvoy D1 drafts until the user reconnects.
    - Add `gmail_create_draft` supporting both replying to a live Gmail message (`messageId`/`threadId`) and composing a new email (`to`, `subject`, `body`). Always saves a `ReplyDraft` in D1 AND, when the target account holds `gmail.compose`, creates a real Gmail Draft via `POST /gmail/v1/users/me/drafts` (storing `gmailDraftId`).
    - Strictly forbid calling `messages.send` inside the agent loop. Always emit an inline `confirm_send_draft` action card showing recipient, subject, body preview, optional **"Open in Gmail Drafts"** link (when synced to Gmail), and **"Approve & Send"** (which invokes explicit human-confirmed `draft.send`).
 6. **Real-Time Live Google Classroom Full-Context Read + 1-Tap Turn-In Links:**
    - `classroom_list_live`: Live `GET` courses, published coursework, and batched `courseWork/-/studentSubmissions?userId=me&pageSize=100` across allowed accounts with `classroom.read`.
    - Returns course name, full description (up to 8 KB), due date/time, attached materials (Drive file titles/IDs/links, Google Forms, links, YouTube), `submissionState` (`NEW`, `CREATED`, `TURNED_IN`, `RETURNED`, `RECLAIMED_BY_STUDENT`), `late` flag, and direct `alternateLink`.
-   - For un-submitted coursework (`NEW` or `CREATED`, including assignments where the student attached a file but has not clicked Turn In), emit an inline **Classroom Action Card** (`classroom_turn_in_link`) with a 1-tap **"Open Assignment to Turn In"** link pointing to `alternateLink`. Never call or imply `turnIn` (Google's Classroom API enforces `403 ProjectPermissionDenied` for third-party apps on teacher-created assignments, and OrbitDesk keeps Classroom strictly read-only).
+   - For un-submitted coursework (`NEW` or `CREATED`, including assignments where the student attached a file but has not clicked Turn In), emit an inline **Classroom Action Card** (`classroom_turn_in_link`) with a 1-tap **"Open Assignment to Turn In"** link pointing to `alternateLink`. Never call or imply `turnIn` (Google's Classroom API enforces `403 ProjectPermissionDenied` for third-party apps on teacher-created assignments, and WorkEnvoy keeps Classroom strictly read-only).
 7. **Direct Live Google Calendar Read, Create & Update + Chat Notification:**
    - `calendar_list_events_live`: Live `GET /calendar/v3/calendars/{calendarId}/events` across allowed accounts with `calendar.read` or `calendar.write` (supports `timeMin`, `timeMax`, `query`, `limit`).
-   - `calendar_upsert_event_live`: Allows the agent to directly create or update events on any verified writable calendar (`writable === true`, `accessRole` in `['owner', 'writer']`) from natural chat instructions (no prerequisite OrbitDesk Task needed), tagging `extendedProperties.private.orbitdesk = 'v1'`, preserving no-guest / no-conference / no-recurrence safety guardrails, and emitting an inline `calendar_event_saved` card in chat with title, calendar name, formatted time, and `htmlLink`, plus a subtle in-app notification toast.
+   - `calendar_upsert_event_live`: Allows the agent to directly create or update events on any verified writable calendar (`writable === true`, `accessRole` in `['owner', 'writer']`) from natural chat instructions (no prerequisite WorkEnvoy Task needed), tagging `extendedProperties.private.orbitdesk = 'v1'`, preserving no-guest / no-conference / no-recurrence safety guardrails, and emitting an inline `calendar_event_saved` card in chat with title, calendar name, formatted time, and `htmlLink`, plus a subtle in-app notification toast.
 8. **Existing 6 Workspace App Tools Retained & Scoped:**
    - Existing `REMOTE_TOOLS` (`Tasks`, `Drive`, `Docs`, `Sheets`, `Contacts`, `Slides`) remain wired into the Edge Agent and respect `allowedConnectionIds` so the user can read Drive files linked from Classroom assignments, update Docs/Sheets, or add Google Tasks within the same conversation.
 
 ### Non-Goals
 - **Zoho Mail integration** (OAuth 2.0 + REST API for read/draft): explicitly deferred to Phase 2.
 - **Microsoft/Outlook and WhatsApp:** permanently out of scope.
-- **Programmatic Classroom `turnIn`:** impossible on teacher-created coursework via Google Classroom API and disallowed by OrbitDesk safety rules.
+- **Programmatic Classroom `turnIn`:** impossible on teacher-created coursework via Google Classroom API and disallowed by WorkEnvoy safety rules.
 - **Removing `/mcp` remote MCP endpoints or legacy Workspace views:** both stay intact for backward compatibility and external MCP clients.
 
 ### Anti-Goals
@@ -153,17 +153,17 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
   - Add `listClassroomLiveAsync({ accessToken, connectionId, maxCourses?, maxCourseworkPerCourse?, courseQuery? })`: fetches active courses (preserving `courseName`), published coursework including `description` (up to 8 KB), `dueDate`/`dueTime`, `materials` (Drive files, links, Forms, YouTube), `alternateLink`, and batched `courseWork/-/studentSubmissions?userId=me&pageSize=100` including `state` and `late`.
 - **Calendar live read & direct upsert:**
   - Add `listCalendarEventsLiveAsync({ accessToken, connectionId, calendarId, timeMin?, timeMax?, query?, limit? })`: `GET /calendar/v3/calendars/{calendarId}/events?singleEvents=true&orderBy=startTime`.
-  - Reuse `upsertCalendarEventAsync` for **creating** new events from Chat (and updating existing OrbitDesk-managed `orbitdesk: 'v1'` events), generating a deterministic managed event ID, enforcing `writable === true` (`owner`/`writer`), `extendedProperties.private.orbitdesk = 'v1'`, and no-guest/no-conference/no-recurrence rules. Return `htmlLink` from Google Calendar response.
-  - Add `patchCalendarEventLiveAsync({ accessToken, connectionId, calendarId, eventId, etag?, patch })` for explicit Chat-requested **updates to manually created (non-OrbitDesk) events**: verifies `writable === true` (`owner`/`writer`), fetches the current event and enforces `If-Match: etag` CAS, refuses events with attendees/guests, conferencing, or recurrence (`UNSUPPORTED_EVENT`), patches only user-requested fields (`summary`, `description`, `start`, `end`) without clobbering existing `extendedProperties`, and returns `htmlLink` + `calendar_event_saved` card + toast. Automated background sync remains strictly locked to `assertCalendarOwnership`.
+  - Reuse `upsertCalendarEventAsync` for **creating** new events from Chat (and updating existing WorkEnvoy-managed `orbitdesk: 'v1'` events), generating a deterministic managed event ID, enforcing `writable === true` (`owner`/`writer`), `extendedProperties.private.orbitdesk = 'v1'`, and no-guest/no-conference/no-recurrence rules. Return `htmlLink` from Google Calendar response.
+  - Add `patchCalendarEventLiveAsync({ accessToken, connectionId, calendarId, eventId, etag?, patch })` for explicit Chat-requested **updates to manually created (non-WorkEnvoy) events**: verifies `writable === true` (`owner`/`writer`), fetches the current event and enforces `If-Match: etag` CAS, refuses events with attendees/guests, conferencing, or recurrence (`UNSUPPORTED_EVENT`), patches only user-requested fields (`summary`, `description`, `start`, `end`) without clobbering existing `extendedProperties`, and returns `htmlLink` + `calendar_event_saved` card + toast. Automated background sync remains strictly locked to `assertCalendarOwnership`.
 
 - **Draft send semantics when `gmailDraftId` is present (`executeConfirmedDraftSend`):** *(Design call)*
-  - Before calling `messages/send`, if `draft.gmailDraftId` exists and the account holds `gmail.compose`, fetch `GET /gmail/v1/users/me/drafts/{gmailDraftId}` to confirm the draft was not edited in Gmail since OrbitDesk locked its D1 snapshot.
-  - If it still matches (`to`, `subject`, `body`), send OrbitDesk's locked D1 snapshot via `POST /gmail/v1/users/me/messages/send` and best-effort delete the matching Gmail draft (`DELETE /gmail/v1/users/me/drafts/{gmailDraftId}`) so no orphan duplicate remains in Gmail.
-  - If the Gmail draft diverged (or was deleted externally), fail closed with `DRAFT_DIVERGED` and direct the user to either review/update in OrbitDesk or send directly in Gmail via **"Open in Gmail Drafts"**. This preserves OrbitDesk's exact-approved-version invariant.
+  - Before calling `messages/send`, if `draft.gmailDraftId` exists and the account holds `gmail.compose`, fetch `GET /gmail/v1/users/me/drafts/{gmailDraftId}` to confirm the draft was not edited in Gmail since WorkEnvoy locked its D1 snapshot.
+  - If it still matches (`to`, `subject`, `body`), send WorkEnvoy's locked D1 snapshot via `POST /gmail/v1/users/me/messages/send` and best-effort delete the matching Gmail draft (`DELETE /gmail/v1/users/me/drafts/{gmailDraftId}`) so no orphan duplicate remains in Gmail.
+  - If the Gmail draft diverged (or was deleted externally), fail closed with `DRAFT_DIVERGED` and direct the user to either review/update in WorkEnvoy or send directly in Gmail via **"Open in Gmail Drafts"**. This preserves WorkEnvoy's exact-approved-version invariant.
 - **Inline "Approve & Send" UX:** *(Design call)* Clicking **"Approve & Send"** on the inline chat `confirm_send_draft` card opens the full-body confirmation modal **without leaving Chat** (displaying the complete `ReplyDraft` recipients, subject, and full body from state + the required *"I authorize this exact message"* checkbox) rather than sending immediately from the 280-char preview.
 - **Calendar ownership & duplicate prevention (`calendar_upsert_event_live`):** *(Design call + owner decision)*
-  - Events created from Chat with no OrbitDesk Task still satisfy `extendedProperties.private` (`orbitdesk: 'v1'`, synthetic `taskId: 'chat:' + hash(calendarId + normalizedSummary + startIso)`, `routeKey: connectionId + ':' + calendarId`) so automated task-sync routing remains untouched and repeat chat asks are idempotent.
-  - Existing **manually created (non-OrbitDesk)** Google Calendar events may also be updated/rescheduled via the explicit Chat `patchCalendarEventLiveAsync` path (with `writable === true`, `If-Match: etag` CAS, no-guest/no-conference/no-recurrence guards, and preserving existing `extendedProperties`). Automated background sync continues to enforce `assertCalendarOwnership` strictly.
+  - Events created from Chat with no WorkEnvoy Task still satisfy `extendedProperties.private` (`orbitdesk: 'v1'`, synthetic `taskId: 'chat:' + hash(calendarId + normalizedSummary + startIso)`, `routeKey: connectionId + ':' + calendarId`) so automated task-sync routing remains untouched and repeat chat asks are idempotent.
+  - Existing **manually created (non-WorkEnvoy)** Google Calendar events may also be updated/rescheduled via the explicit Chat `patchCalendarEventLiveAsync` path (with `writable === true`, `If-Match: etag` CAS, no-guest/no-conference/no-recurrence guards, and preserving existing `extendedProperties`). Automated background sync continues to enforce `assertCalendarOwnership` strictly.
 
 ### 5.4 Subrequest Budget Strategy for 4+ Accounts (`src/edge/worker.ts`)
 - Wrap `fetch` passed to all live tools and LLM calls inside `runEdgeAgentCommand` with a `MAX_AGENT_SUBREQUESTS = 35` counter (leaving 15 subrequests of headroom below Cloudflare Free's 50-subrequest limit).
@@ -174,7 +174,7 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
 ### 5.5 Chat-First UI Layout (`src/ui/main.ts`, `src/ui/styles.css`)
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│ [☰]  OrbitDesk                         [+ New] [◐] [⚙]  │  ← Slim top bar
+│ [☰]  WorkEnvoy                         [+ New] [◐] [⚙]  │  ← Slim top bar
 ├──────────────────────────────────────────────────────────┤
 │                                                          │
 │   (Empty state: calm greeting + 3–4 starter prompts)     │
@@ -191,7 +191,7 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
 ├──────────────────────────────────────────────────────────┤
 │ Access: [✓ personal1@...] [✓ bmu.edu.in] [+ Add]         │  ← Account chips
 │ ┌──────────────────────────────────────────────┬──────┐  │
-│ │ Ask OrbitDesk anything...                    │ Send │  │  ← Composer
+│ │ Ask WorkEnvoy anything...                    │ Send │  │  ← Composer
 │ └──────────────────────────────────────────────┴──────┘  │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -211,7 +211,7 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
    - `gmail_read_attachment`: UTF-8 text decode, 2 MB raw cap enforcement, `.docx` XML extraction, multimodal vs text-only handling.
    - `gmail_create_draft`: creates real Gmail Draft when `gmail.compose` is granted, falls back to D1-only draft when only `gmail.send` is present, never calls `messages.send`, always emits `confirm_send_draft`.
    - `classroom_list_live`: returns full descriptions, materials, `submissionState`, `late`, and emits `classroom_turn_in_link` only for un-submitted coursework; verifies zero non-GET Classroom calls.
-   - `calendar_list_events_live`, `calendar_upsert_event_live`, & `patchCalendarEventLiveAsync`: creates/updates OrbitDesk-managed events on writable calendar, updates manually created non-OrbitDesk events with `If-Match: etag` CAS without clobbering `extendedProperties`, rejects read-only calendar, rejects guests/conferencing/recurrence, emits `calendar_event_saved` with `htmlLink`, and leaves automated sync `assertCalendarOwnership` intact.
+   - `calendar_list_events_live`, `calendar_upsert_event_live`, & `patchCalendarEventLiveAsync`: creates/updates WorkEnvoy-managed events on writable calendar, updates manually created non-WorkEnvoy events with `If-Match: etag` CAS without clobbering `extendedProperties`, rejects read-only calendar, rejects guests/conferencing/recurrence, emits `calendar_event_saved` with `htmlLink`, and leaves automated sync `assertCalendarOwnership` intact.
    - Account scoping & budget: fail-closed rejection when `allowedConnectionIds` excludes an account (including `[]`), per-invocation token caching, `MAX_AGENT_SUBREQUESTS` guard across 4+ accounts.
    - OAuth scope mapping test verifying `mail.send` requests `gmail.compose`.
 2. **UI & End-to-End Tests (Playwright):**
@@ -238,10 +238,10 @@ The owner wants OrbitDesk to work like Gemini, Claude, ChatGPT, or Grok:
 ## 8. Builder-Check Resolutions & Owner Decision
 
 ### Design Calls Settled During Builder Check
-1. **Gmail draft send consistency:** Verify `gmailDraftId` hasn't diverged in Gmail before sending OrbitDesk's locked D1 snapshot via `messages/send`, then best-effort `DELETE` the Gmail draft to avoid orphan duplicates; if edited in Gmail, fail closed with `DRAFT_DIVERGED`.
+1. **Gmail draft send consistency:** Verify `gmailDraftId` hasn't diverged in Gmail before sending WorkEnvoy's locked D1 snapshot via `messages/send`, then best-effort `DELETE` the Gmail draft to avoid orphan duplicates; if edited in Gmail, fail closed with `DRAFT_DIVERGED`.
 2. **Inline confirmation modal inside Chat:** **"Approve & Send"** on the chat card opens a full-body confirmation modal with the *"I authorize this exact message"* checkbox right inside Chat (never 1-click send from a 280-char preview).
 3. **Account chip defaults & live-tool exclusivity:** New chats default to all active non-paused accounts ON and persist `allowedConnectionIds` per `Conversation` in D1; legacy D1-only tools (`list_sources`, `create_reply_draft`, `add_to_calendar`) are removed from the live Edge Agent toolset so the agent always uses live tools and filters `list_calendars`/`list_tasks` by `allowedConnectionIds`.
 4. **Chat-created calendar event metadata:** Use synthetic `taskId: 'chat:<hash>'` and `orbitdesk: 'v1'` so existing ownership guards and idempotency stay intact for automated routing.
 
 ### Owner Decision
-- **Editing manually created Google Calendar events from Chat (Approved):** The Chat agent **is allowed** to reschedule/edit events created manually in Google Calendar via `patchCalendarEventLiveAsync` (restricted to writable calendars, `If-Match: etag` CAS, no guests/conferencing/recurrence, preserving existing `extendedProperties`). Automated background sync remains strictly locked to OrbitDesk-managed events via `assertCalendarOwnership`.
+- **Editing manually created Google Calendar events from Chat (Approved):** The Chat agent **is allowed** to reschedule/edit events created manually in Google Calendar via `patchCalendarEventLiveAsync` (restricted to writable calendars, `If-Match: etag` CAS, no guests/conferencing/recurrence, preserving existing `extendedProperties`). Automated background sync remains strictly locked to WorkEnvoy-managed events via `assertCalendarOwnership`.

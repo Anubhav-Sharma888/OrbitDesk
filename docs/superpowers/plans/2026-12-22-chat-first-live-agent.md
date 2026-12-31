@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Transform OrbitDesk into a Chat-First Live Agent across 4+ Google accounts with per-chat account scoping, full-body + attachment Gmail read, real Gmail Drafts (human-confirmed send only), full Classroom read + 1-tap Turn-In links, and direct writable Calendar read/write (including manual user events).
+**Goal:** Transform WorkEnvoy into a Chat-First Live Agent across 4+ Google accounts with per-chat account scoping, full-body + attachment Gmail read, real Gmail Drafts (human-confirmed send only), full Classroom read + 1-tap Turn-In links, and direct writable Calendar read/write (including manual user events).
 
 **Architecture:** Extend the Cloudflare Workers + D1 Edge backend with pure-Web attachment decoding (`src/edge/attachments.ts`), live Google Workspace REST helpers (`src/edge/google-async.ts`), and a strictly scoped, subrequest-budgeted agent loop (`src/edge/worker.ts`) while keeping automated background sync ownership guards untouched. Replace the 8-tab landing screen with an embedded zero-`innerHTML` Chat-First UI (`src/ui/main.ts`, `src/ui/styles.css`) featuring per-chat account chips, a 1-tap AI activation banner, a slide-out drawer, and inline action cards.
 
@@ -21,7 +21,7 @@
 
 1. Unchecked or empty `allowedConnectionIds` leaking data across live tools, `WORKSPACE_TOOL_NAMES`, `list_calendars`, or `list_tasks` — pinned in Task 4 (`enforcesFailClosedAccountScopingAcrossAllTools`).
 2. Oversized (>2 MB), corrupted/zip-bomb `.docx`, or XSS-named Gmail attachments — pinned in Task 2 (`enforcesSizeLimitsAndGuardsCorruptDocx`) and Task 5 (`rendersActionCardsAndAttachmentsXssSafely`).
-3. Gmail draft edited externally in Gmail before OrbitDesk **Approve & Send** (`DRAFT_DIVERGED`) — pinned in Task 4 (`failsClosedWhenGmailDraftDivergedAndDeletesAfterCleanSend`).
+3. Gmail draft edited externally in Gmail before WorkEnvoy **Approve & Send** (`DRAFT_DIVERGED`) — pinned in Task 4 (`failsClosedWhenGmailDraftDivergedAndDeletesAfterCleanSend`).
 4. Manual Google Calendar event containing attendees/guests, conferencing, recurrence, or a stale `etag` (`UNSUPPORTED_EVENT` / `REMOTE_CONFLICT`) — pinned in Task 3 (`patchesManualCalendarEventWithEtagAndRejectsUnsupported`).
 5. 4–5 connected Google accounts hitting Cloudflare's 50-subrequest limit during a multi-account chat query — pinned in Task 4 (`mergesFiveAccountsWithinAgentSubrequestBudget`).
 
@@ -150,7 +150,7 @@
   - `listsClassroomLiveFullContextReadOnly`: asserts `courseName`, `description` (truncated at 8000 chars), all 4 `materials` types (`driveFile`, `link`, `form`, `youtubeVideo`), batched `studentSubmissions?userId=me&pageSize=100` `submissionState` and `late`, `alternateLink`, and verifies **only `GET` requests** are made (never `turnIn` or any POST/PATCH).
   - `listsCalendarEventsLiveWithHtmlLink`: queries `singleEvents=true&orderBy=startTime` and preserves `htmlLink`, `etag`, `extendedProperties`, `attendees`.
   - `patchesManualCalendarEventWithEtagAndRejectsUnsupported`:
-    - Succeeds on a writable calendar (`owner`/`writer`) for a non-OrbitDesk manual event, sending `If-Match: <currentEtag>`, patching only provided `{ summary, description, start, end }`, **not** sending `extendedProperties` in the PATCH body (so existing private properties aren't clobbered), and returning `htmlLink`.
+    - Succeeds on a writable calendar (`owner`/`writer`) for a non-WorkEnvoy manual event, sending `If-Match: <currentEtag>`, patching only provided `{ summary, description, start, end }`, **not** sending `extendedProperties` in the PATCH body (so existing private properties aren't clobbered), and returning `htmlLink`.
     - Rejects read-only calendar (`reader`/`freeBusyReader`) with `CALENDAR_UNWRITABLE`.
     - Rejects manual event with `attendees`, `conferenceData`, `recurrence`, or `recurringEventId` with `UNSUPPORTED_EVENT`.
     - Rejects stale caller `etag` (mismatch with GET or HTTP `412`) with `REMOTE_CONFLICT`.
@@ -222,7 +222,7 @@
 **Interfaces:**
 - Consumes: Task 1 contracts (`AgentPendingAction`, `Conversation.allowedConnectionIds`, `ReplyDraft.gmailDraftId`/`gmailDraftUrl`); Task 4 `agent.run` payload `{ conversationId, text, allowedConnectionIds }`.
 - Produces:
-  - Default route `/` (empty hash) renders `'Chat'` view directly with a slim top bar (`[☰]`, `OrbitDesk`, `[+ New]`, theme toggle, settings shortcut) instead of the 8-tab sidebar/bottom-nav landing layout.
+  - Default route `/` (empty hash) renders `'Chat'` view directly with a slim top bar (`[☰]`, `WorkEnvoy`, `[+ New]`, theme toggle, settings shortcut) instead of the 8-tab sidebar/bottom-nav landing layout.
   - Slide-out drawer (`data-testid="chat-drawer"`): `+ New chat`, conversations list, primary links (`Accounts`, `Pending Drafts` with badge count, `AI & Settings`), and a collapsed `<details>` **Workspace Views** group (`Dashboard`, `Tasks`, `Routing`, `Activity`).
   - Per-chat Account Access Chips bar (`data-testid="account-access-bar"`): toggles active non-paused accounts, initializes from `activeConversation.allowedConnectionIds` (or all active accounts ON if unset), includes `+ Add` chip navigating to `Accounts`, and sends `allowedConnectionIds` with every `agent.run`.
   - 1-Tap AI Activation Banner (`data-testid="ai-activate-banner"`): when `ai.configuredProviders.length > 0` and `(!settings.aiEnabled || !settings.aiConsent)`, renders inside Chat with one button saving `{ ...settings, aiEnabled: true, aiConsent: true }` via `settings.save`.
@@ -236,7 +236,7 @@
   - Add `tests/browser/chat-first-agent.spec.ts` covering:
     - `opensDirectlyToChatFirstScreen`: `/` lands on Chat with slim top bar, no 8-tab bar visible until drawer opens, starter prompts visible, light & dark themes readable on desktop (`1280x800`) and mobile (`390x844`) with zero horizontal overflow.
     - `togglesAccountChipsAndPassesAllowedConnectionIds`: toggling off `bmu.edu.in` sends `allowedConnectionIds: ['personal']` in `agent.run` payload and persists across reload via conversation state.
-    - `showsOneTapAiActivationBannerWhenKeyReady`: when `configuredProviders: ['gemini']` and `aiEnabled: false`, clicking **Enable OrbitDesk Agent** calls `settings.save` with `aiEnabled: true, aiConsent: true`.
+    - `showsOneTapAiActivationBannerWhenKeyReady`: when `configuredProviders: ['gemini']` and `aiEnabled: false`, clicking **Enable WorkEnvoy Agent** calls `settings.save` with `aiEnabled: true, aiConsent: true`.
     - `rendersActionCardsAndAttachmentsXssSafely`: renders `confirm_send_draft` (clicking **Approve & Send** opens full-body dialog without leaving Chat and requires checkbox before sending), `calendar_event_saved` (shows link + toast, rejects `javascript:` URLs), `classroom_turn_in_link` (shows 1-tap link), and verifies untrusted `<img onerror=...>` / `<script>` payloads in summaries/titles/filenames render strictly as literal text with zero execution.
     - `drawerListsPrimaryLinksAndCollapsedLegacyViews`: confirms `Accounts`, `Pending Drafts`, `AI & Settings` are top-level drawer entries and `Dashboard`/`Tasks`/`Routing`/`Activity` sit inside a collapsed `<details>` element.
 - [ ] **Step 2: Run Playwright test to verify failure**
@@ -251,7 +251,7 @@
   - Run: `npm run typecheck; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npx playwright test`
   - Expected: PASS (all browser specs including `chat-first-agent.spec.ts`).
 - [ ] **Step 5: Commit**
-  - Run: `git add src/ui/icons.ts src/ui/main.ts src/ui/styles.css tests/browser/chat-first-agent.spec.ts tests/browser/acceptance.spec.ts tests/browser/ai-agent.spec.ts tests/browser/workspace-apps.spec.ts; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m "feat(ui): redesign OrbitDesk into Chat-First Live Agent with account chips and action cards"`
+  - Run: `git add src/ui/icons.ts src/ui/main.ts src/ui/styles.css tests/browser/chat-first-agent.spec.ts tests/browser/acceptance.spec.ts tests/browser/ai-agent.spec.ts tests/browser/workspace-apps.spec.ts; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m "feat(ui): redesign WorkEnvoy into Chat-First Live Agent with account chips and action cards"`
 
 ---
 

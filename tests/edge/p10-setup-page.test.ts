@@ -131,7 +131,7 @@ describe('p10-setup-page: renderGuidedSetupHtml', () => {
     expect(html).toContain('In production, unverified');
     expect(html).toContain('7-day weekly re-login');
     expect(html).toContain('100-user cap');
-    expect(html).toContain('Go to OrbitDesk');
+    expect(html).toContain('Go to WorkEnvoy');
 
     // Cloudflare Dashboard & CLI instructions
     expect(html).toContain('Workers &amp; Pages');
@@ -211,7 +211,7 @@ describe('p10-setup-page: renderGuidedSetupHtml', () => {
     ).text();
 
     expect(readyHtml).toContain('href="/"');
-    expect(readyHtml).toContain('Open OrbitDesk &rarr;');
+    expect(readyHtml).toContain('Open WorkEnvoy &rarr;');
     expect(readyHtml).toContain('Ready to Launch');
     expect(readyHtml).toContain('Cloudflare Secret');
     expect(readyHtml).toContain('Configured &#10003;');

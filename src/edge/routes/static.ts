@@ -12,7 +12,7 @@ const BOOT_JS =
 const SW_JS = buildOfflineSafeServiceWorker('orbitdesk-shell-v5');
 
 const DEFAULT_FALLBACK_HTML =
-  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OrbitDesk Edge</title><body style="background:#0a0d16;color:#f5f7ff;font-family:system-ui,sans-serif;padding:40px"><h1>OrbitDesk Edge</h1><p>Build with <code>npm run build:edge</code> to embed the v3 Living Orbit UI.</p><p><a href="/oauth/login" style="color:#10e8b8">Sign in with Google</a></p></body></html>';
+  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WorkEnvoy Edge</title><body style="background:#0a0d16;color:#f5f7ff;font-family:system-ui,sans-serif;padding:40px"><h1>WorkEnvoy Edge</h1><p>Build with <code>npm run build:edge</code> to embed the v3 Living Orbit UI.</p><p><a href="/oauth/login" style="color:#10e8b8">Sign in with Google</a></p></body></html>';
 
 const ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">' +
@@ -28,8 +28,8 @@ const ICON_SVG =
   '<path d="M27.6 35.4L29.6 41.8L32 37.3L34.4 41.8L36.4 35.4" stroke="#A7F5E9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const MANIFEST_JSON = JSON.stringify({
-  name: 'OrbitDesk',
-  short_name: 'OrbitDesk',
+  name: 'WorkEnvoy',
+  short_name: 'WorkEnvoy',
   description: 'Unified command center for 9 Google Workspace apps, BYOK Gemini AI Agent, and Remote MCP.',
   start_url: '/',
   display: 'standalone',

@@ -59,7 +59,7 @@ function openDeleteConfirmationModal(
   dialog.setAttribute('aria-labelledby', 'delete-data-modal-title');
 
   const toolbar = el('div', 'section-toolbar');
-  const heading = el('h3', 'modal-title', 'Delete all your OrbitDesk data?');
+  const heading = el('h3', 'modal-title', 'Delete all your WorkEnvoy data?');
   heading.id = 'delete-data-modal-title';
   const closeBtn = el('button', 'icon-button modal-close');
   closeBtn.type = 'button';
@@ -182,7 +182,7 @@ export function renderSetupChecklistCard(ctx: SetupChecklistContext): HTMLElemen
       id: 'server',
       label: 'Server Connected',
       detail: ctx.serverConnected
-        ? 'Connected to your OrbitDesk workspace server.'
+        ? 'Connected to your WorkEnvoy workspace server.'
         : 'Server unreachable or running in offline mode.',
       done: ctx.serverConnected,
       iconName: 'server',

@@ -369,7 +369,7 @@ test('v301MobileOfflineNoFootnoteClipHitBoxesMic44AndDemoDedupe', async ({ page,
   await expect(micBtn).toHaveAttribute('aria-label', 'Dictate message with voice');
 
   const composer = page.locator('[data-focus-key="chat-composer-textarea"]');
-  await expect(composer).toHaveAttribute('aria-label', 'Ask OrbitDesk');
+  await expect(composer).toHaveAttribute('aria-label', 'Ask WorkEnvoy');
 
   // Topbar controls zero overlap at 369px
   const topbarOverlaps = await page.evaluate(() => {

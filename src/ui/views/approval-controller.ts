@@ -350,7 +350,7 @@ export function renderPendingActionCard(
     const turnInLink = externalActionLink('Open Assignment to Turn In', action.url, 'button primary action-link');
     add(
       foot,
-      el('span', 'xs subtle', 'Read-only tracking — OrbitDesk never submits coursework.'),
+      el('span', 'xs subtle', 'Read-only tracking — WorkEnvoy never submits coursework.'),
       turnInLink
     );
     card.append(foot);

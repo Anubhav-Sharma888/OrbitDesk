@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Atomically bumps OrbitDesk release version across:
+// Atomically bumps WorkEnvoy release version across:
 //   - package.json ("version")
 //   - src/edge/worker.ts (EDGE_VERSION)
 //   - src/mcp/remote.ts (REMOTE_SERVER_INFO.version)
@@ -250,7 +250,7 @@ if (args.dryRun) {
 }
 
 writeAtomicWithRollback(updates);
-process.stdout.write(`Updated OrbitDesk version to ${args.semver}:\n`);
+process.stdout.write(`Updated WorkEnvoy version to ${args.semver}:\n`);
 for (const u of updates) {
   process.stdout.write(`  - ${u.file}: ${u.summary}\n`);
 }

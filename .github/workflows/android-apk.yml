@@ -51,7 +51,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Build OrbitDesk web & edge bundles
+      - name: Build WorkEnvoy web & edge bundles
         run: |
           npm run build
           npm run build:edge
@@ -112,9 +112,9 @@ jobs:
         run: |
           mkdir -p release-assets
           if [ "$HAS_KEYSTORE" = "true" ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk release-assets/OrbitDesk-android-release.apk
+            cp android/app/build/outputs/apk/release/app-release.apk release-assets/WorkEnvoy-android-release.apk
           else
-            cp android/app/build/outputs/apk/release/app-release-unsigned.apk release-assets/OrbitDesk-android-release-unsigned.apk
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk release-assets/WorkEnvoy-android-release-unsigned.apk
           fi
           cp dist/apps-script/Code.gs release-assets/Code.gs
           cp dist/apps-script/Index.html release-assets/Index.html
@@ -126,18 +126,18 @@ jobs:
         if: steps.signing.outputs.has_keystore == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: OrbitDesk-android-release-apk
+          name: WorkEnvoy-android-release-apk
           path: |
-            release-assets/OrbitDesk-android-release.apk
+            release-assets/WorkEnvoy-android-release.apk
             release-assets/SHA256SUMS.txt
 
       - name: Upload unsigned verification APK artifact
         if: steps.signing.outputs.has_keystore != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: OrbitDesk-android-release-unsigned-apk
+          name: WorkEnvoy-android-release-unsigned-apk
           path: |
-            release-assets/OrbitDesk-android-release-unsigned.apk
+            release-assets/WorkEnvoy-android-release-unsigned.apk
             release-assets/SHA256SUMS.txt
 
       - name: Attach signed APK to GitHub Release (on v* tag)
@@ -147,6 +147,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "OrbitDesk $TAG" --generate-notes
+            gh release create "$TAG" --title "WorkEnvoy $TAG" --generate-notes
           fi
-          gh release upload "$TAG" release-assets/OrbitDesk-android-release.apk release-assets/SHA256SUMS.txt --clobber
+          gh release upload "$TAG" release-assets/WorkEnvoy-android-release.apk release-assets/SHA256SUMS.txt --clobber

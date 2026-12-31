@@ -614,7 +614,7 @@ export function renderGuidedSetupHtml(snapshot: SetupStatusSnapshot): Response {
   const ownerInfo = renderOwnerRow(safe.checks.owner, safe.mode);
 
   const primaryCtaHtml = safe.ready
-    ? `<a class="btn btn-primary" href="/">Open OrbitDesk &rarr;</a>
+    ? `<a class="btn btn-primary" href="/">Open WorkEnvoy &rarr;</a>
        <a class="btn btn-secondary" href="/setup">Re-check Setup Status</a>`
     : `<a class="btn btn-primary" href="/setup">Re-check Setup Status</a>
        <a class="btn btn-secondary" href="/?demo=1">Preview Demo Workspace</a>`;
@@ -624,7 +624,7 @@ export function renderGuidedSetupHtml(snapshot: SetupStatusSnapshot): Response {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>First-Run Guided Setup &mdash; OrbitDesk</title>
+<title>First-Run Guided Setup &mdash; WorkEnvoy</title>
 ${HAVEN_SETUP_FONTS}
 <style>${HAVEN_SETUP_CSS}</style>
 </head>
@@ -633,7 +633,7 @@ ${HAVEN_SETUP_FONTS}
     <section class="card">
       <div class="eyebrow-row">
         <div class="brand-group">
-          <a class="brand" href="/">OrbitDesk</a>
+          <a class="brand" href="/">WorkEnvoy</a>
           <span class="pill">v${safeVersion}</span>
           <span class="pill pill-accent">${escapeHtml(modeLabel)}</span>
         </div>
@@ -643,7 +643,7 @@ ${HAVEN_SETUP_FONTS}
       <p class="lead">
         ${
           safe.ready
-            ? 'Your Cloudflare Worker deployment is configured and ready. Open OrbitDesk to sign in with Google and start using your unified workspace.'
+            ? 'Your Cloudflare Worker deployment is configured and ready. Open WorkEnvoy to sign in with Google and start using your unified workspace.'
             : 'Your Cloudflare Worker and D1 database are online. Finish the 5-minute Google OAuth step below to unlock live Gmail, Calendar, Classroom, and Workspace sync.'
         }
       </p>
@@ -750,7 +750,7 @@ ${HAVEN_SETUP_FONTS}
         <h2 id="google-heading">Step-by-Step Google Cloud Console Checklist</h2>
         <span class="pill">Exact copy-paste values</span>
       </div>
-      <p>Create a free Google Cloud project and configure OAuth credentials once. OrbitDesk runs on your own credentials so you stay in full control.</p>
+      <p>Create a free Google Cloud project and configure OAuth credentials once. WorkEnvoy runs on your own credentials so you stay in full control.</p>
 
       <div class="steps">
         <div class="step">
@@ -784,9 +784,9 @@ ${HAVEN_SETUP_FONTS}
             <span class="step-title"><span class="step-num">2</span>Configure OAuth Consent Screen &amp; Audience</span>
             <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">Open OAuth Audience &nearr;</a>
           </div>
-          <p>Choose <strong>External</strong> user type, enter an app name (e.g. <code>OrbitDesk</code>) and your email.</p>
+          <p>Choose <strong>External</strong> user type, enter an app name (e.g. <code>WorkEnvoy</code>) and your email.</p>
           <div class="callout-highlight">
-            <p><strong>Eliminate Google&rsquo;s 7-day weekly re-login for &#8377;0:</strong> Click <strong>&ldquo;Publish App&rdquo;</strong> (leaving it <em>In production, unverified</em>). You do <strong>not</strong> need Google verification for personal or small-group use. On your first login, simply click <strong>Advanced &rarr; Go to OrbitDesk (unsafe)</strong> once, and Google will issue long-lived refresh tokens without expiring every 7 days (supports up to a <strong>100-user cap</strong>).</p>
+            <p><strong>Eliminate Google&rsquo;s 7-day weekly re-login for &#8377;0:</strong> Click <strong>&ldquo;Publish App&rdquo;</strong> (leaving it <em>In production, unverified</em>). You do <strong>not</strong> need Google verification for personal or small-group use. On your first login, simply click <strong>Advanced &rarr; Go to WorkEnvoy (unsafe)</strong> once, and Google will issue long-lived refresh tokens without expiring every 7 days (supports up to a <strong>100-user cap</strong>).</p>
           </div>
         </div>
 
@@ -813,7 +813,7 @@ ${HAVEN_SETUP_FONTS}
           <pre class="code-block">wrangler secret put GOOGLE_CLIENT_ID
 wrangler secret put GOOGLE_CLIENT_SECRET</pre>
           <div class="callout-calm">
-            <p><strong>Defense-in-depth note:</strong> OrbitDesk auto-bootstraps a unique AES-256-GCM master key in D1 on first run so 1-click deploys work immediately. Optionally run <code>wrangler secret put ORBITDESK_MASTER_KEY</code> anytime to move the master key into Cloudflare&rsquo;s encrypted secret store.</p>
+            <p><strong>Defense-in-depth note:</strong> WorkEnvoy auto-bootstraps a unique AES-256-GCM master key in D1 on first run so 1-click deploys work immediately. Optionally run <code>wrangler secret put ORBITDESK_MASTER_KEY</code> anytime to move the master key into Cloudflare&rsquo;s encrypted secret store.</p>
           </div>
         </div>
       </div>
@@ -824,7 +824,7 @@ wrangler secret put GOOGLE_CLIENT_SECRET</pre>
         <h2 id="mode-heading">Deployment Mode Guide</h2>
         <span class="pill">Option B vs Option A</span>
       </div>
-      <p>OrbitDesk supports both private single-owner deployments and small shared beta servers on the same Worker codebase.</p>
+      <p>WorkEnvoy supports both private single-owner deployments and small shared beta servers on the same Worker codebase.</p>
 
       <div class="mode-grid">
         <div class="mode-card${!isBeta ? ' mode-card-active' : ''}">
@@ -848,7 +848,7 @@ wrangler secret put GOOGLE_CLIENT_SECRET</pre>
     </section>
 
     <footer>
-      <span>OrbitDesk Edge &middot; Zero-JS Strict-CSP Setup Page</span>
+      <span>WorkEnvoy Edge &middot; Zero-JS Strict-CSP Setup Page</span>
       <nav class="footer-links" aria-label="Setup footer links">
         <a href="/">Home</a>
         <a href="/api/setup/status">Status JSON</a>

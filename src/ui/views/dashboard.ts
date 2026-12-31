@@ -270,7 +270,7 @@ export function renderDashboardView(
     'Connected orbit health',
     s.app.mode === 'demo'
       ? 'Simulated sample connections. No live Google data is accessed.'
-      : 'Saved privately in your OrbitDesk workspace.'
+      : 'Saved privately in your WorkEnvoy workspace.'
   );
   if (s.accounts.length) {
     const stack = el('div', 'health-stack');

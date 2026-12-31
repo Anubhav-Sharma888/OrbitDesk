@@ -31,8 +31,8 @@ android {
         applicationId "com.orbitdesk.app"
         minSdk 24
         targetSdk 36
-        versionCode 19
-        versionName "4.4.1"
+        versionCode 20
+        versionName "4.5.0"
         manifestPlaceholders = [
             appLinkHost: configuredAppLinkHost ? configuredAppLinkHost : 'app-links-unconfigured.invalid'
         ]

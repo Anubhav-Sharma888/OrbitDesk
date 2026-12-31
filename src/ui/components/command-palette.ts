@@ -1,4 +1,4 @@
-// Pure DOM Command Palette (<dialog class="modal cmdk-dialog">) for OrbitDesk.
+// Pure DOM Command Palette (<dialog class="modal cmdk-dialog">) for WorkEnvoy.
 // Zero innerHTML, zero external dependencies, full keyboard & screen-reader support.
 
 import type { Conversation, ReplyDraft, ScheduledRoutine, UiState } from '../../shared/contracts.js';

@@ -1,6 +1,6 @@
-# Contributing to OrbitDesk
+# Contributing to WorkEnvoy
 
-Thank you for helping improve **OrbitDesk**. This guide covers local setup, running every runtime and test suite, local OAuth configuration, documentation validation, and pull request requirements.
+Thank you for helping improve **WorkEnvoy**. This guide covers local setup, running every runtime and test suite, local OAuth configuration, documentation validation, and pull request requirements.
 
 ---
 
@@ -33,7 +33,7 @@ Never commit `.dev.vars`, `wrangler.toml` with live database IDs, or real API ke
 
 ---
 
-## 2. Running OrbitDesk Locally
+## 2. Running WorkEnvoy Locally
 
 ### Web App (Demo Mode — Zero Credentials Required)
 

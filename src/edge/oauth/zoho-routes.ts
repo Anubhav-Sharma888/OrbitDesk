@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 Zoho Mail draft-only account linking and callback routes.
+// WorkEnvoy OAuth 2.1 Zoho Mail draft-only account linking and callback routes.
 
 import { AppError, type ConnectionView } from '../../shared/contracts.js';
 import {
@@ -57,18 +57,18 @@ function renderZohoSetupGuidancePage(baseUrl: string, status = 200): Response {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Zoho Mail Setup — OrbitDesk</title>
+<title>Zoho Mail Setup — WorkEnvoy</title>
 ${HAVEN_FONTS_HTML}
 <style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
     <div class="eyebrow-row">
-      <span class="brand-label">OrbitDesk</span>
+      <span class="brand-label">WorkEnvoy</span>
       <span class="badge">Zoho Mail · Setup Required</span>
     </div>
     <h1>Configure Zoho Mail OAuth</h1>
-    <p>Zoho Mail integration requires server OAuth credentials before linking a mailbox. OrbitDesk requests read and draft-only access and never sends email through Zoho.</p>
+    <p>Zoho Mail integration requires server OAuth credentials before linking a mailbox. WorkEnvoy requests read and draft-only access and never sends email through Zoho.</p>
     <div class="summary-box">
       <div class="summary-title">Required Cloudflare Worker secrets</div>
       <ul class="summary-items">
@@ -97,7 +97,7 @@ ${HAVEN_FONTS_HTML}
 export async function handleZohoLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
  const tenant = await authenticateLinkRequest(request, env, nowMs);
  if (!tenant) {
-  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before connecting Zoho Mail.', 401);
+  return renderSimplePage('Sign in required', 'Sign in to WorkEnvoy before connecting Zoho Mail.', 401);
  }
  const baseUrl = normalizedBaseUrl(env);
  if (!env.ZOHO_CLIENT_ID?.trim() || !env.ZOHO_CLIENT_SECRET?.trim()) {
@@ -117,14 +117,14 @@ export async function handleZohoLinkGet(request: Request, url: URL, env: EdgeEnv
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Connect Zoho Mail — OrbitDesk</title>
+<title>Connect Zoho Mail — WorkEnvoy</title>
 ${HAVEN_FONTS_HTML}
 <style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
     <div class="eyebrow-row">
-      <span class="brand-label">OrbitDesk</span>
+      <span class="brand-label">WorkEnvoy</span>
       <span class="badge">Zoho Mail · Draft-only</span>
     </div>
     <h1>Connect Zoho Mail</h1>
@@ -145,7 +145,7 @@ ${HAVEN_FONTS_HTML}
           <li><strong>Drafts (create only)</strong><span class="summary-tag">ZohoMail.messages.CREATE</span></li>
         </ul>
       </div>
-      <div class="safety"><strong>Read + Draft-Only Boundary:</strong> OrbitDesk saves Zoho drafts with <code>mode: 'draft'</code> and never sends email automatically through Zoho.</div>
+      <div class="safety"><strong>Read + Draft-Only Boundary:</strong> WorkEnvoy saves Zoho drafts with <code>mode: 'draft'</code> and never sends email automatically through Zoho.</div>
       <div class="actions">
         <a class="deny" href="/?view=accounts" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Cancel</a>
         <button class="approve" type="submit">Continue to Zoho Mail</button>
@@ -160,11 +160,11 @@ ${HAVEN_FONTS_HTML}
 export async function handleZohoLinkPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
  const tenant = await authenticateLinkRequest(request, env, nowMs);
  if (!tenant) {
-  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before connecting Zoho Mail.', 401);
+  return renderSimplePage('Sign in required', 'Sign in to WorkEnvoy before connecting Zoho Mail.', 401);
  }
  const params = await parseBodyParams(request);
  if (!verifyFormCsrf(request, env, params.csrf_token)) {
-  return renderSimplePage('Cross-site request blocked', 'Please confirm Zoho Mail linking from OrbitDesk directly.', 403);
+  return renderSimplePage('Cross-site request blocked', 'Please confirm Zoho Mail linking from WorkEnvoy directly.', 403);
  }
  const rateLimit = await checkRateLimit(
   env,
@@ -303,7 +303,7 @@ export async function handleZohoCallback(
   .bind(pending.tenant_id)
   .first<Pick<TenantRow, 'tenant_id' | 'email'>>();
  if (!ownerTenant) {
-  return renderSimplePage('Tenant not found', 'Your OrbitDesk session expired before linking finished. Please sign in and retry.', 400);
+  return renderSimplePage('Tenant not found', 'Your WorkEnvoy session expired before linking finished. Please sign in and retry.', 400);
  }
 
  const iso = new Date(nowMs).toISOString();

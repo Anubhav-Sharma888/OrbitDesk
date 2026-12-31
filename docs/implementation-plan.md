@@ -1,4 +1,4 @@
-# OrbitDesk Google implementation plan
+# WorkEnvoy Google implementation plan
 
 Spec: docs/spec.md. Complete independent code and review while the user is away; defer human-dependent live checks. Use test-first behavior changes, exact verification evidence and focused local commits. Each task consumes the earlier typed interfaces. Live validation is a separate pending gate, not permission to claim integration success.
 

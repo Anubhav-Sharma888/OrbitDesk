@@ -386,7 +386,7 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
   const zohoCopy = el(
     'p',
     'muted small',
-    'Reads messages and creates drafts only — OrbitDesk never sends emails autonomously through Zoho. Choose your Zoho datacenter region to open the safe confirmation screen.'
+    'Reads messages and creates drafts only — WorkEnvoy never sends emails autonomously through Zoho. Choose your Zoho datacenter region to open the safe confirmation screen.'
   );
   const zohoSelfHost = el('details', 'self-host-details');
   zohoSelfHost.append(
@@ -680,7 +680,7 @@ export function buildAppPermissionPicker(initialCaps: readonly string[], isBusy:
     if (caps.includes('sheets.write')) writableApps.push('Sheets');
     if (writableApps.length) {
       writeWarn.hidden = false;
-      writeWarn.textContent = `Write access enabled for ${writableApps.join(', ')}. Internal OrbitDesk storage Sheets remain protected. *Gmail sending always requires explicit human approval in Replies.`;
+      writeWarn.textContent = `Write access enabled for ${writableApps.join(', ')}. Internal WorkEnvoy storage Sheets remain protected. *Gmail sending always requires explicit human approval in Replies.`;
     } else {
       writeWarn.hidden = true;
       writeWarn.textContent = '';

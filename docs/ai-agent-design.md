@@ -1,6 +1,6 @@
-# OrbitDesk BYOK AI Agent Design
+# WorkEnvoy BYOK AI Agent Design
 
-OrbitDesk provides a bounded, multi-provider Bring-Your-Own-Key (BYOK) AI Agent and structured proposal service. External AI remains **off by default** and requires explicit owner enablement, processing consent, and billing-tier confirmation before any outbound model call is made.
+WorkEnvoy provides a bounded, multi-provider Bring-Your-Own-Key (BYOK) AI Agent and structured proposal service. External AI remains **off by default** and requires explicit owner enablement, processing consent, and billing-tier confirmation before any outbound model call is made.
 
 ## Architecture Overview
 
@@ -56,11 +56,11 @@ Rate-limit responses (`429`) fail closed with `AI_RATE_LIMITED` and a clamped `r
 
 | Tool | Access | Safety Rule |
 | --- | --- | --- |
-| `list_accounts` | Read | Lists connected OrbitDesk accounts (metadata only, no tokens). |
+| `list_accounts` | Read | Lists connected WorkEnvoy accounts (metadata only, no tokens). |
 | `list_sources` | Read | Bounded query across synced Gmail and Classroom items. |
-| `search_messages` | Read | Searches OrbitDesk conversation messages. |
+| `search_messages` | Read | Searches WorkEnvoy conversation messages. |
 | `list_calendars` | Read | Reports explicit `writable: boolean` status per calendar. |
-| `list_tasks` | Read | Filters OrbitDesk tasks by status, category, or query. |
+| `list_tasks` | Read | Filters WorkEnvoy tasks by status, category, or query. |
 | `preview_route` | Read | Evaluates existing routing rules without mutating state. |
 | `create_task` | Write | Creates a task through `TaskService`. |
 | `update_task` | Write | Updates task fields through `TaskService`. |

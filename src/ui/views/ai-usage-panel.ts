@@ -461,7 +461,7 @@ export function buildApiKeyVaultPanel(ctx: AiUsageViewContext): HTMLElement {
               el(
                 'p',
                 'muted',
-                `OrbitDesk will delete your encrypted ${cat.label} key(s) from your vault. If a server default exists, it will fall back to that.`
+                `WorkEnvoy will delete your encrypted ${cat.label} key(s) from your vault. If a server default exists, it will fall back to that.`
               ),
               modalActs
             );
@@ -782,7 +782,7 @@ export function buildAiUsageCard(ctx: AiUsageViewContext): HTMLElement {
 
   const capEnabledToggle = toggleCard(
     'Enable weekly spending cap (hard stop at 100%)',
-    'When off, OrbitDesk tracks paid spend and milestone alerts only (no cap). Free-tier runs are never blocked.',
+    'When off, WorkEnvoy tracks paid spend and milestone alerts only (no cap). Free-tier runs are never blocked.',
     weeklyCapEnabled
   );
   capEnabledToggle.input.name = 'weeklySpendCapEnabled';

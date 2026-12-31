@@ -1,12 +1,12 @@
-# OrbitDesk User Guide
+# WorkEnvoy User Guide
 
-Welcome to **OrbitDesk** — your private command center unifying **9 Google Workspace apps** across personal, work, and student/edu accounts, with a **BYOK Gemini AI Agent**, **Remote MCP** support (Antigravity, Gemini CLI, Claude, ChatGPT), and a **mobile app (Android APK + PWA)**.
+Welcome to **WorkEnvoy** — your private command center unifying **9 Google Workspace apps** across personal, work, and student/edu accounts, with a **BYOK Gemini AI Agent**, **Remote MCP** support (Antigravity, Gemini CLI, Claude, ChatGPT), and a **mobile app (Android APK + PWA)**.
 
 ---
 
 ## Table of Contents
 
-1. [Choosing How to Run OrbitDesk](#1-choosing-how-to-run-orbitdesk)
+1. [Choosing How to Run WorkEnvoy](#1-choosing-how-to-run-orbitdesk)
 2. [Navigating the Interface & Dark Mode](#2-navigating-the-interface--dark-mode)
 3. [Connecting Accounts & the 9-App Permission Picker](#3-connecting-accounts--the-9-app-permission-picker)
 4. [Tasks, Routing Rules & Category Training](#4-tasks-routing-rules--category-training)
@@ -18,7 +18,7 @@ Welcome to **OrbitDesk** — your private command center unifying **9 Google Wor
 
 ---
 
-## 1. Choosing How to Run OrbitDesk
+## 1. Choosing How to Run WorkEnvoy
 
 | Option | Best For | Cost | Limits |
 | :--- | :--- | :--- | :--- |
@@ -34,7 +34,7 @@ Welcome to **OrbitDesk** — your private command center unifying **9 Google Wor
 
 ## 2. Navigating the Interface & Dark Mode
 
-![OrbitDesk Dashboard Light](screenshots/dashboard-light.png)
+![WorkEnvoy Dashboard Light](screenshots/dashboard-light.png)
 
 - **Living Orbit Hub:** shows your connected accounts and item counts orbiting a central core.
 - **This week's horizon (7-day strip):** click any day to focus deadlines on that date.
@@ -60,9 +60,9 @@ Welcome to **OrbitDesk** — your private command center unifying **9 Google Wor
    - Enable the corresponding APIs in your Google Cloud project (`gmail`, `calendar-json`, `classroom`, `tasks`, `drive`, `docs`, `sheets`, `people`, `slides`).
    - While your OAuth app is in **Testing** mode, add every email you connect under **Google Cloud Console → OAuth consent screen → Test users** (max 100).
 5. **Multi-account tip:** If connecting a *secondary*, *work*, or *edu* account (like `you@bmu.edu.in`), click **Copy link** and open it in an **Incognito / separate browser profile** signed into **only** that account so Google doesn't switch back to your default account.
-6. Return to OrbitDesk, refresh account status, and click **Sync now**.
+6. Return to WorkEnvoy, refresh account status, and click **Sync now**.
 
-> **Read-only guarantees:** **Classroom**, **Drive**, **Contacts**, and **Slides** never request write permissions. Completing a Classroom task in OrbitDesk only tracks your progress locally — it never submits coursework.
+> **Read-only guarantees:** **Classroom**, **Drive**, **Contacts**, and **Slides** never request write permissions. Completing a Classroom task in WorkEnvoy only tracks your progress locally — it never submits coursework.
 
 ---
 
@@ -79,12 +79,12 @@ Welcome to **OrbitDesk** — your private command center unifying **9 Google Wor
 
 ## 5. Replies & Safe Human-Approval Sending
 
-OrbitDesk **never** sends an email silently — not from the UI, not from the AI Agent, and not from MCP.
+WorkEnvoy **never** sends an email silently — not from the UI, not from the AI Agent, and not from MCP.
 
 1. Open **Replies** (or click **Review & send** on an approval card inside AI Agent Chat).
 2. Inspect the exact **`To`**, **`Subject`**, and message body.
 3. Save your edits (optionally click **Rephrase** if your BYOK AI key is enabled).
-4. Click **Authorize & send** — OrbitDesk verifies the exact saved draft version (`v1`, `v2`, …) and marks a durable `pending` record before calling Gmail send so retries never double-send.
+4. Click **Authorize & send** — WorkEnvoy verifies the exact saved draft version (`v1`, `v2`, …) and marks a durable `pending` record before calling Gmail send so retries never double-send.
 
 ---
 
@@ -92,7 +92,7 @@ OrbitDesk **never** sends an email silently — not from the UI, not from the AI
 
 ![Settings BYOK AI Provider](screenshots/settings-byok-ai.png)
 
-OrbitDesk uses **Bring Your Own Key (BYOK)** so your AI usage stays **₹0** on Google AI Studio’s free tier (zero raw API keys are ever saved in Google Sheets, exports, or browser storage).
+WorkEnvoy uses **Bring Your Own Key (BYOK)** so your AI usage stays **₹0** on Google AI Studio’s free tier (zero raw API keys are ever saved in Google Sheets, exports, or browser storage).
 
 ### Step A — Add Your Server-Side Key
 1. Create a free API key in **Google AI Studio** (`https://aistudio.google.com/`). *(Never paste your key into chat, Git, or Google Sheets.)*
@@ -132,7 +132,7 @@ Once your Cloudflare Worker is deployed (or running locally via `npm run edge:de
 https://<your-worker>.workers.dev/mcp
 ```
 
-- Uses **OAuth 2.1 + PKCE (`S256`)** — click **Connect**, choose your Google account & selective Workspace apps on the OrbitDesk consent screen, and start calling **32 live tools** across Tasks, Calendar, Gmail, Classroom, Drive, Docs, Sheets, Contacts, and Slides.
+- Uses **OAuth 2.1 + PKCE (`S256`)** — click **Connect**, choose your Google account & selective Workspace apps on the WorkEnvoy consent screen, and start calling **32 live tools** across Tasks, Calendar, Gmail, Classroom, Drive, Docs, Sheets, Contacts, and Slides.
 - Full client config snippets for **Antigravity**, **Gemini CLI**, **Claude**, and **ChatGPT** live in [deploy-cloudflare-free.md](deploy-cloudflare-free.md#connecting-ai-clients).
 
 ### Local Stdio MCP (`demo` / offline `export` snapshot)
@@ -145,15 +145,15 @@ For offline testing or Antigravity’s local plugin, see [multi-account-and-mcp.
 ![Mobile Dashboard](screenshots/mobile-dashboard.png)
 
 ### Option A — Android APK (Direct Download)
-1. Go to **[GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases)** and download **`OrbitDesk-android-debug.apk`**.
+1. Go to **[GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases)** and download **`WorkEnvoy-android-debug.apk`**.
 2. Open the APK on Android and allow installation from your browser/files app if prompted.
-3. On launch, OrbitDesk opens immediately in standalone **demo mode** with the full Stitch mobile interface.
+3. On launch, WorkEnvoy opens immediately in standalone **demo mode** with the full Stitch mobile interface.
 4. To connect your **live workspace**, tap the **Server URL** icon (gear) in the Android app bar and enter your HTTPS **Cloudflare Workers URL** (`https://<your-worker>.workers.dev`) or **Apps Script Web App URL**. *(Only HTTPS URLs are allowed.)*
 
 ### Option B — PWA (Android Chrome & iOS Safari)
 1. Open your deployed Cloudflare Worker URL in Chrome (Android) or Safari (iOS).
 2. Tap **⋮ → Install app** (Android) or **Share → Add to Home Screen** (iOS).
-3. OrbitDesk installs as a full-screen standalone app with its own home-screen icon and cached shell.
+3. WorkEnvoy installs as a full-screen standalone app with its own home-screen icon and cached shell.
 
 ---
 
@@ -162,12 +162,12 @@ For offline testing or Antigravity’s local plugin, see [multi-account-and-mcp.
 - **Why did my connected Google account stop syncing after 7 days?**
   Google automatically expires refresh tokens every 7 days while a GCP OAuth app is in **Testing** mode. Open **Accounts**, click **Reconnect**, and re-approve consent.
 - **Why does `orbitdesk_append_sheet_row` return `FORBIDDEN_SPREADSHEET`?**
-  Safety guardrail: OrbitDesk refuses to write to its own internal `STORAGE_SPREADSHEET_ID` database Sheet. Pick any separate user spreadsheet instead.
+  Safety guardrail: WorkEnvoy refuses to write to its own internal `STORAGE_SPREADSHEET_ID` database Sheet. Pick any separate user spreadsheet instead.
 - **Why does `orbitdesk_read_doc` / `orbitdesk_search_drive` return `CAPABILITY_REQUIRED`?**
   Either the connected Google account wasn't granted that app's permission (update via **Accounts → Apps & access**), or the MCP token lacks that scope (reconnect MCP).
 - **Why does `self_hosted` return `403 Owner configuration required`?**
-  In `self_hosted` mode, OrbitDesk intentionally fails closed until `OWNER_EMAIL` is set in your Worker environment/secrets.
+  In `self_hosted` mode, WorkEnvoy intentionally fails closed until `OWNER_EMAIL` is set in your Worker environment/secrets.
 - **Can I connect Microsoft/Outlook or WhatsApp?**
   No — both are intentionally excluded. Personal `@gmail.com` Google Chat API is also blocked by Google itself.
-- **Does OrbitDesk charge me anything?**
+- **Does WorkEnvoy charge me anything?**
   No. Self-hosted mode runs for **₹0** on Cloudflare Workers + D1 free tier + your own GCP project + Google AI Studio free tier. Managed Pay-As-You-Go is roadmap-only (`managedPaygAvailable: false`).

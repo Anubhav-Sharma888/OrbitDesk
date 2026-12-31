@@ -1,4 +1,4 @@
-// Pure DOM-safe markdown helpers for OrbitDesk UI.
+// Pure DOM-safe markdown helpers for WorkEnvoy UI.
 // Zero innerHTML; external links strictly limited to HTTPS without embedded userinfo.
 
 function createEl<K extends keyof HTMLElementTagNameMap>(

@@ -1,11 +1,11 @@
 ---
-name: "OrbitDesk — Haven v4.0"
-description: "Calm, high-clarity design system for OrbitDesk (95.8/100 Haven v4.0 visual system). Morning Mist (#F3F6F5) light mode and Deep Fjord (#0F1616) dark mode, Plus Jakarta Sans display/headlines, DM Sans body, JetBrains Mono metadata, 7-step rem type scale, WCAG >= 3:1 input borders, diffuse whisper shadows, and semantic pastel categorization."
+name: "WorkEnvoy — Haven v4.0"
+description: "Calm, high-clarity design system for WorkEnvoy (95.8/100 Haven v4.0 visual system). Morning Mist (#F3F6F5) light mode and Deep Fjord (#0F1616) dark mode, Plus Jakarta Sans display/headlines, DM Sans body, JetBrains Mono metadata, 7-step rem type scale, WCAG >= 3:1 input borders, diffuse whisper shadows, and semantic pastel categorization."
 ---
 
 ## Overview
 
-**OrbitDesk · Haven v4.0** (verified **95.8/100** across 18 micro + macro visual and usability parameters) pairs serene misty surfaces with crisp teal identity and calm semantic pastels inspired by modern calm-productivity tools (Craft, Things, Amie). Every screen prioritizes legibility, generous breathing room, diffuse whisper shadows, and strict human-in-the-loop safety — with **zero CSS gradients** and **zero neon glows**.
+**WorkEnvoy · Haven v4.0** (verified **95.8/100** across 18 micro + macro visual and usability parameters) pairs serene misty surfaces with crisp teal identity and calm semantic pastels inspired by modern calm-productivity tools (Craft, Things, Amie). Every screen prioritizes legibility, generous breathing room, diffuse whisper shadows, and strict human-in-the-loop safety — with **zero CSS gradients** and **zero neon glows**.
 
 - **Morning Mist (Light):** Soft neutral canvas (`#F3F6F5`), crisp white cards (`#FFFFFF`), whisper-tinted sidebar (`#EDF2F0`), subtle sage-grey hairlines (`#D1DDD9`), high-clarity input borders (`#829692`), deep forest-slate ink (`#142624`).
 - **Deep Fjord (Dark):** Calm dark fjord canvas (`#0F1616`), elevated slate-teal surfaces (`#172121`), recessed rail (`#131C1C`), crisp hairlines (`#2B3D3C`), accessible input borders (`#5C7471`), crisp mist ink (`#E8F1EF`).
@@ -147,4 +147,4 @@ Verified WCAG 2.1 AA contrast ratios (all body, hint, metadata, and disabled but
 ## Figma Reference
 
 - File: `https://www.figma.com/design/mXNdNbk1AhxF4sEUR4WNhc`
-- System: **OrbitDesk · Haven v4.0**
+- System: **WorkEnvoy · Haven v4.0**

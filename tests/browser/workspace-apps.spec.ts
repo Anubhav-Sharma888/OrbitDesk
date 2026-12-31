@@ -135,7 +135,7 @@ test('desktopWorkspacePickerRendersAll9AppsPresetsAndWriteWarning', async ({ pag
   await dialog.getByLabel('Google account email').fill('full@example.test');
   await dialog.getByRole('button', { name: 'Full Workspace', exact: true }).click();
   await expect(dialog.locator('.perm-write-warn')).toBeVisible();
-  await expect(dialog.locator('.perm-write-warn')).toContainText('Internal OrbitDesk storage Sheets remain protected');
+  await expect(dialog.locator('.perm-write-warn')).toContainText('Internal WorkEnvoy storage Sheets remain protected');
   await expect(dialog.locator('.perm-write-warn')).toContainText('Gmail sending always requires explicit human approval');
 
   await dialog.getByRole('button', { name: 'Begin Google authorization', exact: true }).click();

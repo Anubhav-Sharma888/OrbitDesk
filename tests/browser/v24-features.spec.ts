@@ -436,7 +436,7 @@ test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix'
   await expect(page.locator('.calendar-action-card')).not.toContainText('5:30 AM');
 
   // Composer draft preserved across account toggle in mobile Accounts sheet and theme toggle
-  const composer = page.getByLabel('Ask OrbitDesk');
+  const composer = page.getByLabel('Ask WorkEnvoy');
   await composer.fill('Keep this unsent draft safely');
   await page.getByTestId('compose-accounts-trigger').click();
   const accountsSheet = page.getByTestId('accounts-popover');

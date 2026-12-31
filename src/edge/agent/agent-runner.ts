@@ -1,4 +1,4 @@
-// OrbitDesk v4.4.0 — Extracted Edge AI Agent Runner & Approved Action Executor.
+// WorkEnvoy v4.4.0 — Extracted Edge AI Agent Runner & Approved Action Executor.
 // Wired with centralized authorization policies, hardened approval lifecycle,
 // zero-PII structured telemetry, and calm human-friendly SSE step labels.
 
@@ -342,7 +342,7 @@ export async function runEdgeAgentCommand(
             role: 'system' as const,
             content: allowCalendarWrite
               ? 'UNATTENDED SCHEDULED RUN: Calendar updates on writable=true calendars are explicitly opted in for this task. All other external write tools (Docs, Sheets, Google Tasks) remain disabled. Gmail is strictly draft-only and Classroom is strictly read-only.'
-              : 'UNATTENDED SCHEDULED RUN: External write tools (Calendar, Docs, Sheets, Google Tasks) are disabled. You may read Workspace data and create local OrbitDesk tasks or review-only drafts.',
+              : 'UNATTENDED SCHEDULED RUN: External write tools (Calendar, Docs, Sheets, Google Tasks) are disabled. You may read Workspace data and create local WorkEnvoy tasks or review-only drafts.',
           },
         ]
       : []),
@@ -1171,7 +1171,7 @@ export async function runEdgeAgentCommand(
             tokenInfo = await getCachedToken(connectionId);
           } catch (err) {
             if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
-              syncNote = 'Saved locally in OrbitDesk only because the turn subrequest limit was reached.';
+              syncNote = 'Saved locally in WorkEnvoy only because the turn subrequest limit was reached.';
             } else {
               throw err;
             }
@@ -1201,13 +1201,13 @@ export async function runEdgeAgentCommand(
                 if (err instanceof AppError && (err.code === 'REAUTH_REQUIRED' || err.code === 'INSUFFICIENT_SCOPE')) {
                   syncNote = 'Reconnect this Google account to grant Gmail Drafts permission (gmail.compose) and sync this draft into Gmail.';
                 } else if (err instanceof AppError && err.code === 'AGENT_BUDGET_REACHED') {
-                  syncNote = 'Saved locally in OrbitDesk only because the turn subrequest limit was reached.';
+                  syncNote = 'Saved locally in WorkEnvoy only because the turn subrequest limit was reached.';
                 } else {
                   throw err;
                 }
               }
             } else {
-              syncNote = 'Saved locally in OrbitDesk only. Reconnect this Google account with Gmail Drafts permission (gmail.compose) to sync drafts to Gmail.';
+              syncNote = 'Saved locally in WorkEnvoy only. Reconnect this Google account with Gmail Drafts permission (gmail.compose) to sync drafts to Gmail.';
             }
           }
 

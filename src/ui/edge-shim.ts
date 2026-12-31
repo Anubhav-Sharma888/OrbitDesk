@@ -101,7 +101,7 @@ function createRunner(
               ok: false,
               error: {
                 code: 'UNAUTHENTICATED',
-                message: 'Sign in with Google to open your OrbitDesk workspace.',
+                message: 'Sign in with Google to open your WorkEnvoy workspace.',
               },
             } as RpcResponse;
           }

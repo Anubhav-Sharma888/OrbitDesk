@@ -29,7 +29,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 
 /**
- * Handles OrbitDesk OAuth 2.1 + PKCE (S256) authorization flows, single-flight
+ * Handles WorkEnvoy OAuth 2.1 + PKCE (S256) authorization flows, single-flight
  * 30-day silent refresh token exchange, best-effort revocation, origin cookie
  * cleanup, and Custom Tabs / external browser handoffs.
  */
@@ -241,7 +241,7 @@ final class OAuthPkceHelper {
                 mainHandler.post(() -> {
                     authCallbackInProgress = false;
                     if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        Toast.makeText(activity, "Signed in to OrbitDesk.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(activity, "Signed in to WorkEnvoy.", Toast.LENGTH_SHORT).show();
                         onReloadTarget.run();
                     }
                 });

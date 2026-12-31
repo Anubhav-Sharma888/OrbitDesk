@@ -4,7 +4,7 @@ Follow-up to PR #1 (merged at `d3a9027`). Carries the post-merge work on `develo
 
 ## Production fixes (each regression-tested, RED-first where found)
 
-1. **Restore-path trash reservation** — Google Calendar keeps deleted events GET-able as `cancelled`; the reconcile refused to recreate OrbitDesk's own trashed event, so Restore could never recreate. Fixed: restore-in-place via `CalendarPort.restore` (PATCH with `status:'confirmed'` per the Calendar API's restore semantics), gated on the link row being absent (OrbitDesk's own delete vs an external/user deletion — the latter stays a conflict). `parseEvent` now preserves ownership/attendees/conference/recurrence metadata on cancelled events (a review-caught HIGH: the live restore arm could never verify ownership without it). Regression: `cancelledEventParseKeepsOwnershipMetadataSoRestoreCanVerifyIt` (real adapter), `manualUserDeletionOfAnOpenTaskEventStaysInConflict`, trash-modeled lifecycle.
+1. **Restore-path trash reservation** — Google Calendar keeps deleted events GET-able as `cancelled`; the reconcile refused to recreate WorkEnvoy's own trashed event, so Restore could never recreate. Fixed: restore-in-place via `CalendarPort.restore` (PATCH with `status:'confirmed'` per the Calendar API's restore semantics), gated on the link row being absent (WorkEnvoy's own delete vs an external/user deletion — the latter stays a conflict). `parseEvent` now preserves ownership/attendees/conference/recurrence metadata on cancelled events (a review-caught HIGH: the live restore arm could never verify ownership without it). Regression: `cancelledEventParseKeepsOwnershipMetadataSoRestoreCanVerifyIt` (real adapter), `manualUserDeletionOfAnOpenTaskEventStaysInConflict`, trash-modeled lifecycle.
 2. **Sheets date-coercion guard** — Google Sheets coerced the `sync_budgets` date-key id `2026-11-14` to serial `46340` at write time (first live `STORAGE_CORRUPT`, fail-closed as designed). Fixed: bare `YYYY-MM-DD` write cells are apostrophe-protected; reads return clean strings. Regression: `dateLikeIdsSurviveGoogleSheetsCoercion` with a coercion-modeling fake.
 3. **Supersession fencing** — a stale reconcile worker whose lease expired mid-pass could resurrect merge-removed events. Fixed: per-task lease re-check; superseded passes record honestly and leave the cursor to the current holder. Regression: `lease-supersession.test.ts` (both storage backends).
 
@@ -12,7 +12,7 @@ Follow-up to PR #1 (merged at `d3a9027`). Carries the post-merge work on `develo
 
 - **Gate 1:** owner-only deployment (Version 1), private storage Sheet, storage persistence proven twice.
 - **Gate 2:** read-only Gmail connection (`active`, `mail · read` only).
-- **Gate 3 (Version 3):** full managed-event lifecycle live on the disposable "OrbitDesk test" calendar — create, route-change move, complete→removed, dismiss→removed, restore→recreated, repeat-sync idempotent. Reconcile row verbatim: "1 events, 1 synced, 0 conflicts, 0 needing attention, 0 skipped" (Nov 15, 12:54 PM IST).
+- **Gate 3 (Version 3):** full managed-event lifecycle live on the disposable "WorkEnvoy test" calendar — create, route-change move, complete→removed, dismiss→removed, restore→recreated, repeat-sync idempotent. Reconcile row verbatim: "1 events, 1 synced, 0 conflicts, 0 needing attention, 0 skipped" (Nov 15, 12:54 PM IST).
 
 ## Verification
 

@@ -125,7 +125,7 @@ export async function call(type: string, payload: Record<string, unknown> = {}):
     return body;
   }
   if (response.status === 401) {
-    return { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google to open your OrbitDesk workspace.' } };
+    return { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google to open your WorkEnvoy workspace.' } };
   }
   if (!response.ok) {
     throw new Error(`Workspace request failed (${response.status}). Try again.`);
@@ -313,7 +313,7 @@ export async function streamAgent(
   if (response.status === 401) {
     const error = {
       code: 'UNAUTHENTICATED',
-      message: 'Sign in with Google to open your OrbitDesk workspace.',
+      message: 'Sign in with Google to open your WorkEnvoy workspace.',
     };
     handlers.onError?.(error);
     return { ok: false, error };

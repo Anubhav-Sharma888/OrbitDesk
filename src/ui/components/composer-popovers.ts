@@ -1,4 +1,4 @@
-// Pure DOM composer popovers & mobile bottom sheets for OrbitDesk:
+// Pure DOM composer popovers & mobile bottom sheets for WorkEnvoy:
 // - Accounts trigger pill + tactile popover (desktop) / bottom sheet (mobile <=640px)
 // - Starter prompts picker popover / sheet
 // - Mobile Today Pulse quick-peek sheet (pending drafts + upcoming tasks + spend alerts)

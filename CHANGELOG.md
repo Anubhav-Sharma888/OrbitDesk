@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **OrbitDesk** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.4.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.4.0`.
 
 ---
 
@@ -20,7 +20,7 @@ All notable changes to **OrbitDesk** are documented in this file. Release histor
 ## [4.3.0] — Zoho Mail Full Parity (`5a112e2`, Android `versionCode 17`)
 
 ### Added
-- **Background Zoho Mail Sync:** Extended `syncTenantAsync()` to sync Zoho Mail inbox items into OrbitDesk tasks alongside Google accounts.
+- **Background Zoho Mail Sync:** Extended `syncTenantAsync()` to sync Zoho Mail inbox items into WorkEnvoy tasks alongside Google accounts.
 - **Human-Confirmed Zoho Mail Send:** Added `sendZohoConfirmedMessageAsync()` wired into `executeConfirmedDraftSend()` with durable `pending` lock, exact version verification, and `bodyHash` validation.
 - **Ask AI Draft Cards & Remote MCP Parity:** `zoho_create_draft` persists local `ReplyDraft`s and emits `confirm_send_draft` approval cards; exposed 3 Zoho read/draft tools on Remote `/mcp` (**43 total tools**, zero autonomous send).
 

@@ -282,7 +282,7 @@ export function renderRepliesView(host: HTMLElement, ctx: RepliesViewContext): v
     const emptyPanel = panel();
     const emptyBox = empty(
       'No reply drafts yet',
-      'Sync Gmail to import messages or ask OrbitDesk AI to draft a reply for your explicit review.',
+      'Sync Gmail to import messages or ask WorkEnvoy AI to draft a reply for your explicit review.',
       'replies'
     );
     const ctas = el('div', 'form-actions');
@@ -592,7 +592,7 @@ export function openConfirmReplyDialog(ctx: RepliesViewContext, draft: ReplyDraf
       'muted',
       ctx.state.app.mode === 'demo'
         ? 'Demo action only. No real email will be sent.'
-        : `OrbitDesk sends the exact saved Version ${exact.version} below. Automatic retry on unknown outcomes is disabled.`
+        : `WorkEnvoy sends the exact saved Version ${exact.version} below. Automatic retry on unknown outcomes is disabled.`
     )
   );
   const box = el('div', 'send-preview');

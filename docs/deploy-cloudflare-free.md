@@ -1,6 +1,6 @@
-# Deploying OrbitDesk Edge Remote MCP for ₹0 / $0
+# Deploying WorkEnvoy Edge Remote MCP for ₹0 / $0
 
-OrbitDesk runs the **Haven v4.0 UI (`v4.0.0`)**, **OAuth 2.1 + PKCE Authorization Server**, **live Remote Streamable HTTP MCP (`/mcp`, 40 tools)**, **live Web Push VAPID notifications**, and **11-provider BYOK AI Agent with true SSE token streaming & failover** directly on **Cloudflare Workers + D1 SQLite** — zero extra runtime npm dependencies, zero cold-start bloat, and **₹0 / $0 per month** within Cloudflare's generous free tier.
+WorkEnvoy runs the **Haven v4.0 UI (`v4.0.0`)**, **OAuth 2.1 + PKCE Authorization Server**, **live Remote Streamable HTTP MCP (`/mcp`, 40 tools)**, **live Web Push VAPID notifications**, and **11-provider BYOK AI Agent with true SSE token streaming & failover** directly on **Cloudflare Workers + D1 SQLite** — zero extra runtime npm dependencies, zero cold-start bloat, and **₹0 / $0 per month** within Cloudflare's generous free tier.
 
 ---
 
@@ -17,7 +17,7 @@ Both modes share the exact same codebase, schema (`migrations/0001_init.sql`), a
 
 ## Why Workers + D1 Is 20×–100× Faster Than Apps Script + Sheets
 
-| Layer | Legacy Apps Script + Google Sheets | OrbitDesk Edge (Workers + D1) |
+| Layer | Legacy Apps Script + Google Sheets | WorkEnvoy Edge (Workers + D1) |
 |---|---|---|
 | **Runtime startup** | 1,200–4,500 ms V8 sandbox + HTMLService iframe | ~0–15 ms V8 isolate on Cloudflare edge |
 | **Storage read (`state.get`)** | 400–1,800 ms full Sheet scan via `SpreadsheetApp` | ~1–6 ms indexed D1 SQLite query scoped to `tenant_id` |
@@ -37,7 +37,7 @@ Server-Timing: d1-load;dur=1.4, app;dur=0.8, d1-flush;dur=2.1
 
 ## Free-Tier Cloudflare Limits (₹0 / $0)
 
-- **Workers:** 100,000 requests/day, 10 ms CPU per request (plenty for OrbitDesk's lightweight TS runtime)
+- **Workers:** 100,000 requests/day, 10 ms CPU per request (plenty for WorkEnvoy's lightweight TS runtime)
 - **D1 SQLite:** 5 GB storage, 5M rows read/day, 100K rows written/day
 - **Cron Triggers:** Included (`*/10 * * * *` scheduled async sync only for tenants with `automationEnabled = true`)
 - **Custom Domain / HTTPS:** Included free via `*.workers.dev` (or your own domain on Cloudflare Free DNS)
@@ -46,24 +46,24 @@ Server-Timing: d1-load;dur=1.4, app;dur=0.8, d1-flush;dur=2.1
 
 ## 1-Click Cloudflare Deploy (Recommended — Zero Terminal)
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Anubhav-Sharma888/OrbitDesk)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Anubhav-Sharma888/WorkEnvoy)
 
 1. **Click Deploy to Cloudflare:** Cloudflare reads the committed [`wrangler.jsonc`](../wrangler.jsonc) and [`.dev.vars.example`](../.dev.vars.example), automatically creates your free D1 database, and runs `migrations/0001_init.sql`.
-2. **Automatic zero-config bootstrap:** OrbitDesk automatically infers `ORBITDESK_BASE_URL` from the live Worker request origin and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 — no manual key generation needed.
-3. **Guided `/setup` checklist:** Open your deployed Worker URL and OrbitDesk opens the **`/setup`** checklist page displaying your exact copy-paste **Google Redirect URI** (`https://<your-worker>.workers.dev/oauth/google/callback`) and links to set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in Cloudflare Workers Secrets.
+2. **Automatic zero-config bootstrap:** WorkEnvoy automatically infers `ORBITDESK_BASE_URL` from the live Worker request origin and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 — no manual key generation needed.
+3. **Guided `/setup` checklist:** Open your deployed Worker URL and WorkEnvoy opens the **`/setup`** checklist page displaying your exact copy-paste **Google Redirect URI** (`https://<your-worker>.workers.dev/oauth/google/callback`) and links to set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in Cloudflare Workers Secrets.
 4. **Automatic first-sign-in ownership:** In `self_hosted` mode, the first Google account to sign in automatically claims ownership of the Worker — **zero `OWNER_EMAIL` editing needed**. All other Google accounts are rejected fail-closed.
 
 > ### Eliminate 7-Day Weekly Sign-In (₹0, 2 Minutes)
 > Google OAuth apps left in **Testing** mode expire refresh tokens every 7 days, forcing a weekly re-login. To stay signed in permanently at **₹0** (no Google verification or CASA audit required):
 > 1. Open Google Cloud Console → **Google Auth Platform → Audience** (formerly *OAuth consent screen*).
 > 2. Click **Publish App** to move Publishing status from **`Testing` → `In production`** (leave the app **unverified**).
-> 3. On your first sign-in, click **Advanced → Go to OrbitDesk (unsafe)** on Google's unverified-app warning screen. Your refresh tokens will now last indefinitely.
+> 3. On your first sign-in, click **Advanced → Go to WorkEnvoy (unsafe)** on Google's unverified-app warning screen. Your refresh tokens will now last indefinitely.
 
 ---
 
 ## Running Both: Shared Beta (Option A) + Self-Hosted (Option B)
 
-OrbitDesk cleanly supports running **both** hosting models from the same codebase:
+WorkEnvoy cleanly supports running **both** hosting models from the same codebase:
 
 - **Option B — Public Self-Hosted (default in GitHub repo):** The committed `wrangler.jsonc` stays set to `ORBITDESK_MODE = "self_hosted"` so unlimited public users can 1-click deploy their own private, free Worker with automatic first-sign-in ownership.
 - **Option A — Your Shared Beta Instance:** On your own deployed Cloudflare Worker, switch `ORBITDESK_MODE` to `"beta_multi_tenant"` (and optionally set `MAX_BETA_TENANTS = "100"`) in Cloudflare Dashboard → **Settings → Variables and Secrets** (or your local gitignored `wrangler.toml`).
@@ -164,7 +164,7 @@ In `wrangler.toml` (copied from `wrangler.template.toml`):
   3. `/oauth/android-callback` serves a `Cache-Control: no-store` / `Referrer-Policy: no-referrer` fallback handoff page alongside the `orbitdesk://auth` custom-scheme fallback.
 - **Live Web Push VAPID delivery & Service Worker (`orbitdesk-shell-v5`):**
   - Upload `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` (generated via `node scripts/generate-vapid.mjs`).
-  - OrbitDesk Edge delivers encrypted payloads using pure WebCrypto **RFC 8292 ES256 JWT + RFC 8291/8188 `aes128gcm`** (`src/edge/push-send.ts`) with automatic `404`/`410 Gone` subscription pruning, routine-completion alerts, daily digest cron alerts, `POST /api/push/test` (rate-limited **10/hr**), and a **Send test alert** button in Settings.
+  - WorkEnvoy Edge delivers encrypted payloads using pure WebCrypto **RFC 8292 ES256 JWT + RFC 8291/8188 `aes128gcm`** (`src/edge/push-send.ts`) with automatic `404`/`410 Gone` subscription pruning, routine-completion alerts, daily digest cron alerts, `POST /api/push/test` (rate-limited **10/hr**), and a **Send test alert** button in Settings.
   - The offline-safe Service Worker (**`orbitdesk-shell-v5`**) includes `push` and `notificationclick` handlers.
   - *Platform note:* Browser Web Push works on **Desktop browsers** and **Mobile Chrome / iOS 16.4+ installed PWAs**, **not** inside the Android APK WebView.
 
@@ -180,7 +180,7 @@ Verify health (zero secrets returned):
 
 ```sh
 curl https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/api/health
-# {"ok":true,"mode":"self_hosted","version":"4.4.1","d1":"ok"}
+# {"ok":true,"mode":"self_hosted","version":"4.5.0","d1":"ok"}
 ```
 
 ---
@@ -199,14 +199,14 @@ npm run edge:dev
 
 ## Connecting Remote MCP Clients (`/mcp`)
 
-OrbitDesk implements **RFC 9728** (`/.well-known/oauth-protected-resource`), **RFC 8414** (`/.well-known/oauth-authorization-server`), **RFC 7591** Dynamic Client Registration (`/oauth/register`), and **OAuth 2.1 + mandatory PKCE S256**.
+WorkEnvoy implements **RFC 9728** (`/.well-known/oauth-protected-resource`), **RFC 8414** (`/.well-known/oauth-authorization-server`), **RFC 7591** Dynamic Client Registration (`/oauth/register`), and **OAuth 2.1 + mandatory PKCE S256**.
 
 Remote MCP endpoint:
 ```text
 https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp
 ```
 
-> **Safety guarantee:** Remote MCP exposes **no** `send_email` or `draft.send` tool. `orbitdesk_create_reply_draft` creates a draft only and returns a `reviewUrl` requiring explicit human approval inside OrbitDesk (`POST /api/drafts/send`). Google Classroom is strictly read-only, and Calendar writes strictly refuse read-only calendars.
+> **Safety guarantee:** Remote MCP exposes **no** `send_email` or `draft.send` tool. `orbitdesk_create_reply_draft` creates a draft only and returns a `reviewUrl` requiring explicit human approval inside WorkEnvoy (`POST /api/drafts/send`). Google Classroom is strictly read-only, and Calendar writes strictly refuse read-only calendars.
 
 ### Antigravity (`mcp_config.json`)
 ```json
@@ -236,13 +236,13 @@ https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp
 ### Claude (Claude Desktop / Claude.ai Custom Connectors)
 1. Open **Settings → Connectors → Add custom connector**.
 2. Paste `https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp`.
-3. Click **Connect** — Claude discovers OAuth 2.1 metadata automatically, registers via `/oauth/register`, and opens your OrbitDesk consent screen.
+3. Click **Connect** — Claude discovers OAuth 2.1 metadata automatically, registers via `/oauth/register`, and opens your WorkEnvoy consent screen.
 
 ### ChatGPT (Connectors / Apps with Remote MCP)
 1. Open **Settings → Connectors → Create**.
 2. Enter MCP Server URL: `https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp`.
 3. Select **OAuth** authentication — ChatGPT uses RFC 8414/9728 discovery + PKCE S256 automatically.
-4. Approve only the scopes you need on the OrbitDesk consent screen.
+4. Approve only the scopes you need on the WorkEnvoy consent screen.
 
 ---
 

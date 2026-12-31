@@ -1,4 +1,4 @@
-// Crisp inline SVG icons matching the OrbitDesk · Haven v3.0 design system.
+// Crisp inline SVG icons matching the WorkEnvoy · Haven v3.0 design system.
 // Built exclusively via createElementNS (zero innerHTML, zero external requests).
 
 const SVG_NS = 'http://www.w3.org/2000/svg';

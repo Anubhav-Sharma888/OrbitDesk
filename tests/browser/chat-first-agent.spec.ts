@@ -101,7 +101,7 @@ test('opensDirectlyToChatFirstScreen', async ({ page, context }) => {
   await page.goto('/');
 
   await expect(page.getByRole('button', { name: 'Open menu', exact: true })).toBeHidden();
-  await expect(page.getByRole('button', { name: 'OrbitDesk', exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'WorkEnvoy', exact: true })).toBeHidden();
   await expect(page.getByRole('button', { name: 'New chat', exact: true })).toBeVisible();
   await expect(page.locator('.haven-rail').getByTestId('theme-toggle')).toBeVisible();
   await expect(page.locator('.haven-rail').getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
@@ -259,7 +259,7 @@ test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
   await expect(banner.locator('p')).toHaveCSS('color', 'rgb(155, 178, 174)');
   await page.getByTestId('theme-toggle').click();
 
-  await banner.getByRole('button', { name: 'Enable OrbitDesk Agent', exact: true }).click();
+  await banner.getByRole('button', { name: 'Enable WorkEnvoy Agent', exact: true }).click();
   await expect
     .poll(() => rpc.commands.find(c => c.type === 'settings.save')?.payload)
     .toMatchObject({
@@ -684,7 +684,7 @@ test('freshLoadOpensNewChatAndListsRecentChatsNewestFirst', async ({ page, conte
   await page.goto('/');
 
   await expect(page.getByText('Older thread message should NOT auto-open on launch')).toHaveCount(0);
-  await expect(page.getByLabel('Ask OrbitDesk')).toHaveValue('');
+  await expect(page.getByLabel('Ask WorkEnvoy')).toHaveValue('');
   expect(rpc.commands.filter(c => c.type === 'conversation.create')).toHaveLength(0);
 
   const railButtons = page.locator('.haven-rail-chats .haven-rail-chat-item');

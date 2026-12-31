@@ -266,7 +266,7 @@ final class ServerDialog {
         } catch (Exception ignored) {
             // Fall through
         }
-        return "OrbitDesk Server";
+        return "WorkEnvoy Server";
     }
 
     static String formatHostSummary(String url) {
@@ -457,7 +457,7 @@ final class ServerDialog {
         container.addView(inlineError, errLp);
 
         final AlertDialog dialog = new AlertDialog.Builder(activity, dialogThemeResId(dark))
-                .setTitle("Connect to your OrbitDesk server")
+                .setTitle("Connect to your WorkEnvoy server")
                 .setView(scrollView)
                 .setPositiveButton("Add & Connect", null)
                 .setNeutralButton("Offline Demo", (d, w) -> callbacks.onSelectOfflineDemo())

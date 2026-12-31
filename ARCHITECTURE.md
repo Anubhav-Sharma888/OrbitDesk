@@ -1,12 +1,12 @@
-# OrbitDesk Architecture
+# WorkEnvoy Architecture
 
-This document is the authoritative architectural reference for **OrbitDesk** (Edge Platform `v4.x`, Haven v4.0 UI). It describes all 12 runtime layers, trust boundaries, data flows, and Architecture Decision Records (ADRs).
+This document is the authoritative architectural reference for **WorkEnvoy** (Edge Platform `v4.x`, Haven v4.0 UI). It describes all 12 runtime layers, trust boundaries, data flows, and Architecture Decision Records (ADRs).
 
 ---
 
 ## System Overview
 
-OrbitDesk is a chat-first, tenant-isolated personal workspace assistant built on **Cloudflare Workers + D1 SQLite** (with an optional local Node adapter and legacy Google Apps Script build target). It connects multiple **Google Workspace** (9 apps) and **Zoho Mail** accounts, executes **11-provider BYOK AI** turns with true SSE token streaming, exposes **43 OAuth 2.1 Remote MCP tools**, and enforces strict **human-in-the-loop approval** before every irreversible action.
+WorkEnvoy is a chat-first, tenant-isolated personal workspace assistant built on **Cloudflare Workers + D1 SQLite** (with an optional local Node adapter and legacy Google Apps Script build target). It connects multiple **Google Workspace** (9 apps) and **Zoho Mail** accounts, executes **11-provider BYOK AI** turns with true SSE token streaming, exposes **43 OAuth 2.1 Remote MCP tools**, and enforces strict **human-in-the-loop approval** before every irreversible action.
 
 ```mermaid
 flowchart TD
@@ -286,7 +286,7 @@ sequenceDiagram
 
 ### ADR-001: Cloudflare Workers + D1 SQLite Over Google Apps Script + Sheets
 - **Context:** Legacy Google Apps Script + Google Sheets suffered 1–3.5 s RPC latency, full-sheet lock contention, single-owner limits, and lack of native SSE streaming or OAuth 2.1 endpoints.
-- **Decision:** Run the primary OrbitDesk platform on Cloudflare Workers + D1 SQLite (`migrations/0001_init.sql`) using pure Web Standard APIs (Web Crypto, Fetch, TransformStream), while keeping `AppService` portable for local demo/MCP and legacy Apps Script builds.
+- **Decision:** Run the primary WorkEnvoy platform on Cloudflare Workers + D1 SQLite (`migrations/0001_init.sql`) using pure Web Standard APIs (Web Crypto, Fetch, TransformStream), while keeping `AppService` portable for local demo/MCP and legacy Apps Script builds.
 - **Consequences:** Sub-10 ms edge RPC execution, clean multi-tenant isolation, native `/mcp` + `/api/agent/stream`, and ₹0 self-hosted deployment on Cloudflare's free tier; requires strict subrequest budgeting (`MAX_AGENT_SUBREQUESTS = 35`, `MAX_SYNC_SUBREQUESTS = 40`, `MAX_CRON_SUBREQUESTS = 45`) to stay below the 50-subrequest free cap.
 
 ### ADR-002: OAuth 2.1 + Mandatory S256 PKCE + Refresh Rotation

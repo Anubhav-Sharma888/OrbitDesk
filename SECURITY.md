@@ -1,12 +1,12 @@
-# OrbitDesk Security Model & Control Matrix
+# WorkEnvoy Security Model & Control Matrix
 
-This document describes OrbitDesk's threat model, data boundaries, implemented security controls, automated test coverage, and **honest audit status**. OrbitDesk never overstates verification or compliance claims.
+This document describes WorkEnvoy's threat model, data boundaries, implemented security controls, automated test coverage, and **honest audit status**. WorkEnvoy never overstates verification or compliance claims.
 
 ---
 
 ## Reporting a Vulnerability
 
-If you discover a security issue in OrbitDesk:
+If you discover a security issue in WorkEnvoy:
 
 1. **Do not open a public GitHub issue** containing exploit details or sensitive traces.
 2. Report privately via GitHub Security Advisories on the repository (`Security -> Advisories -> Report a vulnerability`) or contact the repository maintainer directly.
@@ -51,7 +51,7 @@ If you discover a security issue in OrbitDesk:
 
 Every control below explicitly separates **Implemented**, **Automated-Tested** (with real test files in this repository), and **Not Independently Audited**.
 
-> **Audit Disclosure:** OrbitDesk has **not** undergone an independent third-party penetration test, formal cryptographic audit, or Google CASA Tier 2/3 security assessment. All verification below reflects code implementation and automated CI tests only.
+> **Audit Disclosure:** WorkEnvoy has **not** undergone an independent third-party penetration test, formal cryptographic audit, or Google CASA Tier 2/3 security assessment. All verification below reflects code implementation and automated CI tests only.
 
 | Control Area | Control Mechanism | Implemented | Automated-Tested (Evidence) | Independent Audit Status |
 | --- | --- | --- | --- | --- |
@@ -79,6 +79,6 @@ Every control below explicitly separates **Implemented**, **Automated-Tested** (
 
 1. **Auto-bootstrapped `ORBITDESK_MASTER_KEY`:** For zero-terminal 1-Click Cloudflare Deploys (`v4.2.0+`), if `ORBITDESK_MASTER_KEY` is omitted from Cloudflare Worker Secrets, `src/edge/bootstrap.ts` generates a 32-byte random key and persists it in D1 `bootstrap_config`. **Recommendation:** For stronger separation between database backups and encryption keys in production, explicitly set `ORBITDESK_MASTER_KEY` via `npx wrangler secret put ORBITDESK_MASTER_KEY` before onboarding accounts.
 2. **CSP `style-src 'unsafe-inline'`:** The embedded single-file HTML bundle currently permits `'unsafe-inline'` for CSS styles while enforcing strict SHA-256 hashes on `script-src` and `frame-ancestors 'none'`.
-3. **LLM Prompt Injection Residual Risk:** No prompt-injection defense is 100% immune to novel adversarial inputs. OrbitDesk's primary guarantee is **architectural containment**: untrusted text cannot trigger autonomous email sends, read-only Workspace mutations, or unconfirmed external writes. Enable `strictQuarantineReader` in Settings for high-sensitivity mailboxes.
+3. **LLM Prompt Injection Residual Risk:** No prompt-injection defense is 100% immune to novel adversarial inputs. WorkEnvoy's primary guarantee is **architectural containment**: untrusted text cannot trigger autonomous email sends, read-only Workspace mutations, or unconfirmed external writes. Enable `strictQuarantineReader` in Settings for high-sensitivity mailboxes.
 4. **Live Provider Verification Scope:** Zoho Mail parity (`v4.3.0`) and multi-provider AI failover are covered extensively by mocked HTTP unit tests in CI; live Zoho production credentials are not exercised in automated CI pipelines.
 5. **Android APK Web Push:** Browser Web Push VAPID notifications work on Desktop browsers and installed Mobile Chrome / iOS 16.4+ PWAs, not inside the Android APK WebView.
