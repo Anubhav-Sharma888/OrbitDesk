@@ -7,7 +7,7 @@
 //  (d) Every RPC command handled in handleApiRpc (in src/edge/routes/rpc-routes.ts
 //      and/or src/edge/worker.ts) is documented in docs/rpc-reference.md.
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -318,6 +318,73 @@ if (contents.has('docs/rpc-reference.md')) {
   rpcSummary = checkRpcCoverage(contents.get('docs/rpc-reference.md'));
 }
 
+// (e) Release metadata consistency across package.json, README.md, CHANGELOG.md, and MCP tool definitions.
+function checkReleaseMetadata(readmeContent, changelogContent) {
+  const pkgPath = join(repoRoot, 'package.json');
+  if (!existsSync(pkgPath)) {
+    addError('release-meta', 'package.json not found.');
+    return { version: 'unknown', mcpToolCount: 0 };
+  }
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  const version = String(pkg.version ?? '').trim();
+
+  // 1. README.md release badge matches package.json version
+  if (readmeContent) {
+    const badgeMatch = /badge\/release-v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)-/.exec(readmeContent);
+    if (!badgeMatch) {
+      addError('release-meta', 'README.md is missing a release badge matching badge/release-v<semver>-.');
+    } else if (badgeMatch[1] !== version) {
+      addError('release-meta', `README.md release badge is v${badgeMatch[1]}, expected v${version} from package.json.`);
+    }
+  }
+
+  // 2. README.md MCP tool count matches actual name: '...' definitions across src/mcp/remote/tools-*.ts
+  const remoteDir = join(repoRoot, 'src/mcp/remote');
+  let mcpToolCount = 0;
+  if (existsSync(remoteDir)) {
+    const toolFiles = readdirSync(remoteDir)
+      .filter(f => /^tools-[a-z0-9-]+\.ts$/i.test(f))
+      .sort();
+    const seen = new Set();
+    for (const file of toolFiles) {
+      const raw = readFileSync(join(remoteDir, file), 'utf8');
+      for (const m of raw.matchAll(/^\s*name:\s*'([a-z][a-z0-9_]*)'/gm)) {
+        seen.add(m[1]);
+      }
+    }
+    mcpToolCount = seen.size;
+  }
+  if (mcpToolCount === 0) {
+    addError('release-meta', 'Could not discover any MCP tool definitions in src/mcp/remote/tools-*.ts.');
+  } else if (readmeContent) {
+    const mcpBadgeMatch = /badge\/MCP-(\d+)%20live%20tools/.exec(readmeContent);
+    if (!mcpBadgeMatch) {
+      addError('release-meta', 'README.md is missing the MCP live tools badge (badge/MCP-<N>%20live%20tools).');
+    } else if (Number.parseInt(mcpBadgeMatch[1], 10) !== mcpToolCount) {
+      addError(
+        'release-meta',
+        `README.md MCP badge reports ${mcpBadgeMatch[1]} live tools, but src/mcp/remote/tools-*.ts defines ${mcpToolCount}.`
+      );
+    }
+  }
+
+  // 3. CHANGELOG.md contains a ## [<version>] heading without (In Progress)
+  if (changelogContent) {
+    const escapedVer = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const headingRe = new RegExp(`^## \\[${escapedVer}\\].*$`, 'm');
+    const headingMatch = headingRe.exec(changelogContent);
+    if (!headingMatch) {
+      addError('release-meta', `CHANGELOG.md is missing a "## [${version}]" section.`);
+    } else if (/\(in progress\)/i.test(headingMatch[0])) {
+      addError('release-meta', `CHANGELOG.md "## [${version}]" heading must not be marked "(In Progress)".`);
+    }
+  }
+
+  return { version, mcpToolCount };
+}
+
+const metaSummary = checkReleaseMetadata(contents.get('README.md') ?? '', contents.get('CHANGELOG.md') ?? '');
+
 if (errors.length > 0) {
   process.stderr.write(`Documentation check FAILED with ${errors.length} issue(s):\n`);
   for (const err of errors) {
@@ -327,5 +394,5 @@ if (errors.length > 0) {
 }
 
 process.stdout.write(
-  `Documentation check PASSED (${DOC_FILES.length} docs verified, 0 broken links, 0 mojibake, Haven v4.0 confirmed, ${rpcSummary.count} handleApiRpc commands documented from ${rpcSummary.sources.join(', ')}).\n`
+  `Documentation check PASSED (${DOC_FILES.length} docs verified, 0 broken links, 0 mojibake, Haven v4.0 confirmed, v${metaSummary.version}, ${metaSummary.mcpToolCount} MCP tools, ${rpcSummary.count} handleApiRpc commands documented from ${rpcSummary.sources.join(', ')}).\n`
 );
