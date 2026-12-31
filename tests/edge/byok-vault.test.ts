@@ -3,6 +3,7 @@ import { InMemoryD1Database } from '../../src/edge/in-memory-d1.js';
 import { EdgeD1Store, EdgeSecretVault, sha256Hex } from '../../src/edge/d1-store.js';
 import { SESSION_COOKIE_NAME, createSessionToken } from '../../src/edge/oauth21.js';
 import { handleEdgeRequest } from '../../src/edge/worker.js';
+import { GEMINI_CAPACITY_FALLBACK_MODELS } from '../../src/edge/agent/ai-provider.js';
 import {
   loadTenantAiKeyMap,
   parseAndValidateTenantAiKeyInput,
@@ -315,6 +316,48 @@ describe('Per-user encrypted BYOK API key vault', () => {
     expect(errRes.json.ok).toBe(false);
     expect(errRes.text).not.toContain(userKey1);
     expect(errRes.text).not.toContain(userKey2);
+  });
+
+  it('supports appending multiple API keys per provider and custom fallback models with resilient Gemini defaults', async () => {
+    expect(GEMINI_CAPACITY_FALLBACK_MODELS).toEqual(
+      expect.arrayContaining(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'])
+    );
+    const { env, aliceCookie } = await setupMultiTenantEnv();
+    const key1 = 'AIza_ACCOUNT_ONE_FREE_KEY_111111';
+    const key2 = 'AIza_ACCOUNT_TWO_FREE_KEY_222222';
+
+    const firstSave = await rpc(env, { Cookie: aliceCookie }, 'ai.key.save', {
+      provider: 'gemini',
+      apiKeys: [key1],
+      model: 'gemini-3.8-flash',
+      fallbackModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+      tier: 'free',
+      freePlanConfirmed: true,
+    });
+    expect(firstSave.status).toBe(200);
+    expect(firstSave.json.ok).toBe(true);
+    expect(firstSave.json.state!.aiKeyMeta!.find(m => m.provider === 'gemini')).toMatchObject({
+      keyCount: 1,
+      model: 'gemini-3.8-flash',
+      fallbackModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+    });
+
+    const appendSave = await rpc(env, { Cookie: aliceCookie }, 'ai.key.save', {
+      provider: 'gemini',
+      apiKeys: [key2],
+      append: true,
+      tier: 'free',
+      freePlanConfirmed: true,
+    });
+    expect(appendSave.status).toBe(200);
+    expect(appendSave.json.ok).toBe(true);
+    expect(appendSave.text).not.toContain(key1);
+    expect(appendSave.text).not.toContain(key2);
+    expect(appendSave.json.state!.aiKeyMeta!.find(m => m.provider === 'gemini')).toMatchObject({
+      keyCount: 2,
+      model: 'gemini-3.8-flash',
+      fallbackModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+    });
   });
 
   it('rejects Bearer/MCP tokens with 403 FORBIDDEN on session-only key & routine RPC commands', async () => {

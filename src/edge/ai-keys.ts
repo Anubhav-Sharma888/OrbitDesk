@@ -13,6 +13,7 @@ import {
 import type { EdgeSecretVault } from './d1-store.js';
 
 export const MAX_KEYS_PER_PROVIDER = 5;
+export const MAX_FALLBACK_MODELS_PER_PROVIDER = 4;
 const MIN_KEY_LEN = 6;
 const MAX_KEY_LEN = 512;
 const TENANT_AI_KEY_PREFIX = 'ai_keys:';
@@ -21,6 +22,7 @@ export interface StoredTenantAiKeyRecord {
  apiKeys: string[];
  baseUrl?: string;
  model?: string;
+ fallbackModels?: string[];
  tier: AiBillingTier;
  freePlanConfirmed: boolean;
  paygConfirmed: boolean;
@@ -30,8 +32,10 @@ export interface StoredTenantAiKeyRecord {
 export interface ValidatedTenantAiKeyInput {
  provider: AiProviderId;
  apiKeys: string[];
+ append?: boolean;
  baseUrl?: string;
  model?: string;
+ fallbackModels?: string[];
  tier: AiBillingTier;
  freePlanConfirmed: boolean;
  paygConfirmed: boolean;
@@ -40,6 +44,7 @@ export interface ValidatedTenantAiKeyInput {
 export interface SavedTenantAiKeyMeta {
  provider: AiProviderId;
  keyCount: number;
+ fallbackModels?: string[];
  tier: AiBillingTier;
  updatedAt: string;
 }
@@ -115,6 +120,42 @@ export function parseAndValidateTenantAiKeyInput(input: unknown): ValidatedTenan
   }
  }
 
+ let fallbackModels: string[] | undefined;
+ if (input.fallbackModels !== undefined && input.fallbackModels !== null) {
+  const rawList =
+   typeof input.fallbackModels === 'string'
+    ? input.fallbackModels.split(/[\r\n,]+/)
+    : Array.isArray(input.fallbackModels)
+      ? input.fallbackModels
+      : null;
+  if (!rawList) {
+   throw new AppError('INVALID_INPUT', 'Fallback models must be a list of model names');
+  }
+  const deduped: string[] = [];
+  for (const item of rawList) {
+   if (typeof item !== 'string') {
+    throw new AppError('INVALID_INPUT', 'Fallback model names must be strings');
+   }
+   const trimmed = item.trim();
+   if (!trimmed) continue;
+   if (!AI_MODEL_PATTERN.test(trimmed)) {
+    throw new AppError('INVALID_INPUT', `Invalid fallback model name: "${trimmed.slice(0, 40)}"`);
+   }
+   if (trimmed !== model && !deduped.includes(trimmed)) {
+    deduped.push(trimmed);
+   }
+  }
+  if (deduped.length > MAX_FALLBACK_MODELS_PER_PROVIDER) {
+   throw new AppError(
+    'INVALID_INPUT',
+    `Provide at most ${MAX_FALLBACK_MODELS_PER_PROVIDER} fallback models per provider`
+   );
+  }
+  if (deduped.length > 0) fallbackModels = deduped;
+ }
+
+ const append = input.append === true;
+
  let tier: AiBillingTier;
  if (input.tier === undefined || input.tier === 'free') {
   tier = 'free';
@@ -136,8 +177,10 @@ export function parseAndValidateTenantAiKeyInput(input: unknown): ValidatedTenan
  return {
   provider,
   apiKeys,
+  ...(append ? { append: true } : {}),
   ...(baseUrl ? { baseUrl } : {}),
   ...(model ? { model } : {}),
+  ...(fallbackModels ? { fallbackModels } : {}),
   tier,
   freePlanConfirmed,
   paygConfirmed
@@ -171,6 +214,17 @@ function normalizeStoredRecord(raw: unknown): StoredTenantAiKeyRecord | null {
   typeof raw.model === 'string' && AI_MODEL_PATTERN.test(raw.model.trim())
    ? raw.model.trim()
    : undefined;
+ const fallbackModels: string[] = [];
+ if (Array.isArray(raw.fallbackModels)) {
+  for (const item of raw.fallbackModels) {
+   if (typeof item !== 'string') continue;
+   const trimmed = item.trim();
+   if (trimmed && AI_MODEL_PATTERN.test(trimmed) && trimmed !== model && !fallbackModels.includes(trimmed)) {
+    fallbackModels.push(trimmed);
+   }
+   if (fallbackModels.length >= MAX_FALLBACK_MODELS_PER_PROVIDER) break;
+  }
+ }
  const freePlanConfirmed = raw.freePlanConfirmed === true;
  const paygConfirmed = raw.paygConfirmed === true;
  const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : '';
@@ -179,6 +233,7 @@ function normalizeStoredRecord(raw: unknown): StoredTenantAiKeyRecord | null {
   apiKeys,
   ...(baseUrl ? { baseUrl } : {}),
   ...(model ? { model } : {}),
+  ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
   tier,
   freePlanConfirmed,
   paygConfirmed,
@@ -227,19 +282,49 @@ export async function saveTenantAiKey(
  nowIso: string
 ): Promise<SavedTenantAiKeyMeta> {
  const validated = parseAndValidateTenantAiKeyInput(input);
+ const secretName = tenantAiKeySecretName(validated.provider);
+ let mergedKeys = validated.apiKeys;
+ let mergedBaseUrl = validated.baseUrl;
+ let mergedModel = validated.model;
+ let mergedFallbacks = validated.fallbackModels;
+
+ if (validated.append) {
+  let existing: StoredTenantAiKeyRecord | null = null;
+  try {
+   const rawExisting = await vault.getJson<unknown>(secretName);
+   existing = normalizeStoredRecord(rawExisting);
+  } catch {
+   existing = null;
+  }
+  if (existing) {
+   mergedKeys = parseApiKeyPool(undefined, undefined, [...existing.apiKeys, ...validated.apiKeys]);
+   if (mergedKeys.length > MAX_KEYS_PER_PROVIDER) {
+    throw new AppError(
+     'INVALID_INPUT',
+     `Combining with existing keys exceeds the maximum of ${MAX_KEYS_PER_PROVIDER} API keys per provider`
+    );
+   }
+   mergedBaseUrl = validated.baseUrl ?? existing.baseUrl;
+   mergedModel = validated.model ?? existing.model;
+   mergedFallbacks = validated.fallbackModels ?? existing.fallbackModels;
+  }
+ }
+
  const record: StoredTenantAiKeyRecord = {
-  apiKeys: validated.apiKeys,
-  ...(validated.baseUrl ? { baseUrl: validated.baseUrl } : {}),
-  ...(validated.model ? { model: validated.model } : {}),
+  apiKeys: mergedKeys,
+  ...(mergedBaseUrl ? { baseUrl: mergedBaseUrl } : {}),
+  ...(mergedModel ? { model: mergedModel } : {}),
+  ...(mergedFallbacks && mergedFallbacks.length > 0 ? { fallbackModels: mergedFallbacks } : {}),
   tier: validated.tier,
   freePlanConfirmed: validated.freePlanConfirmed,
   paygConfirmed: validated.paygConfirmed,
   updatedAt: nowIso
  };
- await vault.setJson(tenantAiKeySecretName(validated.provider), record);
+ await vault.setJson(secretName, record);
  return {
   provider: validated.provider,
-  keyCount: validated.apiKeys.length,
+  keyCount: mergedKeys.length,
+  ...(record.fallbackModels ? { fallbackModels: record.fallbackModels } : {}),
   tier: validated.tier,
   updatedAt: nowIso
  };

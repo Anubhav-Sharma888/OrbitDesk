@@ -163,10 +163,11 @@ function mockWorkspaceFetch(): typeof fetch {
 }
 
 describe('Remote MCP 6 new Google Workspace apps', () => {
- it('exposes all 11 workspace + 11 live parity tools (43 total) and ZERO email-sending tools', () => {
-  expect(REMOTE_TOOL_NAMES).toHaveLength(43);
+ it('exposes all 11 workspace + 12 live parity tools (44 total) and ZERO email-sending tools', () => {
+  expect(REMOTE_TOOL_NAMES).toHaveLength(44);
   expect(REMOTE_TOOL_NAMES).toEqual(
    expect.arrayContaining([
+    'gmail_create_draft',
     'orbitdesk_list_google_tasklists',
     'orbitdesk_list_google_tasks',
     'orbitdesk_create_google_task',
@@ -197,6 +198,46 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
   expect(REMOTE_TOOL_NAMES).not.toContain('orbitdesk_send_draft');
   expect(REMOTE_TOOL_NAMES).not.toContain('gmail_send_message');
   expect(REMOTE_TOOL_NAMES).not.toContain('gmail_send_live');
+ });
+
+ it('gmail_create_draft creates a standalone Gmail draft (draft-only) and returns a human reviewUrl', async () => {
+  const env = makeEnv();
+  const tenant = await seedTenantGrant(env, 't-gmail-draft', 'sender@example.com', 'g-sender', [
+   'mail.read',
+   'mail.send'
+  ]);
+  const draftFetch: typeof fetch = async (input, init) => {
+   const url = String(input);
+   if (url.includes('gmail.googleapis.com/gmail/v1/users/me/drafts') && (init?.method ?? 'GET') === 'POST') {
+    return new Response(
+     JSON.stringify({ id: 'r_gmail_draft_1', message: { id: 'm_1', threadId: 'th_1' } }),
+     { status: 200 }
+    );
+   }
+   return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+  };
+  const res = await callTool(
+   env,
+   tenant,
+   'gmail_create_draft',
+   {
+    connectionId: 'g-sender',
+    to: 'friend@example.com',
+    subject: "Reminder: IITM's Nirvaan",
+    body: 'Quick reminder regarding IITM Nirvaan.'
+   },
+   draftFetch
+  );
+  expect(res.isError).toBe(false);
+  expect(res.data.mode).toBe('draft');
+  expect(res.data.provider).toBe('gmail');
+  expect(res.data.requiresHumanApproval).toBe(true);
+  expect(res.data.to).toEqual(['friend@example.com']);
+  expect(res.data.reviewUrl).toContain('?view=replies&draft=');
+  const store = await EdgeD1Store.load(env.DB, 't-gmail-draft');
+  const saved = store.get<any>('drafts', res.data.localDraftId);
+  expect(saved?.data.status).toBe('draft');
+  expect(saved?.data.subject).toBe("Reminder: IITM's Nirvaan");
  });
 
  it('runs all 11 Workspace tools cleanly when authorized', async () => {

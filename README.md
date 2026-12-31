@@ -4,7 +4,7 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK streaming failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v4.4.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.0)
+[![Release](https://img.shields.io/badge/release-v4.4.1-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.1)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
 [![Tests](https://img.shields.io/badge/tests-547%20unit%20%C2%B7%2070%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
@@ -32,7 +32,7 @@ OrbitDesk opens straight to a clean **Chat-First Live Agent** (inspired by Claud
 
 ## What's New in v4.4.0 (Engineering, Security & Experience Quality)
 
-OrbitDesk **`v4.4.0`** (`versionCode 18`) consolidates the entire **P1–P10 roadmap** (including **Zoho Mail full parity** from `v4.3.0` and **1-click Cloudflare deploy** from `v4.2.0`) with a major architecture, security, accessibility, and documentation upgrade on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
+OrbitDesk **`v4.4.1`** (`versionCode 19`) consolidates the entire **P1–P10 roadmap** (including **Zoho Mail full parity** from `v4.3.0` and **1-click Cloudflare deploy** from `v4.2.0`) with a major architecture, security, accessibility, and documentation upgrade on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
 
 - **Monolith Decomposition:** `src/edge/worker.ts` reduced **131 KB → 7.94 KB** (`agent-runner.ts`, `rpc-routes.ts`, `policies/authorization.ts`, `telemetry.ts`) and `src/ui/main.ts` reduced **193 KB → 39.3 KB** (`app-state.ts`, `ui-error.ts`, `agent-stream.ts`, `chat-view.ts`, `settings-view.ts`, `approval-controller.ts`).
 - **Centralized Authorization & Approval State Machine:** Single `authorization.ts` policy layer enforcing tenant ownership, selected account scoping, read-only capability write guards, immutable snapshots, SHA-256 payload digests, 15-min server-side TTL, and anti-replay locks across Gmail & Zoho Mail.
@@ -163,7 +163,7 @@ Under **Schedule** (`routine.save` / `routine.runNow` / `routine.delete`), autom
 
 ## UI/UX & Screenshots
 
-OrbitDesk **`v4.4.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
+OrbitDesk **`v4.4.1`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
 
 ### Desktop Gallery (`1440×900` — Haven v4.0)
 
@@ -352,8 +352,8 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 OrbitDesk offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v4.4.0`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.0), `versionCode 18`):**
-   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+1. **Android APK ([`v4.4.1`](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.1), `versionCode 19`):**
+   - Download `OrbitDesk-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/OrbitDesk/releases/tag/v4.4.1) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
    - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`ORBITDESK_APP_LINK_HOST`**) alongside `orbitdesk://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
    - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `ORBITDESK_KEYSTORE_PASSWORD`, `ORBITDESK_KEY_ALIAS`, `ORBITDESK_KEY_PASSWORD` (plus optional repository variable **`ORBITDESK_APP_LINK_HOST`** for verified App Links).
    - *Note:* Web Push notifications are **not** supported inside the Android APK WebView — use the installed PWA for push alerts.

@@ -9,6 +9,7 @@
     <color name="orbit_coral">#C64B55</color>
     <color name="orbit_coral_dark">#F0939A</color>
     <color name="orbit_primary">#1A6F67</color>
+    <color name="orbit_icon_bg">#123B37</color>
     <color name="orbit_secondary">#1A6F67</color>
     <color name="orbit_surface">#FFFFFF</color>
     <color name="orbit_surface_dark">#172121</color>

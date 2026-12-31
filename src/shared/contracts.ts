@@ -11,7 +11,7 @@ export interface Conversation {id:string;title:string;version:number;createdAt:s
 export type AiProviderId = 'gemini'|'openai'|'anthropic'|'groq'|'openrouter'|'deepseek'|'mistral'|'xai'|'together'|'fireworks'|'custom';
 export type AiBillingTier = 'free'|'byok_payg';
 export interface AiProviderStatusItem {id:AiProviderId;label:string;defaultModel:string;models:string[];keyProperty:string;configured:boolean;supportsFreeTier:boolean;requiresBaseUrl?:boolean}
-export interface AiKeyPoolEntryMeta {provider:AiProviderId;configured:boolean;keyCount:number;tier:AiBillingTier;model?:string;baseUrlConfigured:boolean;source:'user_vault'|'server_env'|'none';freePlanConfirmed:boolean;paygConfirmed:boolean;updatedAt?:string}
+export interface AiKeyPoolEntryMeta {provider:AiProviderId;configured:boolean;keyCount:number;tier:AiBillingTier;model?:string;fallbackModels?:string[];baseUrlConfigured:boolean;source:'user_vault'|'server_env'|'none';freePlanConfirmed:boolean;paygConfirmed:boolean;updatedAt?:string}
 export interface AiStatus {provider:AiProviderId;model:string;tier:AiBillingTier;configured:boolean;freePlanConfirmed:boolean;paygConfirmed:boolean;availableModels:string[];configuredProviders:AiProviderId[];managedPaygAvailable:false;providers?:AiProviderStatusItem[];customBaseUrlConfigured?:boolean}
 export type RoutineFrequency = 'once'|'hourly'|'daily'|'weekdays'|'weekly'|'monthly';
 export interface RoutineRunHistoryEntry {runAt:string;status:'ok'|'error';summary:string;conversationId?:string}

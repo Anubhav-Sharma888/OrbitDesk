@@ -16,12 +16,16 @@ const DEFAULT_FALLBACK_HTML =
 
 const ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">' +
-  '<defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">' +
-  '<stop stop-color="#006194"/><stop offset="1" stop-color="#006A61"/></linearGradient></defs>' +
-  '<rect width="64" height="64" rx="16" fill="url(#g)"/>' +
-  '<circle cx="32" cy="32" r="10" fill="#F7F9FF"/>' +
-  '<ellipse cx="32" cy="32" rx="22" ry="9" transform="rotate(-24 32 32)" stroke="#86F2E4" stroke-width="3.2"/>' +
-  '<circle cx="49" cy="24" r="3.6" fill="#FFB2B7"/></svg>';
+  '<defs><linearGradient id="bg" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">' +
+  '<stop stop-color="#1A514C"/><stop offset="1" stop-color="#0B2321"/></linearGradient></defs>' +
+  '<rect width="64" height="64" rx="15" fill="url(#bg)"/>' +
+  '<rect x="3.5" y="3.5" width="57" height="57" rx="12" stroke="#56BBAE" stroke-opacity=".28" stroke-width="1.2"/>' +
+  '<rect x="17" y="13" width="30" height="14" rx="3.5" fill="#6D8F8C" fill-opacity=".85"/>' +
+  '<rect x="14" y="18" width="36" height="15" rx="4" fill="#4EB4A4"/>' +
+  '<rect x="11" y="24" width="42" height="27" rx="5.5" fill="#F6F5EE"/>' +
+  '<path d="M13 26.5L32 39.5L51 26.5" stroke="#18423E" stroke-opacity=".22" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<circle cx="32" cy="38.5" r="8.2" fill="#134641" stroke="#4FD0BE" stroke-width="1.5"/>' +
+  '<path d="M27.6 35.4L29.6 41.8L32 37.3L34.4 41.8L36.4 35.4" stroke="#A7F5E9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const MANIFEST_JSON = JSON.stringify({
   name: 'OrbitDesk',

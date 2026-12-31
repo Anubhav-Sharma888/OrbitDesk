@@ -54,6 +54,7 @@ import {
  callUniversalAiAsync,
  completeGoogleTaskAsync,
  createDocAsync,
+ createGmailDraftAsync,
  createGoogleTaskAsync,
  getDocTextAsync,
  getSheetValuesAsync,
@@ -2535,6 +2536,109 @@ export const REMOTE_TOOLS: RemoteToolDef[] = [
     localDraftId,
     mode: 'draft',
     provider: 'zoho',
+    requiresHumanApproval: true,
+    reviewUrl: `${ctx.baseUrl}/?view=replies&draft=${encodeURIComponent(localDraftId)}`
+   };
+  }
+ },
+ {
+  name: 'gmail_create_draft',
+  description:
+   'Create a standalone or reply Gmail draft (draft-only; NEVER sends email autonomously). Returns a reviewUrl requiring explicit human confirmation inside OrbitDesk.',
+  scope: 'orbitdesk:write',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: {
+     type: 'string',
+     description: 'Optional Google account connectionId; defaults to the first active Gmail account.'
+    },
+    to: {
+     type: 'string',
+     description: 'Recipient email address (or comma-separated addresses).'
+    },
+    subject: { type: 'string' },
+    body: { type: 'string' },
+    threadId: { type: 'string', description: 'Optional Gmail threadId to attach this draft to.' }
+   },
+   required: ['to', 'subject', 'body'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const toRaw = typeof args.to === 'string' ? args.to.trim() : '';
+   const subject = typeof args.subject === 'string' ? args.subject.trim() : '';
+   const body = typeof args.body === 'string' ? args.body.trim() : '';
+   const threadId = typeof args.threadId === 'string' && args.threadId.trim() ? args.threadId.trim() : undefined;
+   const recipients = toRaw
+    .split(',')
+    .map(r => r.trim())
+    .filter(Boolean);
+   if (recipients.length === 0 || !subject || !body) {
+    throw new AppError('INVALID_INPUT', 'to, subject, and body are required.');
+   }
+   const { connectionId, accessToken, email } = await resolveAuthorizedGrant(ctx, args.connectionId, [
+    'mail.read',
+    'mail.send'
+   ]);
+   let gmailDraftId: string | undefined;
+   let gmailDraftUrl: string | undefined;
+   let resolvedThreadId = threadId ?? '';
+   try {
+    const created = await createGmailDraftAsync({
+     accessToken,
+     to: recipients,
+     subject,
+     body,
+     ...(threadId ? { threadId } : {}),
+     fetchImpl: ctx.fetchImpl
+    });
+    gmailDraftId = created.gmailDraftId;
+    gmailDraftUrl = created.gmailDraftUrl;
+    if (created.threadId) resolvedThreadId = created.threadId;
+   } catch {
+    // Graceful fallback to D1-only draft if Gmail compose scope was not granted or unavailable.
+   }
+   const localDraftId = ctx.ids.next();
+   const nowIso = ctx.clock.iso();
+   ctx.store.put(
+    'drafts',
+    localDraftId,
+    {
+     id: localDraftId,
+     connectionId,
+     sourceId: gmailDraftId ? `gmail_draft:${gmailDraftId}` : `standalone:${localDraftId}`,
+     threadId: resolvedThreadId,
+     messageId: '',
+     references: '',
+     to: recipients,
+     subject,
+     userContent: body,
+     body,
+     rephrased: false,
+     status: 'draft',
+     version: 1,
+     ...(gmailDraftId ? { gmailDraftId } : {}),
+     ...(gmailDraftUrl ? { gmailDraftUrl } : {}),
+     createdAt: nowIso,
+     updatedAt: nowIso
+    } satisfies ReplyDraft,
+    null
+   );
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.gmail.draft',
+    message: `Saved Gmail draft "${subject.slice(0, 60)}" via Remote MCP (draft-only)`,
+    status: 'success'
+   });
+   return {
+    localDraftId,
+    connectionId,
+    from: email,
+    to: recipients,
+    subject,
+    ...(gmailDraftId ? { gmailDraftId } : {}),
+    ...(gmailDraftUrl ? { gmailDraftUrl } : {}),
+    mode: 'draft',
+    provider: 'gmail',
     requiresHumanApproval: true,
     reviewUrl: `${ctx.baseUrl}/?view=replies&draft=${encodeURIComponent(localDraftId)}`
    };

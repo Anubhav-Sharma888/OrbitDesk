@@ -111,13 +111,31 @@ export function openApiKeyVaultDialog(
   );
 
   const modelField = field(
-    'Model override (optional)',
+    'Primary model override (optional)',
     'text',
     existingMeta?.source === 'user_vault' ? existingMeta.model || '' : '',
     false,
-    'Leave blank for provider default'
+    'Leave blank for provider default (e.g. gemini-3.8-flash)'
   );
   modelField.input.name = 'model';
+
+  const fallbackModelsField = field(
+    'Fallback models (optional, comma-separated)',
+    'text',
+    existingMeta?.source === 'user_vault' && existingMeta.fallbackModels?.length
+      ? existingMeta.fallbackModels.join(', ')
+      : '',
+    false,
+    'e.g. gemini-3.5-flash-lite, gemini-2.5-flash, gemini-2.5-flash-lite'
+  );
+  fallbackModelsField.input.name = 'fallbackModels';
+
+  const appendWrap = el('label', 'check');
+  const appendInput = el('input');
+  appendInput.type = 'checkbox';
+  appendInput.checked = false;
+  const appendText = el('span', '', '');
+  add(appendWrap, appendInput, appendText);
 
   const tierSel = select(
     'Billing tier',
@@ -137,10 +155,18 @@ export function openApiKeyVaultDialog(
   add(confirmWrap, confirmInput, confirmText);
 
   const syncVaultFormVisibility = () => {
+    const currentMeta = metaList.find(m => m.provider === providerSel.input.value);
     const isCustom = providerSel.input.value === 'custom';
     baseUrlField.wrap.hidden = !isCustom;
     baseUrlField.input.required = isCustom;
     baseUrlNote.hidden = !isCustom;
+    const hasExistingVaultKeys = currentMeta?.source === 'user_vault' && currentMeta.keyCount > 0 && currentMeta.keyCount < 5;
+    appendWrap.hidden = !hasExistingVaultKeys;
+    if (hasExistingVaultKeys && currentMeta) {
+      appendText.textContent = `Append to existing ${currentMeta.keyCount} saved key${currentMeta.keyCount === 1 ? '' : 's'} (pool up to 5 keys across accounts for auto-failover).`;
+    } else {
+      appendInput.checked = false;
+    }
     const isPayg = tierSel.input.value === 'byok_payg';
     confirmText.textContent = isPayg
       ? 'I confirm this key uses personal pay-as-you-go billing on my provider account.'
@@ -149,7 +175,10 @@ export function openApiKeyVaultDialog(
   providerSel.input.addEventListener('change', () => {
     const nextMeta = metaList.find(m => m.provider === providerSel.input.value);
     modelField.input.value = nextMeta?.source === 'user_vault' ? nextMeta.model || '' : '';
+    fallbackModelsField.input.value =
+      nextMeta?.source === 'user_vault' && nextMeta.fallbackModels?.length ? nextMeta.fallbackModels.join(', ') : '';
     if (nextMeta?.source === 'user_vault') tierSel.input.value = nextMeta.tier;
+    appendInput.checked = false;
     confirmInput.checked = false;
     syncVaultFormVisibility();
   });
@@ -162,11 +191,11 @@ export function openApiKeyVaultDialog(
   const note = el(
     'p',
     'xs vault-dialog-note',
-    'Your keys stay inside the server-side encrypted vault scoped strictly to your signed-in account. Saving replaces any previously stored keys for this provider.'
+    'Your keys stay inside the server-side encrypted vault scoped strictly to your signed-in account. You can pool up to 5 keys per provider (e.g. free keys from different accounts) for automatic 429/503 failover.'
   );
 
   const inlineError = createModalErrorSlot();
-  [keysInput, baseUrlField.input, modelField.input, confirmInput, providerSel.input, tierSel.input].forEach(ctrl => {
+  [keysInput, baseUrlField.input, modelField.input, fallbackModelsField.input, appendInput, confirmInput, providerSel.input, tierSel.input].forEach(ctrl => {
     ctrl.addEventListener('input', () => inlineError.clear());
     ctrl.addEventListener('change', () => inlineError.clear());
   });
@@ -213,6 +242,18 @@ export function openApiKeyVaultDialog(
           inlineError.show('Enter a valid model ID or leave it blank.');
           return;
         }
+        const cleanFallbacks = fallbackModelsField.input.value
+          .split(/[\r\n,]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+        if (cleanFallbacks.length > 4) {
+          inlineError.show('Enter at most 4 fallback models.');
+          return;
+        }
+        if (cleanFallbacks.some(m => !MODEL_ID_PATTERN.test(m))) {
+          inlineError.show('One or more fallback model IDs are invalid.');
+          return;
+        }
         const chosenTier = tierSel.input.value as AiBillingTier;
         if (!confirmInput.checked) {
           inlineError.show(
@@ -225,19 +266,24 @@ export function openApiKeyVaultDialog(
         // Clear secret input strictly right before sending the validated RPC.
         keysInput.value = '';
         const label = getCatalogEntry(providerId, ai).label;
+        const isAppending = appendInput.checked && !appendWrap.hidden;
         ctx.perform(
           'ai.key.save',
           {
             provider: providerId,
             apiKeys: parsedKeys,
+            ...(isAppending ? { append: true } : {}),
             ...(providerId === 'custom' ? { baseUrl: cleanBaseUrl } : {}),
             ...(cleanModel ? { model: cleanModel } : {}),
+            ...(cleanFallbacks.length > 0 ? { fallbackModels: cleanFallbacks } : {}),
             tier: chosenTier,
             freePlanConfirmed: chosenTier === 'free',
             paygConfirmed: chosenTier === 'byok_payg',
           },
           () => d.close(),
-          `Saved ${parsedKeys.length} encrypted key${parsedKeys.length === 1 ? '' : 's'} for ${label}.`,
+          isAppending
+            ? `Added ${parsedKeys.length} key${parsedKeys.length === 1 ? '' : 's'} to ${label} pool.`
+            : `Saved ${parsedKeys.length} encrypted key${parsedKeys.length === 1 ? '' : 's'} for ${label}.`,
           true,
           errMsg => inlineError.show(errMsg)
         );
@@ -255,9 +301,11 @@ export function openApiKeyVaultDialog(
     providerSel.wrap,
     keysField,
     keysHint,
+    appendWrap,
     baseUrlField.wrap,
     baseUrlNote,
     modelField.wrap,
+    fallbackModelsField.wrap,
     tierSel.wrap,
     confirmWrap,
     note,

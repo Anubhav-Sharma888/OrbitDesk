@@ -85,6 +85,7 @@ export function resolveEnvProviderKey(env: EdgeEnv, id: AiProviderId): ResolvedE
 export type TenantAiKeyMap = Partial<Record<AiProviderId, StoredTenantAiKeyRecord>>;
 
 export interface ResolvedEffectiveProvider extends ResolvedEnvProvider {
+  fallbackModels?: string[];
   source: 'user_vault' | 'server_env' | 'none';
   updatedAt?: string;
 }
@@ -110,6 +111,7 @@ export function resolveEffectiveProvider(
       apiKeys: vaultRecord.apiKeys,
       baseUrl: vaultRecord.baseUrl,
       modelProp: vaultRecord.model,
+      fallbackModels: vaultRecord.fallbackModels,
       tierProp: vaultRecord.tier,
       freePlanConfirmed: vaultRecord.freePlanConfirmed,
       paygConfirmed: vaultRecord.paygConfirmed,
@@ -181,6 +183,7 @@ export function buildAiKeyMeta(
       keyCount: info.apiKeys.length,
       tier,
       ...(info.modelProp ? { model: info.modelProp } : {}),
+      ...(info.fallbackModels && info.fallbackModels.length > 0 ? { fallbackModels: info.fallbackModels } : {}),
       baseUrlConfigured: Boolean(info.baseUrl),
       source: info.source,
       freePlanConfirmed: info.freePlanConfirmed,
@@ -268,6 +271,8 @@ export function buildAiStatus(
 export const GEMINI_CAPACITY_FALLBACK_MODELS: readonly string[] = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ];
 
 export function isCapacityOverloadError(err: unknown): boolean {
@@ -391,10 +396,15 @@ export async function callWorkerAiWithFailover(
   const shouldStream = Boolean(streamOptions?.onTextDelta) && streamOptions?.streamEnabled !== false;
   for (let i = 0; i < candidates.length; i++) {
     const cand = candidates[i];
-    const modelsToTry =
-      cand.id === 'gemini'
-        ? [cand.model, ...GEMINI_CAPACITY_FALLBACK_MODELS.filter(m => m !== cand.model)]
-        : [cand.model];
+    const modelsToTry: string[] = [cand.model];
+    for (const fm of cand.info.fallbackModels ?? []) {
+      if (fm && !modelsToTry.includes(fm)) modelsToTry.push(fm);
+    }
+    if (cand.id === 'gemini') {
+      for (const fm of GEMINI_CAPACITY_FALLBACK_MODELS) {
+        if (!modelsToTry.includes(fm)) modelsToTry.push(fm);
+      }
+    }
     for (let m = 0; m < modelsToTry.length; m++) {
       const targetModel = modelsToTry[m];
       let reservation: { reservationId: string; weekKey: string; reservedUsd: number } | null = null;
