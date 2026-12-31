@@ -6,7 +6,7 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK streaming failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v4.5.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.5.0)
+[![Release](https://img.shields.io/badge/release-v4.6.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.6.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
 [![Tests](https://img.shields.io/badge/tests-549%20unit%20%C2%B7%2070%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
@@ -34,7 +34,7 @@ WorkEnvoy opens straight to a clean **Chat-First Live Agent** (inspired by Claud
 
 ## What's New in v4.5.0 (WorkEnvoy Rebrand, Multi-Key Pooling & MCP Gmail Drafts)
 
-WorkEnvoy **`v4.5.0`** (`versionCode 20`) introduces the official **WorkEnvoy** brand identity & flagship cropped icon alongside `v4.4.0–v4.4.1` architecture, security, accessibility, and multi-key resilience upgrades on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
+WorkEnvoy **`v4.6.0`** (`versionCode 21`) introduces the official **WorkEnvoy** brand identity & flagship cropped icon alongside `v4.4.0–v4.4.1` architecture, security, accessibility, and multi-key resilience upgrades on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
 
 - **Official WorkEnvoy Identity & Flagship Icon (`v4.5.0`):** Full rebrand across UI, PWA manifest, `/setup`, `/privacy`, `/terms`, OAuth consent, Android `app_name` & adaptive/mipmap icons, GitHub Releases (`WorkEnvoy-android-release.apk`), and documentation — while preserving internal technical identifiers (`com.orbitdesk.app`, `ORBITDESK_*` secrets, `orbitdesk_*` MCP tools) for zero-downtime live upgrades.
 - **Direct Standalone `gmail_create_draft` on Remote `/mcp` (`v4.4.1`):** Now **44 live Remote MCP tools** (still **0 email-sending tools**), enabling MCP clients to save standalone or reply Gmail drafts directly with zero upstream LLM calls.
@@ -166,7 +166,7 @@ Under **Schedule** (`routine.save` / `routine.runNow` / `routine.delete`), autom
 
 ## UI/UX & Screenshots
 
-WorkEnvoy **`v4.5.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
+WorkEnvoy **`v4.6.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
 
 ### Desktop Gallery (`1440×900` — Haven v4.0)
 
@@ -355,8 +355,8 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 WorkEnvoy offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v4.5.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.5.0), `versionCode 20`):**
-   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.5.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+1. **Android APK ([`v4.6.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.6.0), `versionCode 21`):**
+   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.6.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
    - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`ORBITDESK_APP_LINK_HOST`**) alongside `orbitdesk://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
    - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `ORBITDESK_KEYSTORE_PASSWORD`, `ORBITDESK_KEY_ALIAS`, `ORBITDESK_KEY_PASSWORD` (plus optional repository variable **`ORBITDESK_APP_LINK_HOST`** for verified App Links).
    - *Note:* Web Push notifications are **not** supported inside the Android APK WebView — use the installed PWA for push alerts.

@@ -1078,7 +1078,7 @@ describe('v3.1.0 features (P1 true upstream streaming, P3 selective D1 loading, 
     const { env } = await setupEnv();
     const health = await handleEdgeRequest(new Request(`${BASE_URL}/api/health`), env);
     expect(health.status).toBe(200);
-    expect(((await health.json()) as { version: string }).version).toBe('4.5.0');
+    expect(((await health.json()) as { version: string }).version).toBe('4.6.0');
     expect(health.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
 
     const root = await handleEdgeRequest(new Request(`${BASE_URL}/`), env);

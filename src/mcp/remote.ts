@@ -55,7 +55,7 @@ export {
 };
 
 export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
-export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '4.5.0' };
+export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '4.6.0' };
 const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_BATCH_SIZE = 20;
 const MCP_RATE_LIMIT_MAX = 120;

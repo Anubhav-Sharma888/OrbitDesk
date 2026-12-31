@@ -1,6 +1,21 @@
 # Changelog
 
-All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.5.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.6.0`.
+
+---
+
+## [4.6.0] — Modular Architecture, History Scrub & Release Validation (`0992850`, Android `versionCode 21`)
+
+### Changed
+- **P1 Module Decomposition (100% Backward-Compatible Re-Exports):**
+  - Split `src/mcp/remote/tool-schemas.ts` (`96.9 KB → 1.0 KB`) into `shared.ts`, `tools-core.ts`, `tools-agent.ts`, `tools-workspace.ts`, and `tools-live.ts` (44 tools preserved, zero circular deps).
+  - Split `src/edge/agent/agent-runner.ts` (`91.0 KB → 22.3 KB`) into `step-labels.ts`, `approved-executor.ts`, and `tool-executors.ts`.
+  - Split `src/ui/views/chat-view.ts` (`67.5 KB → 46.7 KB`) into `chat-dialogs.ts` and `nav-chrome.ts`.
+  - Split `src/edge/ai-usage.ts` (`58.1 KB → 15.3 KB`) into `ai-usage-pricing.ts` and `ai-usage-spend.ts` (exact default budget values preserved).
+- **Automated Release Metadata Validation:** Extended `scripts/check-docs.mjs` to enforce matching versions across `package.json`, `README.md`, and `CHANGELOG.md` plus live MCP tool count parity (`44`).
+
+### Security
+- **Full Git History Scrub:** Scrubbed personal `docs/google-setup.json` from all historical commits and tags, verified 0 remaining occurrences on `origin/main`, and kept strict `main` branch protection enabled (`verify` + `browser-smoke` required, force-pushes blocked).
 
 ---
 
