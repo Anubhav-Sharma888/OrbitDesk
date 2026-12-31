@@ -25,7 +25,7 @@
 WorkEnvoy opens straight to a clean **Chat-First Live Agent** (inspired by Claude and Gemini) wired directly to your **personal, work, and student/edu Google accounts**. Pick which accounts the agent can touch per conversation, ask anything in plain English with **true SSE token streaming**, and let it fetch **real-time full context**—full email bodies, bounded text attachments, live Classroom assignments & materials, and live Calendar events—while keeping every irreversible action strictly under your control.
 
 **Dual Hosting Options:**
-- **₹0 Edge Platform (`v4.5.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
+- **₹0 Edge Platform (`v4.7.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
 - **Google Apps Script Host** — Gates 0–5 live-verified on **Version 7** ([`v1.0.0-gate5-verified`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v1.0.0-gate5-verified)).
 
 > **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation matching the exact saved snapshot), 6 write tools require explicit human confirmation cards, Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal WorkEnvoy storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **Microsoft/Outlook** & **WhatsApp** are intentionally excluded.
@@ -338,7 +338,7 @@ Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both
 
 > **Tip for existing Gmail accounts:** Reconnect an existing Gmail account once from **Accounts** to grant `gmail.compose` so Chat-created drafts sync straight into Gmail's **Drafts** folder.
 >
-> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 4.5.0 20`.
+> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 4.7.0 22`.
 
 ### 3. Legacy Google Apps Script Deployment
 
@@ -374,7 +374,7 @@ WorkEnvoy offers **two ways** to run cleanly on your phone:
 
 ## Verification & Benchmarks
 
-Verified on `v4.5.0` (commit `ca45e09`):
+Verified on `v4.7.0` (commit `bf62187`):
 
 ```sh
 npm run check:docs   # PASS — 7 docs verified, 0 broken links, 0 mojibake, 22/22 RPCs documented
@@ -395,7 +395,7 @@ npm run test:browser # PASS — 13/13 specs, 71/71 Playwright tests (incl. 28/28
 | [SECURITY.md](SECURITY.md) | Threat model, data boundaries, honest Security Control Matrix, and audit disclosure |
 | [docs/rpc-reference.md](docs/rpc-reference.md) | Authoritative reference for all Edge & `AppService` RPC commands and companion HTTP/SSE routes |
 | [DESIGN.md](DESIGN.md) | Haven v4.0 design system tokens, WCAG contrast floor, and spatial architecture |
-| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v4.5.0` |
+| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v4.7.0` |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developer onboarding, local OAuth setup, test/a11y/Android/doc gates, and PR checklist |
 | [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) | ₹0 Cloudflare Workers + D1 setup, VAPID Web Push, Android App Links & MCP client configs |
 | [docs/user-guide.md](docs/user-guide.md) | Complete step-by-step end-user handbook (setup, 9 apps, AI agent, MCP, mobile, FAQ) |
