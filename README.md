@@ -8,12 +8,12 @@
 
 [![Release](https://img.shields.io/badge/release-v4.5.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.5.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
-[![Tests](https://img.shields.io/badge/tests-547%20unit%20%C2%B7%2070%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
+[![Tests](https://img.shields.io/badge/tests-549%20unit%20%C2%B7%2070%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
 [![Web Push](https://img.shields.io/badge/Web%20Push-VAPID%20live-5B4B9E?style=flat-square)](#live-web-push-vapid--service-worker)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
-[![MCP](https://img.shields.io/badge/MCP-43%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
+[![MCP](https://img.shields.io/badge/MCP-44%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
 [![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-2E6F5E?style=flat-square)](docs/deploy-cloudflare-free.md)
 
 [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [RPC Reference](docs/rpc-reference.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [User Guide](docs/user-guide.md) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
@@ -25,22 +25,23 @@
 WorkEnvoy opens straight to a clean **Chat-First Live Agent** (inspired by Claude and Gemini) wired directly to your **personal, work, and student/edu Google accounts**. Pick which accounts the agent can touch per conversation, ask anything in plain English with **true SSE token streaming**, and let it fetch **real-time full context**—full email bodies, bounded text attachments, live Classroom assignments & materials, and live Calendar events—while keeping every irreversible action strictly under your control.
 
 **Dual Hosting Options:**
-- **₹0 Edge Platform (`v4.4.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
+- **₹0 Edge Platform (`v4.5.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
 - **Google Apps Script Host** — Gates 0–5 live-verified on **Version 7** ([`v1.0.0-gate5-verified`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v1.0.0-gate5-verified)).
 
 > **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation matching the exact saved snapshot), 6 write tools require explicit human confirmation cards, Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal WorkEnvoy storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **Microsoft/Outlook** & **WhatsApp** are intentionally excluded.
 
 ---
 
-## What's New in v4.4.0 (Engineering, Security & Experience Quality)
+## What's New in v4.5.0 (WorkEnvoy Rebrand, Multi-Key Pooling & MCP Gmail Drafts)
 
-WorkEnvoy **`v4.5.0`** (`versionCode 20`) consolidates the entire **P1–P10 roadmap** (including **Zoho Mail full parity** from `v4.3.0` and **1-click Cloudflare deploy** from `v4.2.0`) with a major architecture, security, accessibility, and documentation upgrade on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
+WorkEnvoy **`v4.5.0`** (`versionCode 20`) introduces the official **WorkEnvoy** brand identity & flagship cropped icon alongside `v4.4.0–v4.4.1` architecture, security, accessibility, and multi-key resilience upgrades on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
 
-- **Monolith Decomposition:** `src/edge/worker.ts` reduced **131 KB → 7.94 KB** (`agent-runner.ts`, `rpc-routes.ts`, `policies/authorization.ts`, `telemetry.ts`) and `src/ui/main.ts` reduced **193 KB → 39.3 KB** (`app-state.ts`, `ui-error.ts`, `agent-stream.ts`, `chat-view.ts`, `settings-view.ts`, `approval-controller.ts`).
+- **Official WorkEnvoy Identity & Flagship Icon (`v4.5.0`):** Full rebrand across UI, PWA manifest, `/setup`, `/privacy`, `/terms`, OAuth consent, Android `app_name` & adaptive/mipmap icons, GitHub Releases (`WorkEnvoy-android-release.apk`), and documentation — while preserving internal technical identifiers (`com.orbitdesk.app`, `ORBITDESK_*` secrets, `orbitdesk_*` MCP tools) for zero-downtime live upgrades.
+- **Direct Standalone `gmail_create_draft` on Remote `/mcp` (`v4.4.1`):** Now **44 live Remote MCP tools** (still **0 email-sending tools**), enabling MCP clients to save standalone or reply Gmail drafts directly with zero upstream LLM calls.
+- **Multi-Key Pooling & Resilient Gemini Fallbacks (`v4.4.1`):** Pool up to **5 API keys per provider** (including **Append to existing saved keys** in Settings) + per-provider custom **Fallback models** + resilient Gemini defaults (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`).
+- **Monolith Decomposition (`v4.4.0`):** `src/edge/worker.ts` reduced **131 KB → 7.94 KB** (`agent-runner.ts`, `rpc-routes.ts`, `policies/authorization.ts`, `telemetry.ts`) and `src/ui/main.ts` reduced **193 KB → 39.3 KB** (`app-state.ts`, `ui-error.ts`, `agent-stream.ts`, `chat-view.ts`, `settings-view.ts`, `approval-controller.ts`).
 - **Centralized Authorization & Approval State Machine:** Single `authorization.ts` policy layer enforcing tenant ownership, selected account scoping, read-only capability write guards, immutable snapshots, SHA-256 payload digests, 15-min server-side TTL, and anti-replay locks across Gmail & Zoho Mail.
-- **Zero-PII Telemetry & Calm Streaming Steps:** `X-Request-Id` correlation headers on all Edge responses, secret-scrubbed latency/error telemetry, standardized 6-category `UiError` handling, and plain-language SSE `event: step` progress labels (*"Checking Gmail…"*, *"Preparing draft…"*) alongside expandable raw traces.
-- **Automated WCAG 2.1 AA Accessibility Gate:** `@axe-core/playwright` (`tests/browser/a11y-audit.spec.ts`) passing **26/26 scans** across all 6 views × Desktop/Mobile × Light/Dark + modals (**0 critical, 0 serious, 0 total violations**).
-- **Authoritative Docs & CI Gate:** Updated `DESIGN.md` to Haven v4.0 (clean UTF-8), added `ARCHITECTURE.md`, `SECURITY.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/rpc-reference.md`, and `npm run check:docs` in CI.
+- **Zero-PII Telemetry, Calm Streaming & Automated WCAG 2.1 AA Gate:** `X-Request-Id` correlation headers, standardized 6-category `UiError` handling, plain-language SSE `event: step` labels, `@axe-core/playwright` passing **26/26 scans** (0 violations), and `npm run check:docs` CI validation.
 - **Pending Approvals Strip in Drafts:** Surfaces pending approvals, failed operations, and reconnect alerts right at the top of **Drafts** while keeping Haven v4.0's 5-tab navigation intact.
 
 ### Before (`v3.2.1`) → After (`v4.0.0`)
@@ -87,7 +88,7 @@ WorkEnvoy **`v4.5.0`** (`versionCode 20`) consolidates the entire **P1–P10 roa
 | **6 Confirmation-Gated Write Tools** | Explicit `confirm_agent_action` cards gate `schedule_task_create`, `calendar_upsert_event_live`, `orbitdesk_create_doc`, `orbitdesk_append_sheet_row`, `orbitdesk_create_google_task`, and `orbitdesk_complete_google_task` |
 | **11-Provider AES-256-GCM BYOK Vault** | Per-tenant encrypted vault (`tenant_secrets` w/ AAD), comma/newline multi-key pools for `429`/`503` failover, explicit Free vs. PAYG tier gate, SSRF-guarded custom HTTPS endpoints |
 | **On-Device Voice Dictation** | Continuous tap-to-toggle speech input with 10s silence auto-off and smart punctuation (uses browser/device `SpeechRecognition`, no raw audio uploaded to WorkEnvoy) |
-| **43-Tool OAuth 2.1 Remote MCP** | Streamable HTTP `/mcp` with RFC 9728/8414 discovery, RFC 7591 DCR, and mandatory PKCE S256 (zero `send_email` / `draft.send` tools) |
+| **44-Tool OAuth 2.1 Remote MCP** | Streamable HTTP `/mcp` with RFC 9728/8414 discovery, RFC 7591 DCR, and mandatory PKCE S256 (zero `send_email` / `draft.send` tools) |
 | **Interactive `npm run setup` CLI** | Pure Node 24+ 6-step guided Cloudflare Workers + D1 onboarding (`scripts/setup.mjs`, supports `--check` and `--dry-run`) |
 | **Zoho Mail Full Parity (`v4.3.0`)** | Multi-region OAuth linking, background cron sync, Ask AI & Remote `/mcp` read/draft tools (`zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft`), and human-confirmed send with durable pending lock & `bodyHash` check *(requires manual `ZOHO_CLIENT_ID`/`ZOHO_CLIENT_SECRET`; mocked-fetch tested in CI)* |
 
@@ -330,7 +331,7 @@ Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both
 
 > **Tip for existing Gmail accounts:** Reconnect an existing Gmail account once from **Accounts** to grant `gmail.compose` so Chat-created drafts sync straight into Gmail's **Drafts** folder.
 >
-> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 4.4.0 18`.
+> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 4.5.0 20`.
 
 ### 3. Legacy Google Apps Script Deployment
 
@@ -344,7 +345,7 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 - **Core tools (21):** `orbitdesk_workspace_summary`, `orbitdesk_list_accounts`, `orbitdesk_plan_connection`, `orbitdesk_list_tasks`, `orbitdesk_get_task`, `orbitdesk_create_task`, `orbitdesk_update_task`, `orbitdesk_complete_task`, `orbitdesk_categorize_task`, `orbitdesk_list_sources`, `orbitdesk_list_calendars`, `orbitdesk_add_to_calendar`, `orbitdesk_list_drafts`, `orbitdesk_create_reply_draft`, `orbitdesk_list_routes`, `orbitdesk_preview_route`, `orbitdesk_save_route`, `orbitdesk_list_activity`, `orbitdesk_sync_now`, `orbitdesk_run_agent`, `orbitdesk_update_settings`.
 - **Google Workspace tools (11):** `orbitdesk_list_google_tasklists`, `orbitdesk_list_google_tasks`, `orbitdesk_create_google_task`, `orbitdesk_complete_google_task`, `orbitdesk_search_drive`, `orbitdesk_read_doc`, `orbitdesk_create_doc`, `orbitdesk_read_sheet`, `orbitdesk_append_sheet_row`, `orbitdesk_search_contacts`, `orbitdesk_read_slides`.
-- **Live parity tools (8):** `gmail_list_live`, `gmail_read_live`, `gmail_read_attachment`, `classroom_list_live`, `calendar_list_events_live`, `calendar_upsert_event_live`, `schedule_task_list`, `schedule_task_create`.
+- **Live parity tools (9):** `gmail_list_live`, `gmail_read_live`, `gmail_read_attachment`, `gmail_create_draft`, `classroom_list_live`, `calendar_list_events_live`, `calendar_upsert_event_live`, `schedule_task_list`, `schedule_task_create`.
 - **Zoho Mail tools (3):** `zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft` (read & draft-only on `/mcp`).
 - **Intentionally absent:** `send_email` / `draft.send` (human approval required inside WorkEnvoy).
 
@@ -366,14 +367,14 @@ WorkEnvoy offers **two ways** to run cleanly on your phone:
 
 ## Verification & Benchmarks
 
-Verified on `v4.4.0` (commit `ca47576`):
+Verified on `v4.5.0` (commit `ca45e09`):
 
 ```sh
 npm run check:docs   # PASS — 7 docs verified, 0 broken links, 0 mojibake, 22/22 RPCs documented
 npm run typecheck    # PASS — 0 errors
-npm test             # PASS — 55/55 files, 547/547 Vitest tests
+npm test             # PASS — 55/55 files, 549/549 Vitest tests
 npm run build        # PASS — Apps Script + web bundle (0 secret/edge/demo leaks)
-npm run build:edge   # PASS — dist/edge/worker.mjs (1504.2 KiB raw / 383.4 KiB gzipped)
+npm run build:edge   # PASS — dist/edge/worker.mjs (1509.6 KiB raw / 384.9 KiB gzipped)
 npm run test:browser # PASS — 12/12 specs, 70/70 Playwright tests (incl. 26/26 axe-core WCAG AA scans)
 ```
 
@@ -387,7 +388,7 @@ npm run test:browser # PASS — 12/12 specs, 70/70 Playwright tests (incl. 26/26
 | [SECURITY.md](SECURITY.md) | Threat model, data boundaries, honest Security Control Matrix, and audit disclosure |
 | [docs/rpc-reference.md](docs/rpc-reference.md) | Authoritative reference for all Edge & `AppService` RPC commands and companion HTTP/SSE routes |
 | [DESIGN.md](DESIGN.md) | Haven v4.0 design system tokens, WCAG contrast floor, and spatial architecture |
-| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v4.4.0` |
+| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v4.5.0` |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developer onboarding, local OAuth setup, test/a11y/Android/doc gates, and PR checklist |
 | [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) | ₹0 Cloudflare Workers + D1 setup, VAPID Web Push, Android App Links & MCP client configs |
 | [docs/user-guide.md](docs/user-guide.md) | Complete step-by-step end-user handbook (setup, 9 apps, AI agent, MCP, mobile, FAQ) |

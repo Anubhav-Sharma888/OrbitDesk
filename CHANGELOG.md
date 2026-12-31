@@ -1,10 +1,27 @@
 # Changelog
 
-All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.4.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.5.0`.
 
 ---
 
-## [4.4.0] — Engineering, Security & Experience Quality (In Progress)
+## [4.5.0] — Official WorkEnvoy Rebrand & Flagship Icon (`c9b4071`, `ca45e09`, Android `versionCode 20`)
+
+### Changed
+- **Brand Identity & Iconography:** Rebranded all user-facing UI, PWA manifest, `/setup`, `/privacy`, `/terms`, OAuth consent, Android `app_name` & launcher icons (`ic_launcher_foreground_img.png` + `mipmap-*`), GitHub repository (`Anubhav-Sharma888/WorkEnvoy`), release history, and documentation to **WorkEnvoy** while preserving internal technical identifiers (`com.orbitdesk.app`, `ORBITDESK_*` secrets, `orbitdesk_*` MCP tools) for zero-downtime live upgrades.
+- **Security Hygiene (`a8df148`):** Removed personal `docs/google-setup.json` from the public repository, replaced it with sanitized [docs/google-setup.example.json](docs/google-setup.example.json), and enabled strict GitHub branch protection on `main`.
+
+---
+
+## [4.4.1] — Standalone MCP Gmail Drafts, Multi-Key Pooling & Gemini Fallbacks (`71bf284`, Android `versionCode 19`)
+
+### Added
+- **Direct Standalone `gmail_create_draft` on Remote `/mcp`:** Brings Remote `/mcp` to **44 tools** (zero email-sending tools), allowing MCP clients to save Gmail drafts directly without an upstream LLM call.
+- **Multi-Key Pool Append & Custom Fallback Models:** Added `append: true` key-pool merging (up to 5 keys/provider) and per-provider `fallbackModels` in the encrypted BYOK vault and Settings UI.
+- **Resilient Gemini Fallbacks:** Added `gemini-2.5-flash` and `gemini-2.5-flash-lite` to `GEMINI_CAPACITY_FALLBACK_MODELS`.
+
+---
+
+## [4.4.0] — Engineering, Security & Experience Quality (`ca47576`, Android `versionCode 18`)
 
 ### Added
 - **Authoritative Documentation Suite:** Added [ARCHITECTURE.md](ARCHITECTURE.md) (12 architectural layers, Mermaid system/sequence diagrams, ADR-001 through ADR-007), [SECURITY.md](SECURITY.md) (threat model, data boundaries, honest Security Control Matrix), [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [docs/rpc-reference.md](docs/rpc-reference.md) covering every Edge and `AppService` RPC command.
