@@ -50,7 +50,7 @@ ORBITDESK_BASE_URL=http://127.0.0.1:4174 npm run test:browser     # window 2
 
 ## Apps Script deployment (owner-only, after human authorization)
 
-1. Open the Google Apps Script project (see docs/google-setup.json for the project/script IDs) and paste the built `dist/apps-script/Code.gs`, `dist/apps-script/Index.html`, `dist/apps-script/appsscript.json` (or push with clasp).
+1. Open your Google Apps Script project (see `docs/google-setup.example.json` for the expected setup template; keep real project/script IDs local only) and paste the built `dist/apps-script/Code.gs`, `dist/apps-script/Index.html`, `dist/apps-script/appsscript.json` (or push with clasp).
 2. Script properties (restricted; never in code, Sheets, exports or chat):
    - `OWNER_EMAIL` — the owner Google account, lowercased comparison target.
    - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — the manual/direct OAuth web client.

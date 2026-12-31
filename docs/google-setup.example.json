@@ -1,0 +1,42 @@
+{
+  "checkedOn": "YYYY-MM-DD",
+  "owner": "owner@example.com",
+  "education": "student@university.example.edu",
+  "activeProviders": [
+    "Gmail",
+    "Google Calendar",
+    "Google Classroom"
+  ],
+  "excludedProviders": {
+    "microsoft": "Excluded from active scope due to institutional tenant restrictions.",
+    "whatsapp": "Excluded"
+  },
+  "cloudProjectId": "your-gcp-project-id",
+  "cloudProjectNumber": "000000000000",
+  "billingLinked": false,
+  "billingVerification": "Verified no billing account linked in Google Cloud Console.",
+  "scriptId": "YOUR_GOOGLE_APPS_SCRIPT_ID",
+  "scriptCloudProjectLinked": true,
+  "apisEnabled": [
+    "gmail.googleapis.com",
+    "calendar-json.googleapis.com",
+    "classroom.googleapis.com"
+  ],
+  "oauthBrand": "WorkEnvoy",
+  "oauthAudience": "External",
+  "oauthStatus": "Testing",
+  "oauthClientName": "WorkEnvoy Web OAuth",
+  "oauthClientType": "Web application",
+  "redirectUri": "https://script.google.com/macros/d/YOUR_GOOGLE_APPS_SCRIPT_ID/usercallback",
+  "privatePropertiesVerifiedAfterReload": [
+    "OWNER_EMAIL",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET"
+  ],
+  "secretsExported": false,
+  "testUsers": "owner@example.com, student@university.example.edu",
+  "liveMailboxGrants": false,
+  "deployed": false,
+  "approval": "Template only — never commit real personal emails, GCP project IDs, or Apps Script IDs to a public repository.",
+  "agentClientNote": "Keep real OAuth client secrets and personal IDs strictly in Cloudflare Worker secrets or private Apps Script Properties."
+}
