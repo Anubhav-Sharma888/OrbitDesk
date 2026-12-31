@@ -13,6 +13,7 @@ import { checkRateLimit } from '../oauth/crypto.js';
 import {
   extractAndPersistUserTurnMemory,
   MEMORY_FACTS_KIND,
+  MEMORY_META_KIND,
   MEMORY_PROFILES_KIND,
   shouldExtractFromUserText,
 } from '../memory.js';
@@ -221,6 +222,7 @@ export async function handleAgentStream(
               'settings',
               MEMORY_PROFILES_KIND,
               MEMORY_FACTS_KIND,
+              MEMORY_META_KIND,
               'edge_connections',
               'ai_usage_daily',
               'ai_usage_monthly',

@@ -52,7 +52,7 @@ export type { EdgeWorkerOptions, ExecutionContextLike, ScheduledEventLike };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '4.7.0';
+const EDGE_VERSION = '4.8.0';
 
 async function buildSetupStatusSnapshot(
   effectiveEnv: EdgeEnv,

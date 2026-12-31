@@ -19,6 +19,8 @@ export function getCalmStepLabel(toolName: string, gated = false): string {
     case 'gmail_read_live':
     case 'gmail_read_attachment':
       return 'Checking Gmail...';
+    case 'gmail_read_thread_live':
+      return 'Reading email thread...';
     case 'gmail_create_draft':
     case 'zoho_create_draft':
       return 'Preparing draft...';

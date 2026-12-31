@@ -211,8 +211,10 @@ Expired OAuth codes, revoked/expired tokens, pending states, and stale MCP sessi
 
 - **Tier 1 — Living Profiles (`memory_profiles`):** One `global` profile plus one optional profile per connected account (`<connectionId>`), deterministically capped at `1,500` Markdown chars (`MAX_PROFILE_CHARS`) and exportable as `MEMORY.md` / JSON.
 - **Tier 2 — Episodic Recall Ledger (`memory_facts`):** Up to `100` timestamped 1-line facts per tenant (deduplicated by normalized text, FIFO-pruning oldest non-manual facts). Retrieved dynamically per chat by `(keyword/tag match weight * 3) + recencyBoost`, capped at top `5` facts / `800` chars.
-- **Strict Account Scoping:** `buildMemoryPromptBlock()` injects only `'global'` + active conversation `allowedConnectionIds` inside `<USER_MEMORY_PROFILE>` with an explicit boundary reminder that memory never overrides `SECURITY BOUNDARY` or authorizes unconfirmed writes.
-- **Anti-Poisoning Async Learning:** Background extraction via `ctx.waitUntil(...)` reads **strictly** from trusted `role: 'user'` messages (gated by `shouldExtractFromUserText()`) and explicit user draft edits (`source: 'draft_edit'`) — never from untrusted inbound email/Doc/Classroom tool outputs. Fully controllable in Settings → **Memory** (`src/ui/views/memory-panel.ts`).
+- **Recipient-Aware Tone Matching (`v4.8.0`):** `extractMatchedContacts()` matches names/emails in the user query against `keyPeople` entries across allowed profiles, surfacing `## Matched Recipient / Contact Context` even within the same account.
+- **Quota Guardrails & Background Router (`v4.8.0`):** Automatic background extraction is capped at `MAX_DAILY_AUTO_EXTRACTIONS = 10` per local day (`memory_meta`) and routed via `resolveBackgroundAiStatus()` to lightweight high-RPD models (`gemini-2.5-flash-lite` or tier-matched `groq`) without ever escalating `free` → `byok_payg`.
+- **Full Thread Reading (`v4.8.0`):** `gmail_read_thread_live` (45th Remote MCP tool + Edge Agent tool) reads up to the last 5 messages of a Gmail thread in 1 call (bounded `3,500` chars/message, `12,000` chars/thread), cutting tool rounds and saving RPD quota.
+- **Strict Account Scoping & Anti-Poisoning:** `buildMemoryPromptBlock()` injects only `'global'` + active conversation `allowedConnectionIds` inside `<USER_MEMORY_PROFILE>`. Background extraction via `ctx.waitUntil(...)` reads strictly from trusted `role: 'user'` messages and explicit user draft edits (`source: 'draft_edit'`) — never untrusted inbound email/Doc/Classroom tool outputs.
 
 ---
 

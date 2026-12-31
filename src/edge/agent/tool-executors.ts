@@ -37,6 +37,7 @@ import {
   patchCalendarEventLiveAsync,
   readGmailAttachmentAsync,
   readGmailMessageLiveAsync,
+  readGmailThreadLiveAsync,
   upsertCalendarEventAsync,
 } from '../google-async.js';
 import {
@@ -613,6 +614,60 @@ export async function executeAgentToolCalls(
             result = { ...sanitizedMessage, untrustedExternalData: true };
           }
           summary = `Read Gmail message "${message.subject}"`;
+        } else if (tc.name === 'gmail_read_thread_live') {
+          const rawConnectionId = String(args.connectionId ?? '').trim();
+          const threadId = String(args.threadId ?? '').trim();
+          if (!rawConnectionId || !threadId) {
+            throw new AppError('INVALID_INPUT', 'connectionId and threadId are required.');
+          }
+          const maxMessages = Math.max(1, Math.min(Math.floor(Number(args.maxMessages) || 5), 5));
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
+          const { accessToken, grant } = await getCachedToken(connectionId);
+          authorizeCapability(grant, 'mail.read');
+          const thread = await readGmailThreadLiveAsync({
+            accessToken,
+            connectionId,
+            accountEmail: grant.email,
+            threadId,
+            maxMessages,
+            fetchImpl: budgetedToolFetch,
+          });
+          const processedMessages = [];
+          for (const message of thread.messages) {
+            for (const att of message.attachments) {
+              attachmentSizeCache.set(`${connectionId}:${message.messageId}:${att.attachmentId}`, att.size);
+            }
+            const quarantined = await runQuarantineReaderPass(`gmail:${message.messageId}:body`, message.body);
+            if (quarantined) {
+              processedMessages.push({
+                connectionId: message.connectionId,
+                accountEmail: message.accountEmail,
+                messageId: message.messageId,
+                threadId: message.threadId,
+                from: sanitizeUntrustedSnippet(message.from),
+                to: sanitizeUntrustedSnippet(message.to),
+                subject: sanitizeUntrustedSnippet(message.subject),
+                date: message.date,
+                rfcMessageId: message.rfcMessageId,
+                references: message.references,
+                attachments: message.attachments,
+                ...quarantined,
+              });
+            } else {
+              processedMessages.push({
+                ...message,
+                snippet: sanitizeUntrustedSnippet(message.snippet),
+                body: sanitizeUntrustedText(`gmail:${message.messageId}:body`, message.body),
+              });
+            }
+          }
+          result = {
+            ...thread,
+            subject: sanitizeUntrustedSnippet(thread.subject),
+            messages: processedMessages,
+            untrustedExternalData: true,
+          };
+          summary = `Read Gmail thread "${thread.subject}" (${thread.messages.length}/${thread.messageCount} message(s))`;
         } else if (tc.name === 'gmail_read_attachment') {
           const rawConnectionId = String(args.connectionId ?? '').trim();
           const messageId = String(args.messageId ?? '').trim();

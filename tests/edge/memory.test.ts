@@ -4,21 +4,26 @@ import { describe, expect, it } from 'vitest';
 import {
   addMemoryFact,
   buildMemoryPromptBlock,
+  canRunAutoMemoryExtraction,
   clearAllMemory,
   clearMemoryProfile,
   deleteMemoryFact,
   exportAllMemoryMarkdown,
+  extractMatchedContacts,
   formatMemoryProfileMarkdown,
   listMemoryFacts,
   listMemoryProfiles,
+  MAX_DAILY_AUTO_EXTRACTIONS,
   MAX_FACT_CHARS,
   MAX_FACTS_PER_TENANT,
   MAX_PROFILE_CHARS,
   MAX_RETRIEVED_FACTS,
   MAX_RETRIEVED_FACTS_CHARS,
   MEMORY_FACTS_KIND,
+  MEMORY_META_KIND,
   MEMORY_PROFILES_KIND,
   mergeAutoProfilePatch,
+  recordAutoMemoryExtraction,
   retrieveRelevantFacts,
   sanitizeMemoryProfile,
   saveMemoryProfile,
@@ -27,6 +32,7 @@ import {
 import {
   extractAndPersistDraftStyleMemory,
   extractAndPersistUserTurnMemory,
+  resolveBackgroundAiStatus,
 } from '../../src/edge/memory.js';
 import { EdgeD1Store } from '../../src/edge/d1-store.js';
 import { InMemoryD1Database } from '../../src/edge/in-memory-d1.js';
@@ -455,5 +461,132 @@ describe('Edge Worker RPC — memory.* lifecycle', () => {
     expect(clearMemoryProfile(memStore, 'global')).toBe(true);
     expect(deleteMemoryFact(memStore, 'missing')).toBe(false);
     expect(clearAllMemory(memStore)).toEqual({ profilesRemoved: 0, factsRemoved: 0 });
+  });
+});
+
+describe('v4.8.0 — Quota Guardrails, Background Router & Recipient Tone Matching', () => {
+  it('enforces MAX_DAILY_AUTO_EXTRACTIONS (10/day) and resets cleanly on the next day', async () => {
+    const { env, clock } = await setupEdgeEnv();
+    const ids = makeIds();
+    const store = await EdgeD1Store.loadKinds(
+      env.DB,
+      TENANT.tenantId,
+      ['settings', MEMORY_PROFILES_KIND, MEMORY_FACTS_KIND, MEMORY_META_KIND, 'ai_usage_daily', 'ai_usage_monthly', 'ai_usage_weekly', 'ai_usage_budget', 'ai_usage_meta'],
+      clock
+    );
+    for (let i = 0; i < MAX_DAILY_AUTO_EXTRACTIONS; i++) {
+      expect(canRunAutoMemoryExtraction(store, FIXED_NOW, 'Asia/Kolkata').allowed).toBe(true);
+      recordAutoMemoryExtraction(store, clock, 'Asia/Kolkata');
+    }
+    const capped = canRunAutoMemoryExtraction(store, FIXED_NOW, 'Asia/Kolkata');
+    expect(capped.allowed).toBe(false);
+    expect(capped.used).toBe(MAX_DAILY_AUTO_EXTRACTIONS);
+    await store.flush();
+
+    let llmCalls = 0;
+    const mockFetch: typeof fetch = async () => {
+      llmCalls++;
+      return new Response('{}', { status: 200 });
+    };
+    const blockedRes = await extractAndPersistUserTurnMemory({
+      env,
+      store,
+      tenant: TENANT,
+      clock,
+      ids,
+      options: { fetchImpl: mockFetch, now: () => FIXED_NOW },
+      userText: 'Remember I always prefer super concise bullet-point summaries.',
+      targetScope: 'global',
+    });
+    expect(blockedRes).toEqual({ factsAdded: 0, profileUpdated: false });
+    expect(llmCalls).toBe(0);
+
+    // Resets next local day
+    const tomorrow = FIXED_NOW + 86_400_000;
+    expect(canRunAutoMemoryExtraction(store, tomorrow, 'Asia/Kolkata').allowed).toBe(true);
+    expect(canRunAutoMemoryExtraction(store, tomorrow, 'Asia/Kolkata').used).toBe(0);
+  });
+
+  it('routes background extraction to high-RPD lightweight models without escalating free -> payg', () => {
+    const baseSettings = {
+      timeZone: 'Asia/Kolkata',
+      automationEnabled: false,
+      aiEnabled: true,
+      aiConsent: true,
+      accountDefaults: {},
+      retentionDays: 90,
+    };
+    const geminiEnv: EdgeEnv = {
+      DB: new InMemoryD1Database(),
+      ORBITDESK_BASE_URL: BASE_URL,
+      ORBITDESK_MASTER_KEY: MASTER_KEY,
+      GOOGLE_CLIENT_ID: 'gcid',
+      GOOGLE_CLIENT_SECRET: 'gsec',
+      GEMINI_API_KEY: 'gkey',
+      GEMINI_FREE_PLAN_CONFIRMED: 'true',
+      GROQ_API_KEY: 'groqkey',
+      GROQ_FREE_PLAN_CONFIRMED: 'true',
+    };
+    const geminiPrimary = {
+      provider: 'gemini' as const,
+      model: 'gemini-3.8-flash',
+      tier: 'free' as const,
+      configured: true,
+      freePlanConfirmed: true,
+      paygConfirmed: false,
+      availableModels: ['gemini-3.8-flash'],
+      configuredProviders: ['gemini' as const],
+      managedPaygAvailable: false as const,
+    };
+    const routedGemini = resolveBackgroundAiStatus(geminiEnv, baseSettings, geminiPrimary);
+    expect(routedGemini.provider).toBe('gemini');
+    expect(routedGemini.model).toBe('gemini-2.5-flash-lite');
+
+    // Non-Gemini primary uses Groq free when confirmed
+    const openaiPrimary = {
+      ...geminiPrimary,
+      provider: 'openai' as const,
+      model: 'gpt-4o-mini',
+      configuredProviders: ['openai' as const],
+    };
+    const routedGroq = resolveBackgroundAiStatus(geminiEnv, baseSettings, openaiPrimary);
+    expect(routedGroq.provider).toBe('groq');
+    expect(routedGroq.model).toBe('llama-3.1-8b-instant');
+
+    // Never silently escalates from free to PAYG-only Groq
+    const paygOnlyGroqEnv: EdgeEnv = {
+      ...geminiEnv,
+      GROQ_FREE_PLAN_CONFIRMED: 'false',
+      GROQ_PAYG_CONFIRMED: 'true',
+    };
+    const staysPrimary = resolveBackgroundAiStatus(paygOnlyGroqEnv, baseSettings, openaiPrimary);
+    expect(staysPrimary.provider).toBe('openai');
+  });
+
+  it('matches recipient contacts inside allowed scopes without leaking disabled accounts', () => {
+    const clock = makeClock();
+    const store = new MemoryRecordStore(clock);
+    saveMemoryProfile(store, 'conn_school', {
+      identity: 'Student',
+      keyPeople: ['Prof. Rao (Circuits — formal salutation, concise)', 'Maya (lab partner — casual)'],
+    }, clock, 'University');
+    saveMemoryProfile(store, 'conn_work', {
+      identity: 'Intern',
+      keyPeople: ['Prof. Rao Work Secret (never leak)'],
+    }, clock, 'Work');
+
+    const block = buildMemoryPromptBlock(store, {
+      enabled: true,
+      allowedConnectionIds: ['conn_school'],
+      accountLabels: new Map([['conn_school', 'University']]),
+      userQuery: 'Draft a quick reply to Prof. Rao about the lab report',
+      nowMs: FIXED_NOW,
+    });
+    expect(block).toContain('## Matched Recipient / Contact Context');
+    expect(block).toContain('Prof. Rao (Circuits — formal salutation, concise)');
+    expect(block).not.toContain('Prof. Rao Work Secret');
+
+    const matched = extractMatchedContacts(listMemoryProfiles(store).filter(p => p.scope === 'conn_school'), 'email Maya');
+    expect(matched).toEqual(['Maya (lab partner — casual)']);
   });
 });

@@ -2,27 +2,33 @@
 // SECURITY: Extraction reads STRICTLY from trusted role:'user' text or explicit user draft edits.
 // Untrusted inbound emails, attachments, Docs, Classroom items, and tool outputs NEVER enter extraction.
 
-import type { Clock, Ids, MemoryProfile } from '../shared/contracts.js';
+import type { AiStatus, Clock, Ids, MemoryProfile, Settings } from '../shared/contracts.js';
 import type { EdgeEnv, TenantContext } from './types.js';
 import {
   addMemoryFact,
   buildMemoryState,
+  canRunAutoMemoryExtraction,
   clearAllMemory,
   clearMemoryProfile,
   deleteMemoryFact,
   exportAllMemoryMarkdown,
+  extractMatchedContacts,
   formatMemoryProfileMarkdown,
   listMemoryFacts,
   listMemoryProfiles,
+  localDateKey,
+  MAX_DAILY_AUTO_EXTRACTIONS,
   MAX_FACT_CHARS,
   MAX_FACTS_PER_TENANT,
   MAX_PROFILE_CHARS,
   MAX_RETRIEVED_FACTS,
   MAX_RETRIEVED_FACTS_CHARS,
   MEMORY_FACTS_KIND,
+  MEMORY_META_KIND,
   MEMORY_PROFILES_KIND,
   mergeAutoProfilePatch,
   normalizeMemoryScope,
+  recordAutoMemoryExtraction,
   retrieveRelevantFacts,
   sanitizeMemoryProfile,
   saveMemoryProfile,
@@ -30,34 +36,91 @@ import {
   buildMemoryPromptBlock,
 } from '../shared/memory.js';
 import type { EdgeD1Store } from './d1-store.js';
-import { buildAiStatus, callWorkerAiWithFailover, type TenantAiKeyMap } from './agent/ai-provider.js';
+import {
+  buildAiStatus,
+  callWorkerAiWithFailover,
+  resolveEffectiveProvider,
+  type TenantAiKeyMap,
+} from './agent/ai-provider.js';
 import { readSettingsFromStore, type EdgeWorkerOptions } from './runtime.js';
 
 export {
   addMemoryFact,
   buildMemoryPromptBlock,
   buildMemoryState,
+  canRunAutoMemoryExtraction,
   clearAllMemory,
   clearMemoryProfile,
   deleteMemoryFact,
   exportAllMemoryMarkdown,
+  extractMatchedContacts,
   formatMemoryProfileMarkdown,
   listMemoryFacts,
   listMemoryProfiles,
+  localDateKey,
+  MAX_DAILY_AUTO_EXTRACTIONS,
   MAX_FACT_CHARS,
   MAX_FACTS_PER_TENANT,
   MAX_PROFILE_CHARS,
   MAX_RETRIEVED_FACTS,
   MAX_RETRIEVED_FACTS_CHARS,
   MEMORY_FACTS_KIND,
+  MEMORY_META_KIND,
   MEMORY_PROFILES_KIND,
   mergeAutoProfilePatch,
   normalizeMemoryScope,
+  recordAutoMemoryExtraction,
   retrieveRelevantFacts,
   sanitizeMemoryProfile,
   saveMemoryProfile,
   shouldExtractFromUserText,
 };
+
+const BG_GEMINI_LIGHTWEIGHT_MODEL = 'gemini-2.5-flash-lite';
+const BG_GEMINI_ALT_LIGHTWEIGHT_MODEL = 'gemini-3.5-flash-lite';
+const BG_GROQ_LIGHTWEIGHT_MODEL = 'llama-3.1-8b-instant';
+
+/**
+ * Quota-smart background model router for low-priority memory extraction.
+ * Deterministic priority:
+ *  1) If primary is Gemini, route to lightweight high-RPD Flash-Lite so primary
+ *     `gemini-3.8-flash` quota is preserved.
+ *  2) Else if Groq is configured & confirmed for the SAME billing tier (NEVER
+ *     silently escalating free -> byok_payg), route to Groq's fast model.
+ *  3) Else reuse primary `aiStatus`.
+ */
+export function resolveBackgroundAiStatus(
+  env: EdgeEnv,
+  _settings: Settings,
+  primary: AiStatus,
+  tenantAiKeys?: TenantAiKeyMap,
+  tenantEmail?: string
+): AiStatus {
+  if (primary.provider === 'gemini') {
+    const targetModel =
+      primary.model === BG_GEMINI_LIGHTWEIGHT_MODEL
+        ? BG_GEMINI_ALT_LIGHTWEIGHT_MODEL
+        : BG_GEMINI_LIGHTWEIGHT_MODEL;
+    return {
+      ...primary,
+      model: targetModel,
+    };
+  }
+  const groqInfo = resolveEffectiveProvider(env, 'groq', tenantAiKeys, tenantEmail);
+  const tierConfirmed =
+    primary.tier === 'byok_payg' ? groqInfo.paygConfirmed : groqInfo.freePlanConfirmed;
+  if (groqInfo.apiKeys.length > 0 && tierConfirmed) {
+    return {
+      ...primary,
+      provider: 'groq',
+      model: groqInfo.modelProp || BG_GROQ_LIGHTWEIGHT_MODEL,
+      configured: true,
+      freePlanConfirmed: groqInfo.freePlanConfirmed,
+      paygConfirmed: groqInfo.paygConfirmed,
+    };
+  }
+  return primary;
+}
 
 interface ExtractedMemoryPayload {
   profile?: {
@@ -106,13 +169,25 @@ export async function extractAndPersistUserTurnMemory(params: {
   if (!aiStatus.configured) {
     return { factsAdded: 0, profileUpdated: false };
   }
+  const quota = canRunAutoMemoryExtraction(params.store, params.clock.now(), settings.timeZone);
+  if (!quota.allowed) {
+    return { factsAdded: 0, profileUpdated: false };
+  }
+  const bgAiStatus = resolveBackgroundAiStatus(
+    params.env,
+    settings,
+    aiStatus,
+    params.tenantAiKeys,
+    params.tenant.email
+  );
 
   try {
     const scope = normalizeMemoryScope(params.targetScope);
+    recordAutoMemoryExtraction(params.store, params.clock, settings.timeZone);
     const turn = await callWorkerAiWithFailover(
       params.env,
       settings,
-      aiStatus,
+      bgAiStatus,
       [
         {
           role: 'system',
@@ -141,7 +216,10 @@ export async function extractAndPersistUserTurnMemory(params: {
     );
 
     const parsed = parseExtractedJson(turn.text);
-    if (!parsed) return { factsAdded: 0, profileUpdated: false };
+    if (!parsed) {
+      if (params.store.isDirty()) await params.store.flush();
+      return { factsAdded: 0, profileUpdated: false };
+    }
 
     let profileUpdated = false;
     if (parsed.profile && typeof parsed.profile === 'object') {
@@ -224,13 +302,25 @@ export async function extractAndPersistDraftStyleMemory(params: {
   if (!aiStatus.configured) {
     return { learned: false };
   }
+  const quota = canRunAutoMemoryExtraction(params.store, params.clock.now(), settings.timeZone);
+  if (!quota.allowed) {
+    return { learned: false };
+  }
+  const bgAiStatus = resolveBackgroundAiStatus(
+    params.env,
+    settings,
+    aiStatus,
+    params.tenantAiKeys,
+    params.tenant.email
+  );
 
   try {
     const scope = normalizeMemoryScope(params.connectionId);
+    recordAutoMemoryExtraction(params.store, params.clock, settings.timeZone);
     const turn = await callWorkerAiWithFailover(
       params.env,
       settings,
-      aiStatus,
+      bgAiStatus,
       [
         {
           role: 'system',
@@ -260,7 +350,10 @@ export async function extractAndPersistDraftStyleMemory(params: {
     );
 
     const parsed = parseExtractedJson(turn.text) as { writingVoice?: string; fact?: string; tags?: string[] } | null;
-    if (!parsed) return { learned: false };
+    if (!parsed) {
+      if (params.store.isDirty()) await params.store.flush();
+      return { learned: false };
+    }
 
     let learned = false;
     if (typeof parsed.writingVoice === 'string' && parsed.writingVoice.trim()) {
@@ -287,7 +380,7 @@ export async function extractAndPersistDraftStyleMemory(params: {
       );
       learned = true;
     }
-    if (learned && params.store.isDirty()) {
+    if (params.store.isDirty()) {
       await params.store.flush();
     }
     return { learned };

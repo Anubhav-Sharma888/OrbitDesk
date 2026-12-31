@@ -1,10 +1,25 @@
 # Changelog
 
-All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.7.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.8.0`.
 
 ---
 
-## [4.7.0] — 2-Tier Personal Memory & Cross-Chat Recall (Android `versionCode 22`)
+## [4.8.0] — Quota-Smart AI, Thread Reading & Grounded Prompt Craft (Android `versionCode 23`)
+
+### Added
+- **Quota Guardrails & High-RPD Background Router (`src/shared/memory.ts`, `src/edge/memory.ts`):**
+  - Added daily auto-extraction cap (`MAX_DAILY_AUTO_EXTRACTIONS = 10` per local day via `memory_meta`) so background memory extraction never silently drains free-tier RPD quotas; manual edits in Settings → Memory always cost 0 AI calls.
+  - Added `resolveBackgroundAiStatus()` routing background extraction to `gemini-2.5-flash-lite` (when primary is Gemini) or tier-matched `groq` (`llama-3.1-8b-instant`) without ever silently escalating `free` → `byok_payg`.
+- **Full Gmail Thread Reading (`gmail_read_thread_live`):**
+  - Added `readGmailThreadLiveAsync()` in `src/edge/google/gmail.ts`, registered as the **45th Remote MCP tool** (`orbitdesk:read`, still 0 email-sending tools) and in Edge Agent (`tool-schemas.ts`, `tool-executors.ts`, `step-labels.ts`).
+  - Reads up to the last 5 messages in chronological order in 1 call (bounded `3,500` chars/msg, `12,000` chars/thread, attachment manifest + quarantine/sanitization support), reducing multi-round tool calls and saving RPD quota.
+- **Recipient-Aware Tone Matching & Grounded Briefing Prompt Craft:**
+  - Added `extractMatchedContacts()` in `src/shared/memory.ts` to surface `## Matched Recipient / Contact Context` when the user mentions a person/email from allowed `keyPeople` entries (zero leakage from disabled accounts).
+  - Updated `EDGE_AGENT_SYSTEM_PROMPT` to prefer `gmail_read_thread_live` when `threadId` is known and format briefings cleanly under **Action Required**, **Upcoming Deadlines**, and **FYI** with grounded source tags (`[Gmail · Dec 30]`, `[Zoho · Jan 1]`, `[Classroom · Course]`, `[Calendar · Jan 3]`).
+
+---
+
+## [4.7.0] — 2-Tier Personal Memory & Cross-Chat Recall (`bf62187`, Android `versionCode 22`)
 
 ### Added
 - **2-Tier Zero-Cost Personal Memory Engine (`src/shared/memory.ts`, `src/edge/memory.ts`):**

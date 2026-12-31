@@ -33,6 +33,20 @@ export const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
     },
   },
   {
+    name: 'gmail_read_thread_live',
+    description:
+      'Read up to the last 5 messages of a Gmail thread in chronological order in a single call. Prefer this over multiple gmail_read_live calls when threadId is known to preserve full conversation context and save API quota.',
+    parameters: {
+      type: 'object',
+      properties: {
+        connectionId: { type: 'string' },
+        threadId: { type: 'string' },
+        maxMessages: { type: 'number' },
+      },
+      required: ['connectionId', 'threadId'],
+    },
+  },
+  {
     name: 'gmail_read_attachment',
     description: 'Fetch and read a Gmail attachment live (text, DOCX, or inline multimodal image/PDF within size caps).',
     parameters: {

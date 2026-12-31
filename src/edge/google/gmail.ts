@@ -244,6 +244,98 @@ export interface LiveGmailMessageFull extends LiveGmailMessageSummary {
  body: string;
 }
 
+export interface LiveGmailThreadMessage extends LiveGmailMessageFull {
+ bodyTruncated?: boolean;
+}
+
+export interface LiveGmailThreadFull {
+ connectionId: string;
+ accountEmail: string;
+ threadId: string;
+ subject: string;
+ messageCount: number;
+ truncatedCount: number;
+ messages: LiveGmailThreadMessage[];
+}
+
+const MAX_THREAD_MESSAGES = 5;
+const MAX_THREAD_MSG_BODY_CHARS = 3500;
+const MAX_THREAD_TOTAL_BODY_CHARS = 12000;
+
+export async function readGmailThreadLiveAsync(options: {
+ accessToken: string;
+ connectionId: string;
+ accountEmail: string;
+ threadId: string;
+ maxMessages?: number;
+ fetchImpl?: typeof fetch;
+}): Promise<LiveGmailThreadFull> {
+ sourceConnectionId(options.connectionId);
+ const id = providerId(options.threadId);
+ const maxMessages = Math.max(1, Math.min(Math.floor(options.maxMessages ?? MAX_THREAD_MESSAGES), MAX_THREAD_MESSAGES));
+ const data = await googleGetJson(
+  `https://gmail.googleapis.com/gmail/v1/users/me/threads/${id}?format=full`,
+  options.accessToken,
+  'gmail.googleapis.com',
+  options.fetchImpl
+ );
+ if (data.id !== id) {
+  throw new AppError('INVALID_PROVIDER_RESPONSE', 'Google returned a different thread');
+ }
+ const rawMessages = Array.isArray(data.messages) ? data.messages : [];
+ const parsedMessages = rawMessages
+  .map(entry => {
+   const m = asObject(entry);
+   const msgId = typeof m.id === 'string' && m.id ? providerId(m.id) : id;
+   const payload = m.payload === undefined ? {} : asObject(m.payload);
+   return {
+    connectionId: options.connectionId,
+    accountEmail: options.accountEmail,
+    messageId: msgId,
+    threadId: id,
+    from: getHeaderValue(payload, 'from'),
+    to: getHeaderValue(payload, 'to'),
+    cc: getHeaderValue(payload, 'cc'),
+    subject: getHeaderValue(payload, 'subject') || '(No subject)',
+    date: getHeaderValue(payload, 'date'),
+    snippet: typeof m.snippet === 'string' ? m.snippet.slice(0, 600) : '',
+    internalDateMs: parseInternalDateMs(m.internalDate),
+    rfcMessageId: getHeaderValue(payload, 'message-id'),
+    references: getHeaderValue(payload, 'references'),
+    body: extractMimeText(payload),
+    attachments: extractAttachmentManifest(payload),
+   };
+  })
+  .sort((a, b) => a.internalDateMs - b.internalDateMs);
+
+ const truncatedCount = Math.max(0, parsedMessages.length - maxMessages);
+ const recentSlice = parsedMessages.slice(-maxMessages);
+ let remainingTotalChars = MAX_THREAD_TOTAL_BODY_CHARS;
+ const boundedMessages: LiveGmailThreadMessage[] = [];
+ for (const msg of recentSlice) {
+  const cap = Math.max(0, Math.min(MAX_THREAD_MSG_BODY_CHARS, remainingTotalChars));
+  const bodyTruncated = msg.body.length > cap;
+  const body = bodyTruncated ? msg.body.slice(0, cap).trimEnd() : msg.body;
+  remainingTotalChars = Math.max(0, remainingTotalChars - body.length);
+  boundedMessages.push({
+   ...msg,
+   body,
+   ...(bodyTruncated ? { bodyTruncated: true } : {}),
+  });
+ }
+
+ const subject = boundedMessages[0]?.subject || parsedMessages[0]?.subject || '(No subject)';
+ return {
+  connectionId: options.connectionId,
+  accountEmail: options.accountEmail,
+  threadId: id,
+  subject,
+  messageCount: parsedMessages.length,
+  truncatedCount,
+  messages: boundedMessages,
+ };
+}
+
 function getHeaderValue(payload: Record<string, unknown>, name: string): string {
  const headers = Array.isArray(payload.headers) ? payload.headers : [];
  const lower = name.toLowerCase();

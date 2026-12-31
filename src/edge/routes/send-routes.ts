@@ -41,6 +41,7 @@ import { createEdgeSecretVault } from '../oauth21.js';
 import {
   extractAndPersistDraftStyleMemory,
   MEMORY_FACTS_KIND,
+  MEMORY_META_KIND,
   MEMORY_PROFILES_KIND,
 } from '../memory.js';
 import { kindsForRpcCommand } from '../state-kinds.js';
@@ -351,6 +352,7 @@ export async function handleConfirmedDraftSendRoute(
             'settings',
             MEMORY_PROFILES_KIND,
             MEMORY_FACTS_KIND,
+            MEMORY_META_KIND,
             'ai_usage_daily',
             'ai_usage_monthly',
             'ai_usage_weekly',

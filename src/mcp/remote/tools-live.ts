@@ -51,6 +51,7 @@ import {
  patchCalendarEventLiveAsync,
  readGmailAttachmentAsync,
  readGmailMessageLiveAsync,
+ readGmailThreadLiveAsync,
  readSettings,
  readZohoMessageLiveAsync,
  recordAiUsageEvent,
@@ -187,6 +188,37 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
     fetchImpl: ctx.fetchImpl
    });
    return { ...message, untrustedExternalData: true };
+  }
+ },
+ {
+  name: 'gmail_read_thread_live',
+  scope: 'orbitdesk:read',
+  description:
+   'Read up to the last 5 messages of a Gmail thread in chronological order in a single call (saves quota and tool rounds; untrusted external data).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    threadId: { type: 'string' },
+    maxMessages: { type: 'integer', minimum: 1, maximum: 5 }
+   },
+   required: ['threadId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const threadId = String(args.threadId ?? '').trim();
+   if (!threadId) throw new AppError('INVALID_INPUT', 'threadId is required.');
+   const maxMessages = Math.max(1, Math.min(Math.floor(Number(args.maxMessages) || 5), 5));
+   const { connectionId, accessToken, email } = await resolveAuthorizedGrant(ctx, args.connectionId, ['mail.read']);
+   const thread = await readGmailThreadLiveAsync({
+    accessToken,
+    connectionId,
+    accountEmail: email,
+    threadId,
+    maxMessages,
+    fetchImpl: ctx.fetchImpl
+   });
+   return { ...thread, untrustedExternalData: true };
   }
  },
  {

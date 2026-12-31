@@ -15,6 +15,63 @@ import {
 
 export const MEMORY_PROFILES_KIND = 'memory_profiles';
 export const MEMORY_FACTS_KIND = 'memory_facts';
+export const MEMORY_META_KIND = 'memory_meta';
+export const MAX_DAILY_AUTO_EXTRACTIONS = 10;
+
+export interface MemoryAutoQuotaRecord {
+  dateKey: string;
+  count: number;
+  updatedAt: string;
+}
+
+const MEMORY_AUTO_QUOTA_ID = 'auto_quota';
+
+export function localDateKey(nowMs: number, timeZone = 'UTC'): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(nowMs));
+  } catch {
+    return new Date(nowMs).toISOString().slice(0, 10);
+  }
+}
+
+export function canRunAutoMemoryExtraction(
+  store: RecordStore,
+  nowMs: number,
+  timeZone: string,
+  limit = MAX_DAILY_AUTO_EXTRACTIONS
+): { allowed: boolean; used: number; limit: number; dateKey: string } {
+  const dateKey = localDateKey(nowMs, timeZone);
+  const row = store.get<MemoryAutoQuotaRecord>(MEMORY_META_KIND, MEMORY_AUTO_QUOTA_ID);
+  const used = row?.data.dateKey === dateKey && Number.isFinite(row.data.count)
+    ? Math.max(0, Math.floor(row.data.count))
+    : 0;
+  return { allowed: used < limit, used, limit, dateKey };
+}
+
+export function recordAutoMemoryExtraction(
+  store: RecordStore,
+  clock: Clock,
+  timeZone: string
+): MemoryAutoQuotaRecord {
+  const dateKey = localDateKey(clock.now(), timeZone);
+  const existing = store.get<MemoryAutoQuotaRecord>(MEMORY_META_KIND, MEMORY_AUTO_QUOTA_ID);
+  const nextCount =
+    existing?.data.dateKey === dateKey && Number.isFinite(existing.data.count)
+      ? Math.max(0, Math.floor(existing.data.count)) + 1
+      : 1;
+  const next: MemoryAutoQuotaRecord = {
+    dateKey,
+    count: nextCount,
+    updatedAt: clock.iso(),
+  };
+  store.put<MemoryAutoQuotaRecord>(MEMORY_META_KIND, MEMORY_AUTO_QUOTA_ID, next, existing?.version ?? null);
+  return next;
+}
 
 export const MAX_PROFILE_CHARS = 1500;
 export const MAX_FACT_CHARS = 240;
@@ -484,6 +541,44 @@ export function retrieveRelevantFacts(
   return picked;
 }
 
+export function extractMatchedContacts(
+  profiles: readonly MemoryProfile[],
+  query: string
+): string[] {
+  const lowerQuery = query.toLowerCase();
+  const queryTokens = new Set<string>();
+  for (const raw of lowerQuery.split(/[^a-z0-9@.]+/)) {
+    const clean = raw.replace(/^\.+|\.+$/g, '');
+    if (clean.length >= 3 && !STOP_WORDS.has(clean)) {
+      queryTokens.add(clean);
+    }
+  }
+  if (queryTokens.size === 0) return [];
+
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const profile of profiles) {
+    for (const person of profile.keyPeople) {
+      const norm = person.toLowerCase();
+      if (seen.has(norm)) continue;
+      // Match email address, full name substring, or distinctive name token (>=3 chars)
+      const emailMatch = norm.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/);
+      const isEmailHit = Boolean(emailMatch && lowerQuery.includes(emailMatch[0]));
+      const namePart = norm.split(/[([,<—-]/)[0].trim();
+      const nameTokens = namePart
+        .split(/[^a-z0-9]+/)
+        .filter(tok => tok.length >= 3 && !new Set(['prof', 'professor', 'dr', 'mr', 'mrs', 'ms', 'sir', 'team', 'lead']).has(tok));
+      const isNameHit = nameTokens.some(tok => queryTokens.has(tok));
+      if (isEmailHit || isNameHit) {
+        seen.add(norm);
+        matched.push(person);
+        if (matched.length >= 6) return matched;
+      }
+    }
+  }
+  return matched;
+}
+
 export function buildMemoryPromptBlock(
   store: RecordStore,
   options: {
@@ -497,6 +592,7 @@ export function buildMemoryPromptBlock(
   if (!options.enabled) return null;
   const allowedScopes = new Set<string>(['global', ...options.allowedConnectionIds]);
   const profiles = listMemoryProfiles(store).filter(p => allowedScopes.has(p.scope) && !isProfileEmpty(p));
+  const matchedContacts = extractMatchedContacts(profiles, options.userQuery);
   const facts = retrieveRelevantFacts(
     listMemoryFacts(store),
     options.userQuery,
@@ -514,6 +610,14 @@ export function buildMemoryPromptBlock(
   for (const p of profiles) {
     const label = p.scope === 'global' ? 'Global' : options.accountLabels.get(p.scope) ?? p.label ?? p.scope;
     lines.push('', formatMemoryProfileMarkdown({ ...p, label }));
+  }
+  if (matchedContacts.length > 0) {
+    lines.push(
+      '',
+      '## Matched Recipient / Contact Context',
+      'Tailor tone, salutation, and level of formality specifically for these matched contact(s) even within the same account:'
+    );
+    for (const c of matchedContacts) lines.push(`- ${c}`);
   }
   if (facts.length > 0) {
     lines.push('', '## Relevant Recalled Facts');

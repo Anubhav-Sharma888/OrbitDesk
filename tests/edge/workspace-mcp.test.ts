@@ -163,8 +163,8 @@ function mockWorkspaceFetch(): typeof fetch {
 }
 
 describe('Remote MCP 6 new Google Workspace apps', () => {
- it('exposes all 11 workspace + 12 live parity tools (44 total) and ZERO email-sending tools', () => {
-  expect(REMOTE_TOOL_NAMES).toHaveLength(44);
+ it('exposes all 11 workspace + 13 live parity tools (45 total) and ZERO email-sending tools', () => {
+  expect(REMOTE_TOOL_NAMES).toHaveLength(45);
   expect(REMOTE_TOOL_NAMES).toEqual(
    expect.arrayContaining([
     'gmail_create_draft',
