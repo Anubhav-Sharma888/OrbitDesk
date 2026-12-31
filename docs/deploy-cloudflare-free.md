@@ -180,7 +180,7 @@ Verify health (zero secrets returned):
 
 ```sh
 curl https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/api/health
-# {"ok":true,"mode":"self_hosted","version":"4.6.0","d1":"ok"}
+# {"ok":true,"mode":"self_hosted","version":"4.7.0","d1":"ok"}
 ```
 
 ---

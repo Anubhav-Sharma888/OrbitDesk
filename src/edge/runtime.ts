@@ -92,6 +92,7 @@ export function readSettingsFromStore(store: EdgeD1Store): Settings {
     ...(typeof raw.strictQuarantineReader === 'boolean'
       ? { strictQuarantineReader: raw.strictQuarantineReader }
       : {}),
+    ...(typeof raw.memoryEnabled === 'boolean' ? { memoryEnabled: raw.memoryEnabled } : {}),
   };
 }
 

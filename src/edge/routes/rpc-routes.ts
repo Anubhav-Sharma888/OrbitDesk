@@ -78,7 +78,22 @@ import {
   readSettingsFromStore,
   resolveSessionAuth,
   type EdgeWorkerOptions,
+  type ExecutionContextLike,
 } from '../runtime.js';
+import {
+  addMemoryFact,
+  buildMemoryState,
+  clearAllMemory,
+  clearMemoryProfile,
+  deleteMemoryFact,
+  extractAndPersistDraftStyleMemory,
+  extractAndPersistUserTurnMemory,
+  MEMORY_FACTS_KIND,
+  MEMORY_PROFILES_KIND,
+  normalizeMemoryScope,
+  saveMemoryProfile,
+  shouldExtractFromUserText,
+} from '../memory.js';
 import {
   buildAiKeyMeta,
   buildAiStatus,
@@ -171,11 +186,15 @@ export function mergeEdgeConnectionsIntoState(
       ...(typeof settings.strictQuarantineReader === 'boolean'
         ? { strictQuarantineReader: settings.strictQuarantineReader }
         : {}),
+      ...(typeof settings.memoryEnabled === 'boolean'
+        ? { memoryEnabled: settings.memoryEnabled }
+        : {}),
     },
     accounts: merged,
     routines: listRoutines(store, clock.now()),
     aiKeyMeta: buildAiKeyMeta(env, tenantAiKeys, tenantEmail),
     aiUsage,
+    memory: buildMemoryState(store, settings),
     app: {
       ...state.app,
       mode: 'live',
@@ -219,7 +238,8 @@ export async function handleApiRpc(
   request: Request,
   env: EdgeEnv,
   options: EdgeWorkerOptions,
-  telemetry?: TelemetryRecorder
+  telemetry?: TelemetryRecorder,
+  ctx?: ExecutionContextLike
 ): Promise<Response> {
   const nowFn = options.now ?? Date.now;
   const clock = nowClock(nowFn);
@@ -610,6 +630,121 @@ export async function handleApiRpc(
         }
         break;
       }
+      case 'memory.toggle': {
+        const enabled = Boolean(command.payload.enabled);
+        const settingsRow = store.get<Partial<Settings>>('settings', 'owner');
+        store.put<Partial<Settings>>(
+          'settings',
+          'owner',
+          { ...(settingsRow?.data ?? {}), memoryEnabled: enabled },
+          settingsRow?.version ?? null
+        );
+        addActivity(store, clock, ids, {
+          kind: 'memory.toggle',
+          status: 'success',
+          message: enabled ? 'Personal memory & recall enabled.' : 'Personal memory & recall paused.',
+        });
+        rpcResult = {
+          ok: true,
+          value: { enabled },
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
+      case 'memory.profile.save': {
+        const scope = normalizeMemoryScope(command.payload.scope);
+        const profileInput =
+          command.payload.profile && typeof command.payload.profile === 'object' && !Array.isArray(command.payload.profile)
+            ? (command.payload.profile as Record<string, unknown>)
+            : command.payload;
+        const connLabel =
+          scope !== 'global'
+            ? store.get<ConnectionView>('edge_connections', scope)?.data.label
+            : 'Global';
+        const saved = saveMemoryProfile(store, scope, profileInput, clock, connLabel);
+        addActivity(store, clock, ids, {
+          kind: 'memory.profile.save',
+          status: 'success',
+          message: `Saved memory profile for ${saved.label || saved.scope}.`,
+        });
+        rpcResult = {
+          ok: true,
+          value: saved,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
+      case 'memory.profile.clear': {
+        const scope = normalizeMemoryScope(command.payload.scope);
+        const cleared = clearMemoryProfile(store, scope);
+        addActivity(store, clock, ids, {
+          kind: 'memory.profile.clear',
+          status: 'success',
+          message: cleared ? `Cleared memory profile for ${scope}.` : `No saved profile for ${scope}.`,
+        });
+        rpcResult = {
+          ok: true,
+          value: { scope, cleared },
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
+      case 'memory.fact.add': {
+        const added = addMemoryFact(
+          store,
+          {
+            scope: command.payload.scope,
+            fact: command.payload.fact,
+            tags: command.payload.tags,
+            source: 'manual',
+          },
+          clock,
+          ids
+        );
+        addActivity(store, clock, ids, {
+          kind: 'memory.fact.add',
+          status: 'success',
+          message: `Added memory fact for ${added.scope}.`,
+        });
+        rpcResult = {
+          ok: true,
+          value: added,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
+      case 'memory.fact.delete': {
+        const id = typeof command.payload.id === 'string' ? command.payload.id.trim() : '';
+        const deleted = deleteMemoryFact(store, id);
+        addActivity(store, clock, ids, {
+          kind: 'memory.fact.delete',
+          status: 'success',
+          message: deleted ? 'Deleted memory fact.' : 'Memory fact not found.',
+        });
+        rpcResult = {
+          ok: true,
+          value: { id, deleted },
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
+      case 'memory.clear_all': {
+        if (command.payload.confirm !== true) {
+          throw new AppError('CONFIRMATION_REQUIRED', 'Explicit confirmation is required to clear all memory.');
+        }
+        const cleared = clearAllMemory(store);
+        addActivity(store, clock, ids, {
+          kind: 'memory.clear_all',
+          status: 'success',
+          message: `Cleared all personal memory (${cleared.profilesRemoved} profile(s), ${cleared.factsRemoved} fact(s)).`,
+        });
+        rpcResult = {
+          ok: true,
+          value: cleared,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
       case 'agent.run': {
         const value = await runEdgeAgentCommand(
           env,
@@ -631,6 +766,50 @@ export async function handleApiRpc(
           value,
           state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
         };
+        const userText = typeof command.payload.text === 'string' ? command.payload.text.trim() : '';
+        const agentSettings = readSettingsFromStore(store);
+        if (agentSettings.memoryEnabled !== false && shouldExtractFromUserText(userText) && ctx?.waitUntil) {
+          const reqAllowed = Array.isArray(command.payload.allowedConnectionIds)
+            ? command.payload.allowedConnectionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim())
+            : [];
+          const targetScope = reqAllowed.length === 1 ? reqAllowed[0] : 'global';
+          const accountLabel =
+            targetScope !== 'global'
+              ? store.get<ConnectionView>('edge_connections', targetScope)?.data.label
+              : undefined;
+          ctx.waitUntil(
+            (async () => {
+              const freshStore = await EdgeD1Store.loadKinds(
+                env.DB,
+                auth.tenant.tenantId,
+                [
+                  'settings',
+                  MEMORY_PROFILES_KIND,
+                  MEMORY_FACTS_KIND,
+                  'edge_connections',
+                  'ai_usage_daily',
+                  'ai_usage_monthly',
+                  'ai_usage_weekly',
+                  'ai_usage_budget',
+                  'ai_usage_meta',
+                ],
+                clock
+              );
+              await extractAndPersistUserTurnMemory({
+                env,
+                store: freshStore,
+                tenant: auth.tenant,
+                tenantAiKeys,
+                clock,
+                ids,
+                options,
+                userText,
+                targetScope,
+                accountLabel,
+              });
+            })().catch(() => {})
+          );
+        }
         break;
       }
       case 'agent.action.confirm': {
@@ -886,6 +1065,8 @@ export async function handleApiRpc(
             }
           }
         }
+        const draftIdForMemory = typeof command.payload.id === 'string' ? command.payload.id : '';
+        const preSendDraft = draftIdForMemory ? store.get<ReplyDraft>('drafts', draftIdForMemory)?.data : undefined;
         const sendOutcome = await executeConfirmedDraftSend(
           env,
           store,
@@ -895,6 +1076,47 @@ export async function handleApiRpc(
           ids,
           options
         );
+        const sendSettings = readSettingsFromStore(store);
+        if (
+          ctx?.waitUntil &&
+          preSendDraft &&
+          sendSettings.memoryEnabled !== false &&
+          (preSendDraft.rephrased || preSendDraft.userContent.trim() !== preSendDraft.body.trim())
+        ) {
+          const accountLabel = store.get<ConnectionView>('edge_connections', preSendDraft.connectionId)?.data.label;
+          ctx.waitUntil(
+            (async () => {
+              const freshStore = await EdgeD1Store.loadKinds(
+                env.DB,
+                auth.tenant.tenantId,
+                [
+                  'settings',
+                  MEMORY_PROFILES_KIND,
+                  MEMORY_FACTS_KIND,
+                  'ai_usage_daily',
+                  'ai_usage_monthly',
+                  'ai_usage_weekly',
+                  'ai_usage_budget',
+                  'ai_usage_meta',
+                ],
+                clock
+              );
+              await extractAndPersistDraftStyleMemory({
+                env,
+                store: freshStore,
+                tenant: auth.tenant,
+                tenantAiKeys,
+                clock,
+                ids,
+                options,
+                connectionId: preSendDraft.connectionId,
+                accountLabel,
+                originalBody: preSendDraft.userContent,
+                finalBody: preSendDraft.body,
+              });
+            })().catch(() => {})
+          );
+        }
         rpcResult = {
           ok: true,
           value: sendOutcome,

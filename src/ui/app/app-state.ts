@@ -125,7 +125,7 @@ export function latestSyncSummary(s: UiState, swrSyncing: boolean): { text: stri
   return { text: hasWarn ? 'Account needs reconnect' : 'Private orbit', warn: hasWarn };
 }
 
-export type SettingsTab = 'ai' | 'usage' | 'workspace' | 'session';
+export type SettingsTab = 'ai' | 'memory' | 'usage' | 'workspace' | 'session';
 
 export interface SettingsAiDraft {
   provider: AiProviderId;
@@ -204,6 +204,7 @@ export interface AgentSlice {
 export interface SettingsSlice {
   aiDraft: SettingsAiDraft | null;
   showAllProviderPills: boolean;
+  memoryScope: string;
   importPreviewId: string;
   pushEnabled: boolean;
   pushBusy: boolean;
@@ -318,6 +319,7 @@ export class AppStore {
     this.settings = {
       aiDraft: null,
       showAllProviderPills: false,
+      memoryScope: 'global',
       importPreviewId: '',
       pushEnabled: readInitialPushEnabled(),
       pushBusy: false,
@@ -718,6 +720,11 @@ export class AppStore {
 
   setShowAllProviderPills(show: boolean): void {
     this.settings.showAllProviderPills = show;
+    this.emit('settings');
+  }
+
+  setMemoryScope(scope: string): void {
+    this.settings.memoryScope = scope || 'global';
     this.emit('settings');
   }
 

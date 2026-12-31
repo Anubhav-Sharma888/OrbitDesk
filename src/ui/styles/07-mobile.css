@@ -439,7 +439,10 @@
   .self-host-summary,
   .routine-history-summary,
   .msg-schedule-btn,
-  .prop-copy-btn {
+  .prop-copy-btn,
+  .memory-scope-pill,
+  .memory-md-summary,
+  .memory-fact-del {
     min-height: 44px;
   }
   .check {

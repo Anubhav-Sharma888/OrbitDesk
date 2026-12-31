@@ -2,6 +2,7 @@ import {
   AppError,
   type ChatMessage,
   type Clock,
+  type ConnectionView,
   type Ids,
   type UiState,
 } from '../../shared/contracts.js';
@@ -9,11 +10,18 @@ import { EdgeD1Store } from '../d1-store.js';
 import { createEdgeSecretVault, isSameOriginPost } from '../oauth21.js';
 import { loadTenantAiKeyMap } from '../ai-keys.js';
 import { checkRateLimit } from '../oauth/crypto.js';
+import {
+  extractAndPersistUserTurnMemory,
+  MEMORY_FACTS_KIND,
+  MEMORY_PROFILES_KIND,
+  shouldExtractFromUserText,
+} from '../memory.js';
 import { scrubKey, type TenantAiKeyMap } from '../agent/ai-provider.js';
 import {
   edgeIds,
   nowClock,
   readJsonLimited,
+  readSettingsFromStore,
   resolveSessionAuth,
   type EdgeWorkerOptions,
   type ExecutionContextLike,
@@ -193,6 +201,50 @@ export async function handleAgentStream(
         value,
         ...(state ? { state } : {}),
       });
+      // Background user-only memory extraction (0ms latency, NEVER sees tool outputs/emails).
+      const userText = typeof payload.text === 'string' ? payload.text.trim() : '';
+      const streamSettings = readSettingsFromStore(store);
+      if (streamSettings.memoryEnabled !== false && shouldExtractFromUserText(userText) && ctx?.waitUntil) {
+        const reqAllowed = Array.isArray(payload.allowedConnectionIds)
+          ? payload.allowedConnectionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim())
+          : [];
+        const targetScope = reqAllowed.length === 1 ? reqAllowed[0] : 'global';
+        const accountLabel =
+          targetScope !== 'global'
+            ? store.get<ConnectionView>('edge_connections', targetScope)?.data.label
+            : undefined;
+        const extractJob = (async () => {
+          const freshStore = await EdgeD1Store.loadKinds(
+            env.DB,
+            auth.tenant.tenantId,
+            [
+              'settings',
+              MEMORY_PROFILES_KIND,
+              MEMORY_FACTS_KIND,
+              'edge_connections',
+              'ai_usage_daily',
+              'ai_usage_monthly',
+              'ai_usage_weekly',
+              'ai_usage_budget',
+              'ai_usage_meta',
+            ],
+            clock
+          );
+          await extractAndPersistUserTurnMemory({
+            env,
+            store: freshStore,
+            tenant: auth.tenant,
+            tenantAiKeys,
+            clock,
+            ids,
+            options,
+            userText,
+            targetScope,
+            accountLabel,
+          });
+        })().catch(() => {});
+        ctx.waitUntil(extractJob);
+      }
     } catch (err) {
       if (store.isDirty()) {
         try {

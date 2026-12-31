@@ -49,7 +49,8 @@ export type IconName =
   | 'edit'
   | 'trash'
   | 'alert'
-  | 'search';
+  | 'search'
+  | 'download';
 
 interface PathSpec {
   d: string;
@@ -220,6 +221,9 @@ const ICON_PATHS: Record<IconName, PathSpec[]> = {
   ],
   trash: [
     { d: 'M4.2 5.8H15.8M7.8 3.3H12.2M6 5.8V15.2C6 16 6.6 16.6 7.4 16.6H12.6C13.4 16.6 14 16 14 15.2V5.8M8.5 9V13.6M11.5 9V13.6', linecap: 'round', linejoin: 'round' },
+  ],
+  download: [
+    { d: 'M10 3.2V12.2M6.4 8.8L10 12.4L13.6 8.8M3.8 14.5V15.6C3.8 16.2 4.3 16.7 4.9 16.7H15.1C15.7 16.7 16.2 16.2 16.2 15.6V14.5', linecap: 'round', linejoin: 'round' },
   ],
   alert: [
     { d: 'M10 2.8A7.2 7.2 0 1 0 10 17.2A7.2 7.2 0 1 0 10 2.8Z' },

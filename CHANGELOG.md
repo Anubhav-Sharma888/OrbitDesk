@@ -1,6 +1,23 @@
 # Changelog
 
-All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.6.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.7.0`.
+
+---
+
+## [4.7.0] — 2-Tier Personal Memory & Cross-Chat Recall (Android `versionCode 22`)
+
+### Added
+- **2-Tier Zero-Cost Personal Memory Engine (`src/shared/memory.ts`, `src/edge/memory.ts`):**
+  - **Tier 1 — Living Profiles (`memory_profiles`):** Global and per-account profiles (Identity, Writing Voice & Sign-off, Key People, Active Projects, Hard Preferences, Notes) deterministically capped at `1,500` Markdown characters and exportable as `MEMORY.md` or JSON.
+  - **Tier 2 — Episodic Recall Ledger (`memory_facts`):** Timestamped 1-line facts (deduplicated, `240`-char cap, `100`-fact FIFO cap preserving manual entries) retrieved dynamically by keyword/tag + recency (top `5` facts / `800` chars per chat).
+- **Safe Async Learning & Scoped Prompt Injection:**
+  - `buildMemoryPromptBlock()` injects only `'global'` + selected conversation `allowedConnectionIds` inside `<USER_MEMORY_PROFILE>`, never leaking disabled accounts and never overriding `SECURITY BOUNDARY`.
+  - Background extraction via `ctx.waitUntil(...)` learns strictly from trusted `role: 'user'` messages (gated by `shouldExtractFromUserText()`) and explicit user draft edits (`source: 'draft_edit'`) — zero latency on chat turns and zero untrusted email/tool poisoning.
+- **Settings → Memory Inspector UI (`src/ui/views/memory-panel.ts`):** Pause/resume toggle, scope pill bar, live character budget & `MEMORY.md` preview, Tier 2 fact CRUD, export (`MEMORY.md` / JSON), and Clear All confirmation dialog (zero `innerHTML`/`eval`, 44px mobile targets, axe-core clean).
+- **6 New Session-Only RPC Commands:** `memory.toggle`, `memory.profile.save`, `memory.profile.clear`, `memory.fact.add`, `memory.fact.delete`, and `memory.clear_all`, plus matching `AppService` and demo backend support with seeded sample memory.
+
+### Security
+- Enforced strict `role: 'user'`-only extraction boundary (negative anti-poisoning tests in `tests/edge/memory.test.ts`), blocked MCP/Bearer access to all `memory.*` mutations, and preserved `settings.memoryEnabled` across workspace settings saves.
 
 ---
 

@@ -6,9 +6,9 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK streaming failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v4.6.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.6.0)
+[![Release](https://img.shields.io/badge/release-v4.7.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.7.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
-[![Tests](https://img.shields.io/badge/tests-549%20unit%20%C2%B7%2070%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
+[![Tests](https://img.shields.io/badge/tests-558%20unit%20%C2%B7%2071%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
 [![Web Push](https://img.shields.io/badge/Web%20Push-VAPID%20live-5B4B9E?style=flat-square)](#live-web-push-vapid--service-worker)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
@@ -32,16 +32,23 @@ WorkEnvoy opens straight to a clean **Chat-First Live Agent** (inspired by Claud
 
 ---
 
-## What's New in v4.5.0 (WorkEnvoy Rebrand, Multi-Key Pooling & MCP Gmail Drafts)
+## What's New in v4.7.0 (2-Tier Personal Memory & Cross-Chat Recall)
 
-WorkEnvoy **`v4.6.0`** (`versionCode 21`) introduces the official **WorkEnvoy** brand identity & flagship cropped icon alongside `v4.4.0–v4.4.1` architecture, security, accessibility, and multi-key resilience upgrades on top of **Haven v4.0** (**`67.9 → 95.8 / 100`**):
+WorkEnvoy **`v4.7.0`** (`versionCode 22`) adds **zero-cost, D1-backed 2-Tier Personal Memory & Recall** so your writing voice, sign-offs, key people, active projects, and learned preferences stay tailored per account across chats — with strict anti-poisoning isolation and full human control inside **Settings → Memory**:
+
+- **Tier 1 — Per-Account Living Profiles (`MEMORY.md`):** Global and per-account profiles capped deterministically at `1,500` Markdown chars, editable with a live character budget and `MEMORY.md` preview, and exportable as `MEMORY.md` or JSON.
+- **Tier 2 — Episodic Recall Ledger:** Timestamped 1-line facts (deduplicated, `100`-fact FIFO cap preserving manual notes) retrieved dynamically by keyword/tag + recency (top `5` / `800` chars per chat).
+- **Zero-Latency Anti-Poisoning Learning:** Async `ctx.waitUntil()` extraction learns **strictly** from trusted `role: 'user'` instructions and explicit user draft edits — never from untrusted inbound emails, attachments, Docs, or Classroom items.
+- **Full Human Control:** Toggle **Pause Memory**, switch scopes, add/delete individual facts, export everything, or wipe all memory via confirmation dialog (`SESSION_ONLY_RPC_COMMANDS`, zero MCP mutation access).
+
+Previously in **`v4.6.0`** (`versionCode 21`) & **`v4.5.0`**:
 
 - **Official WorkEnvoy Identity & Flagship Icon (`v4.5.0`):** Full rebrand across UI, PWA manifest, `/setup`, `/privacy`, `/terms`, OAuth consent, Android `app_name` & adaptive/mipmap icons, GitHub Releases (`WorkEnvoy-android-release.apk`), and documentation — while preserving internal technical identifiers (`com.orbitdesk.app`, `ORBITDESK_*` secrets, `orbitdesk_*` MCP tools) for zero-downtime live upgrades.
 - **Direct Standalone `gmail_create_draft` on Remote `/mcp` (`v4.4.1`):** Now **44 live Remote MCP tools** (still **0 email-sending tools**), enabling MCP clients to save standalone or reply Gmail drafts directly with zero upstream LLM calls.
 - **Multi-Key Pooling & Resilient Gemini Fallbacks (`v4.4.1`):** Pool up to **5 API keys per provider** (including **Append to existing saved keys** in Settings) + per-provider custom **Fallback models** + resilient Gemini defaults (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`).
 - **Monolith Decomposition (`v4.4.0`):** `src/edge/worker.ts` reduced **131 KB → 7.94 KB** (`agent-runner.ts`, `rpc-routes.ts`, `policies/authorization.ts`, `telemetry.ts`) and `src/ui/main.ts` reduced **193 KB → 39.3 KB** (`app-state.ts`, `ui-error.ts`, `agent-stream.ts`, `chat-view.ts`, `settings-view.ts`, `approval-controller.ts`).
 - **Centralized Authorization & Approval State Machine:** Single `authorization.ts` policy layer enforcing tenant ownership, selected account scoping, read-only capability write guards, immutable snapshots, SHA-256 payload digests, 15-min server-side TTL, and anti-replay locks across Gmail & Zoho Mail.
-- **Zero-PII Telemetry, Calm Streaming & Automated WCAG 2.1 AA Gate:** `X-Request-Id` correlation headers, standardized 6-category `UiError` handling, plain-language SSE `event: step` labels, `@axe-core/playwright` passing **26/26 scans** (0 violations), and `npm run check:docs` CI validation.
+- **Zero-PII Telemetry, Calm Streaming & Automated WCAG 2.1 AA Gate:** `X-Request-Id` correlation headers, standardized 6-category `UiError` handling, plain-language SSE `event: step` labels, `@axe-core/playwright` passing **28/28 scans** (0 violations), and `npm run check:docs` CI validation.
 - **Pending Approvals Strip in Drafts:** Surfaces pending approvals, failed operations, and reconnect alerts right at the top of **Drafts** while keeping Haven v4.0's 5-tab navigation intact.
 
 ### Before (`v3.2.1`) → After (`v4.0.0`)
@@ -166,7 +173,7 @@ Under **Schedule** (`routine.save` / `routine.runNow` / `routine.delete`), autom
 
 ## UI/UX & Screenshots
 
-WorkEnvoy **`v4.6.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
+WorkEnvoy **`v4.7.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
 
 ### Desktop Gallery (`1440×900` — Haven v4.0)
 
@@ -355,8 +362,8 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 WorkEnvoy offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v4.6.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.6.0), `versionCode 21`):**
-   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.6.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+1. **Android APK ([`v4.7.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.7.0), `versionCode 22`):**
+   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v4.7.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
    - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`ORBITDESK_APP_LINK_HOST`**) alongside `orbitdesk://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
    - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `ORBITDESK_KEYSTORE_PASSWORD`, `ORBITDESK_KEY_ALIAS`, `ORBITDESK_KEY_PASSWORD` (plus optional repository variable **`ORBITDESK_APP_LINK_HOST`** for verified App Links).
    - *Note:* Web Push notifications are **not** supported inside the Android APK WebView — use the installed PWA for push alerts.
@@ -372,10 +379,10 @@ Verified on `v4.5.0` (commit `ca45e09`):
 ```sh
 npm run check:docs   # PASS — 7 docs verified, 0 broken links, 0 mojibake, 22/22 RPCs documented
 npm run typecheck    # PASS — 0 errors
-npm test             # PASS — 55/55 files, 549/549 Vitest tests
+npm test             # PASS — 56/56 files, 558/558 Vitest tests
 npm run build        # PASS — Apps Script + web bundle (0 secret/edge/demo leaks)
 npm run build:edge   # PASS — dist/edge/worker.mjs (1509.6 KiB raw / 384.9 KiB gzipped)
-npm run test:browser # PASS — 12/12 specs, 70/70 Playwright tests (incl. 26/26 axe-core WCAG AA scans)
+npm run test:browser # PASS — 13/13 specs, 71/71 Playwright tests (incl. 28/28 axe-core WCAG AA scans)
 ```
 
 ---

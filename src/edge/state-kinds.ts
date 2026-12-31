@@ -1,5 +1,9 @@
 import { ROUTINES_KIND } from './routines.js';
 import {
+  MEMORY_FACTS_KIND,
+  MEMORY_PROFILES_KIND,
+} from '../shared/memory.js';
+import {
   AI_USAGE_BUDGET_KIND,
   AI_USAGE_DAILY_KIND,
   AI_USAGE_META_KIND,
@@ -25,6 +29,8 @@ export const ALL_STATE_KINDS: readonly string[] = [
   'sources',
   'category_rules',
   ROUTINES_KIND,
+  MEMORY_PROFILES_KIND,
+  MEMORY_FACTS_KIND,
   AI_USAGE_DAILY_KIND,
   AI_USAGE_MONTHLY_KIND,
   AI_USAGE_WEEKLY_KIND,
@@ -45,6 +51,8 @@ export const AGENT_STREAM_KINDS: readonly string[] = [
   'sources',
   'category_rules',
   ROUTINES_KIND,
+  MEMORY_PROFILES_KIND,
+  MEMORY_FACTS_KIND,
   PENDING_ACTIONS_KIND,
   AI_USAGE_DAILY_KIND,
   AI_USAGE_MONTHLY_KIND,
@@ -76,6 +84,12 @@ export const SESSION_ONLY_RPC_COMMANDS = new Set([
   'routine.save',
   'routine.delete',
   'routine.runNow',
+  'memory.toggle',
+  'memory.profile.save',
+  'memory.profile.clear',
+  'memory.fact.add',
+  'memory.fact.delete',
+  'memory.clear_all',
 ]);
 
 // Read-only RPCs that return a scoped `value` without `state`, preserving P3
@@ -85,7 +99,14 @@ export const LIGHTWEIGHT_NO_STATE_RPC_COMMANDS = new Set(['routine.list', 'ai.us
 export function kindsForRpcCommand(cmdType: string): readonly string[] | null {
   switch (cmdType) {
     case 'draft.send':
-      return ['drafts', 'edge_connections', 'connections', 'activity', 'settings'];
+      return ['drafts', 'edge_connections', 'connections', 'activity', 'settings', MEMORY_PROFILES_KIND, MEMORY_FACTS_KIND];
+    case 'memory.toggle':
+    case 'memory.profile.save':
+    case 'memory.profile.clear':
+    case 'memory.fact.add':
+    case 'memory.fact.delete':
+    case 'memory.clear_all':
+      return ['settings', MEMORY_PROFILES_KIND, MEMORY_FACTS_KIND, 'edge_connections', 'connections', 'activity'];
     case 'ai.key.save':
     case 'ai.key.remove':
       return ['settings', 'activity'];

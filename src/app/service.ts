@@ -14,6 +14,7 @@ import {DEFAULT_GEMINI_MODEL} from '../ai/gemini.js';
 import {OrbitDeskAgent,extractActionableItems,scrubSecrets,type AgentRunResult} from '../ai/agent.js';
 import {AiProposalService} from '../ai/proposals.js';
 import {sourceKey} from '../tasks/correlate.js';
+import {addMemoryFact,buildMemoryState,clearAllMemory,clearMemoryProfile,deleteMemoryFact,normalizeMemoryScope,saveMemoryProfile} from '../shared/memory.js';
 import type {OAuthBroker} from '../accounts/oauth.js';
 import type {CalendarPort} from '../providers/google-calendar.js';
 
@@ -88,7 +89,8 @@ const settings=z.object({
  aiProvider:aiProviderSchema.optional(),
  aiModel:z.string().regex(aiModelPattern).optional(),
  aiBillingTier:z.enum(['free','byok_payg']).optional(),
- aiAutoExtract:z.boolean().optional()
+ aiAutoExtract:z.boolean().optional(),
+ memoryEnabled:z.boolean().optional()
 }).strict();
 const envelope=z.object({type:z.string().max(60),requestId,payload:z.record(z.string(),z.unknown())}).strict();
 const commandSchemas:Record<string,z.ZodType>={
@@ -116,7 +118,13 @@ const commandSchemas:Record<string,z.ZodType>={
  'category.train':z.object({phrase:z.string().min(2).max(100),category:z.enum(['assignment','book_return','exam','interview','meeting','other'])}).strict(),
  'export.create':z.object({}).strict(),
  'import.preview':z.object({bundle:z.unknown()}).strict(),
- 'import.apply':z.object({previewId:recordId}).strict()
+ 'import.apply':z.object({previewId:recordId}).strict(),
+ 'memory.toggle':z.object({enabled:z.boolean()}).strict(),
+ 'memory.profile.save':z.object({scope:z.string().max(150),profile:z.record(z.string(),z.unknown()).optional(),label:z.string().max(120).optional(),identity:z.string().max(600).optional(),writingVoice:z.string().max(600).optional(),keyPeople:z.union([z.array(z.string().max(200)).max(20),z.string().max(2000)]).optional(),activeProjects:z.union([z.array(z.string().max(200)).max(20),z.string().max(2000)]).optional(),preferences:z.union([z.array(z.string().max(200)).max(20),z.string().max(2000)]).optional(),notes:z.string().max(1200).optional()}).strict(),
+ 'memory.profile.clear':z.object({scope:z.string().max(150)}).strict(),
+ 'memory.fact.add':z.object({scope:z.string().max(150).optional(),fact:z.string().min(1).max(300),tags:z.union([z.array(z.string().max(40)).max(12),z.string().max(300)]).optional()}).strict(),
+ 'memory.fact.delete':z.object({id:recordId}).strict(),
+ 'memory.clear_all':z.object({confirm:z.boolean()}).strict()
 };
 const labels:Record<string,string>={
  'rpc':'Request','state.get':'Workspace opened','sync.now':'Manual sync','scheduledSync':'Scheduled import',
@@ -125,7 +133,8 @@ const labels:Record<string,string>={
  'draft.create':'Reply draft created','draft.save':'Reply draft saved','draft.send':'Reply send','draft.rephrase':'AI rephrase proposed',
  'account.connect':'Google authorization started','account.pause':'Account pause changed','account.disconnect':'Account disconnected',
  'route.save':'Routing rule saved','route.preview':'Route previewed','settings.save':'Settings saved',
- 'export.create':'Workspace exported','import.preview':'Import preview created','import.apply':'Reviewed import applied'
+ 'export.create':'Workspace exported','import.preview':'Import preview created','import.apply':'Reviewed import applied',
+ 'memory.toggle':'Memory preference updated','memory.profile.save':'Memory profile saved','memory.profile.clear':'Memory profile cleared','memory.fact.add':'Memory fact saved','memory.fact.delete':'Memory fact deleted','memory.clear_all':'Personal memory cleared'
 };
 // Policy/validation/conflict rejections are 'blocked'; everything else is an operational 'error'.
 const blockedCodes=new Set(['UNAUTHORIZED','INVALID_INPUT','INVALID_RECORD','INVALID_SOURCE','INVALID_DUE','INVALID_ROUTE','INVALID_IMPORT','INVALID_CAPABILITY','INVALID_EMAIL','INVALID_WORKFLOW','INVALID_CALLBACK','INVALID_HEADER','INVALID_CURSOR','NOT_FOUND','VERSION_CONFLICT','REMOTE_CONFLICT','DRAFT_LOCKED','SEND_INSTRUCTION_REQUIRED','USER_CONTENT_REQUIRED','REVIEW_REQUIRED','IDEMPOTENCY_CONFLICT','REQUEST_CONFLICT','STALE_PREVIEW','OFFICIAL_DUE_READ_ONLY','WRONG_IDENTITY','ACCOUNT_MISMATCH','WRONG_CALLBACK','STALE_CALLBACK','EXPIRED_CALLBACK','MANUAL_CONNECTION_REQUIRED','NO_CONNECTION','MISSING_PERMISSION','LINK_LIMIT','EXPORT_LIMIT','IMPORT_LIMIT','SYNC_CONTRACT','INVALID_BUDGET','UNKNOWN_COMMAND','AI_DISABLED','AI_UNCONFIGURED','AI_RATE_LIMITED','CALENDAR_UNWRITABLE']);
@@ -215,7 +224,8 @@ export class AppService {
   // storage probe that fails, ...) marks the workspace setup-required and not ready.
   const storageReady=setupRequired.length===0;
   const categoryRules=this.tasks.listCategoryRules();
-  return {app:{mode:this.deps.mode??'live',owner:this.deps.owner,storageReady,aiConfigured,setupRequired,ai},settings,accounts,calendars,tasks,conversations,messages,drafts,routes,activity,sources,categoryRules};
+  const memory=buildMemoryState(store,settings);
+  return {app:{mode:this.deps.mode??'live',owner:this.deps.owner,storageReady,aiConfigured,setupRequired,ai},settings,accounts,calendars,tasks,conversations,messages,drafts,routes,activity,sources,categoryRules,memory};
  }
 
  // Read-only health projection: each account's lastSync comes from the
@@ -311,6 +321,37 @@ export class AppService {
    case 'import.apply':{
     const applied=this.exports.apply(p.previewId as string);
     return {value:applied,activity:activity('Reviewed import applied ('+applied.count+' records; automation and AI stay off)')};
+   }
+   case 'memory.toggle':{
+    const enabled=Boolean(p.enabled);
+    const row=this.deps.store.get<Settings>('settings','owner');
+    const current=this.readSettings();
+    this.deps.store.put<Settings>('settings','owner',{...current,memoryEnabled:enabled},row?.version??null);
+    return {value:{enabled},activity:activity(enabled?'Personal memory enabled':'Personal memory paused')};
+   }
+   case 'memory.profile.save':{
+    const scope=normalizeMemoryScope(p.scope);
+    const profileInput=p.profile&&typeof p.profile==='object'&&!Array.isArray(p.profile)?p.profile as Record<string,unknown>:p;
+    const saved=saveMemoryProfile(this.deps.store,scope,profileInput,this.deps.clock,typeof p.label==='string'?p.label:undefined);
+    return {value:saved,activity:activity('Saved memory profile for '+(saved.label||saved.scope))};
+   }
+   case 'memory.profile.clear':{
+    const scope=normalizeMemoryScope(p.scope);
+    const cleared=clearMemoryProfile(this.deps.store,scope);
+    return {value:{scope,cleared},activity:activity(cleared?'Cleared memory profile for '+scope:'No saved profile for '+scope)};
+   }
+   case 'memory.fact.add':{
+    const added=addMemoryFact(this.deps.store,{scope:p.scope,fact:p.fact,tags:p.tags,source:'manual'},this.deps.clock,this.deps.ids);
+    return {value:added,activity:activity('Added memory fact')};
+   }
+   case 'memory.fact.delete':{
+    const deleted=deleteMemoryFact(this.deps.store,p.id as string);
+    return {value:{id:p.id,deleted},activity:activity(deleted?'Deleted memory fact':'Memory fact not found')};
+   }
+   case 'memory.clear_all':{
+    if(p.confirm!==true)throw new AppError('CONFIRMATION_REQUIRED','Explicit confirmation is required to clear all memory.');
+    const cleared=clearAllMemory(this.deps.store);
+    return {value:cleared,activity:activity('Cleared all personal memory')};
    }
    default:throw new AppError('UNKNOWN_COMMAND','This command is not supported');
   }
@@ -659,6 +700,7 @@ export class AppService {
   for(const [connection,decision] of Object.entries(input.accountDefaults))accountDefaults[connection]=normalizeDecision(decision);
   const remindersCalendar=input.remindersCalendar?{connectionId:input.remindersCalendar.connectionId,calendarId:input.remindersCalendar.calendarId}:null;
   const row=this.deps.store.get<Settings>('settings','owner');
+  const memoryEnabled=input.memoryEnabled!==undefined?input.memoryEnabled:row?.data.memoryEnabled;
   const next:Settings={
    timeZone:input.timeZone,
    automationEnabled:input.automationEnabled,
@@ -670,7 +712,8 @@ export class AppService {
    ...(input.aiProvider!==undefined?{aiProvider:input.aiProvider}:{}),
    ...(input.aiModel!==undefined?{aiModel:input.aiModel}:{}),
    ...(input.aiBillingTier!==undefined?{aiBillingTier:input.aiBillingTier}:{}),
-   ...(input.aiAutoExtract!==undefined?{aiAutoExtract:input.aiAutoExtract}:{})
+   ...(input.aiAutoExtract!==undefined?{aiAutoExtract:input.aiAutoExtract}:{}),
+   ...(memoryEnabled!==undefined?{memoryEnabled}:{})
   };
   const saved=this.deps.store.put('settings','owner',next,row?.version??null);
   return saved.data;
@@ -684,6 +727,7 @@ export class AppService {
   const aiBillingTier:AiBillingTier|undefined=data.aiBillingTier==='free'||data.aiBillingTier==='byok_payg'?data.aiBillingTier:undefined;
   const aiModel=typeof data.aiModel==='string'&&aiModelPattern.test(data.aiModel)?data.aiModel:undefined;
   const aiAutoExtract=typeof data.aiAutoExtract==='boolean'?data.aiAutoExtract:undefined;
+  const memoryEnabled=typeof data.memoryEnabled==='boolean'?data.memoryEnabled:undefined;
   return {
    timeZone:typeof data.timeZone==='string'&&data.timeZone?data.timeZone:'Asia/Kolkata',
    automationEnabled:data.automationEnabled===true,
@@ -695,7 +739,8 @@ export class AppService {
    ...(aiProvider?{aiProvider}:{}),
    ...(aiModel?{aiModel}:{}),
    ...(aiBillingTier?{aiBillingTier}:{}),
-   ...(aiAutoExtract!==undefined?{aiAutoExtract}:{})
+   ...(aiAutoExtract!==undefined?{aiAutoExtract}:{}),
+   ...(memoryEnabled!==undefined?{memoryEnabled}:{})
   };
  }
 

@@ -38,7 +38,8 @@
 // (scripts/build.mjs bundles only src/app/entrypoints.ts and src/ui/main.ts;
 // this module is bundled only by the local demo server).
 import {createHash,randomUUID} from 'node:crypto';
-import {AppError,type AgentMeta,type AgentPendingAction,type AgentToolTrace,type AiBillingTier,type AiProviderId,type AiStatus,type CalendarView,type Capability,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type RecordRow,type RpcResponse,type SecretStore,type Settings,type SourceItem,type Task,type UiState} from '../shared/contracts.js';
+import {AppError,type AgentMeta,type AgentPendingAction,type AgentToolTrace,type AiBillingTier,type AiProviderId,type AiStatus,type CalendarView,type Capability,type Clock,type Codec,type ConnectionView,type Due,type HttpPort,type Ids,type MemoryFact,type MemoryProfile,type MemoryState,type RecordRow,type RpcResponse,type SecretStore,type Settings,type SourceItem,type Task,type UiState} from '../shared/contracts.js';
+import {MEMORY_FACTS_KIND,MEMORY_PROFILES_KIND} from '../shared/memory.js';
 import {OAuthBroker,scopesFor} from '../accounts/oauth.js';
 import {MemoryRecordStore} from '../storage/record-store.js';
 import {sourceKey} from '../tasks/correlate.js';
@@ -205,6 +206,7 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
  const aiBillingTier:AiBillingTier|undefined=rawSettings.aiBillingTier==='free'||rawSettings.aiBillingTier==='byok_payg'?rawSettings.aiBillingTier:undefined;
  const aiModel=typeof rawSettings.aiModel==='string'&&AI_MODEL_PATTERN.test(rawSettings.aiModel)?rawSettings.aiModel:undefined;
  const aiAutoExtract=typeof rawSettings.aiAutoExtract==='boolean'?rawSettings.aiAutoExtract:undefined;
+ const memoryEnabled=typeof rawSettings.memoryEnabled==='boolean'?rawSettings.memoryEnabled:undefined;
  const settings:Settings={
   timeZone:text(rawSettings.timeZone,'Asia/Kolkata'),
   automationEnabled:rawSettings.automationEnabled===true,
@@ -216,7 +218,8 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
   ...(aiProvider?{aiProvider}:{}),
   ...(aiModel?{aiModel}:{}),
   ...(aiBillingTier?{aiBillingTier}:{}),
-  ...(aiAutoExtract!==undefined?{aiAutoExtract}:{})
+  ...(aiAutoExtract!==undefined?{aiAutoExtract}:{}),
+  ...(memoryEnabled!==undefined?{memoryEnabled}:{})
  };
  rows.push({kind:'settings',id:'owner',version:1,updatedAt:at,data:settings as unknown as Record<string,unknown>});
  // conversations
@@ -284,6 +287,26 @@ function translateState(state:Record<string,unknown>,clock:Clock,ids:Ids):{rows:
   const id=rowId(entry.id,'activity['+index+']',()=>'test-activity-'+index);
   rows.push({kind:'activity',id,version:1,updatedAt:at,data:{kind:text(entry.kind,'test'),message:text(entry.message,'(sample)'),status:['success','pending','blocked','unknown','error'].includes(entry.status as string)?entry.status:'success',at:text(entry.at,at)}});
  });
+ // memory (optional seeded profiles & facts)
+ if(state.memory&&typeof state.memory==='object'&&!Array.isArray(state.memory)){
+  const mem=state.memory as Partial<MemoryState>;
+  if(Array.isArray(mem.profiles)){
+   for(const rawProfile of mem.profiles){
+    if(!rawProfile||typeof rawProfile!=='object')continue;
+    const p=rawProfile as Partial<MemoryProfile>;
+    if(typeof p.scope!=='string'||!p.scope)continue;
+    rows.push({kind:MEMORY_PROFILES_KIND,id:p.scope,version:1,updatedAt:text(p.updatedAt,at),data:{...p,scope:p.scope,identity:text(p.identity,''),writingVoice:text(p.writingVoice,''),keyPeople:Array.isArray(p.keyPeople)?p.keyPeople:[],activeProjects:Array.isArray(p.activeProjects)?p.activeProjects:[],preferences:Array.isArray(p.preferences)?p.preferences:[],notes:text(p.notes,''),source:p.source==='auto'||p.source==='mixed'||p.source==='manual'?p.source:'manual',updatedAt:text(p.updatedAt,at)}});
+   }
+  }
+  if(Array.isArray(mem.facts)){
+   mem.facts.forEach((rawFact,idx)=>{
+    if(!rawFact||typeof rawFact!=='object')return;
+    const f=rawFact as Partial<MemoryFact>;
+    const id=rowId(f.id,'memory.facts['+idx+']',()=>'mem-sample-'+idx);
+    rows.push({kind:MEMORY_FACTS_KIND,id,version:1,updatedAt:text(f.updatedAt,at),data:{id,scope:text(f.scope,'global'),fact:text(f.fact,''),tags:Array.isArray(f.tags)?f.tags:[],source:f.source==='chat'||f.source==='draft_edit'||f.source==='manual'?f.source:'manual',createdAt:text(f.createdAt,at),updatedAt:text(f.updatedAt,at)}});
+   });
+  }
+ }
  return {rows,connections};
 }
 
@@ -315,7 +338,19 @@ function defaultDemoState(clock:Clock):UiState {
   sources:[
    {connectionId:'demo-personal',id:'mail-1',type:'gmail',title:'Project catch-up (sample)',text:'Could you share a short update on the launch plan this week?',receivedAt:at,updatedAt:at,sender:'colleague@example.test',threadId:'thread-1',rfcMessageId:'<rfc-demo-mail-1@demo.orbitdesk.local>'},
    {connectionId:'demo-school',id:'cw-1',type:'classroom',title:'Circuits problem set (sample)',text:'Published coursework. Due time has not been supplied.',receivedAt:at,updatedAt:at,courseId:'course-demo',courseworkId:'cw-1',officialDue:{kind:'unknown'},submissionState:'published'}
-  ]
+  ],
+  memory:{
+   enabled:true,
+   profiles:[
+    {scope:'global',label:'Global',identity:'Engineering student & builder (sample)',writingVoice:'Concise, direct, and polite. Skip filler intros; use bullet points for action items.',keyPeople:['Alex (project lead)'],activeProjects:['WorkEnvoy launch'],preferences:['Lead with bottom-line summary before details','Always confirm dates and timezones in Asia/Kolkata'],notes:'Sample global profile — edit or clear anytime.',source:'manual',updatedAt:at},
+    {scope:'demo-school',label:'Education (sample)',identity:'Undergraduate student (sample)',writingVoice:'Respectful academic tone. Address faculty formally and sign off with "Best regards,".',keyPeople:['Prof. Rao (Circuits)'],activeProjects:['Circuits Lab'],preferences:['Keep emails under 5 sentences'],notes:'Classroom stays strictly read-only.',source:'manual',updatedAt:at}
+   ],
+   facts:[
+    {id:'mem-sample-1',scope:'global',fact:'Prefers short morning briefing summaries with deadlines sorted earliest first (sample).',tags:['briefing','style'],source:'manual',createdAt:at,updatedAt:at},
+    {id:'mem-sample-2',scope:'demo-personal',fact:'Uses casual, warm sign-off "Cheers," for teammate catch-ups (sample).',tags:['email','voice'],source:'draft_edit',createdAt:at,updatedAt:at},
+    {id:'mem-sample-3',scope:'demo-school',fact:'Lab reports are submitted via the LMS portal, not emailed (sample).',tags:['circuits','lab'],source:'chat',createdAt:at,updatedAt:at}
+   ]
+  }
  };
 }
 

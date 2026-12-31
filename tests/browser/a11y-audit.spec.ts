@@ -403,6 +403,11 @@ for (const theme of ['light', 'dark'] as const) {
     for (const view of VIEWS) {
       await navigateDesktop(page, view);
       allSevere.push(...(await scanSevereA11y(page, `desktop-1440-${theme}-${view}`)));
+      if (view === 'Settings') {
+        await page.getByRole('tab', { name: 'Memory', exact: true }).click();
+        await expect(page.getByTestId('memory-scope-bar')).toBeVisible();
+        allSevere.push(...(await scanSevereA11y(page, `desktop-1440-${theme}-Settings-Memory`)));
+      }
     }
     expect(
       allSevere,

@@ -24,6 +24,7 @@ import {
   type AiTurnResponse,
 } from '../../ai/provider.js';
 import { TaskService } from '../../tasks/task-service.js';
+import { buildMemoryPromptBlock } from '../../shared/memory.js';
 import { RoutingService } from '../../routing/rules.js';
 import { safeHttpsLink, type CalendarTime } from '../../providers/google-calendar.js';
 import { REMOTE_TOOLS } from '../../mcp/remote.js';
@@ -271,8 +272,21 @@ export async function runEdgeAgentCommand(
     .map(m => ({ role: m.role, content: m.text, ...(m.toolTraces ? { toolTraces: m.toolTraces } : {}) }));
   const compacted = compactConversationMessages(allConvMsgs, { keepRecent: 12 });
 
+  const accountLabels = new Map<string, string>();
+  for (const conn of activeConnections) {
+    accountLabels.set(conn.id, conn.label || conn.email);
+  }
+  const memoryPromptBlock = buildMemoryPromptBlock(store, {
+    enabled: settings.memoryEnabled !== false,
+    allowedConnectionIds,
+    accountLabels,
+    userQuery: text,
+    nowMs: clock.now(),
+  });
+
   const history: AiMessage[] = [
     { role: 'system', content: EDGE_AGENT_SYSTEM_PROMPT },
+    ...(memoryPromptBlock ? [{ role: 'system' as const, content: memoryPromptBlock }] : []),
     ...(readOnlyExternal
       ? [
           {

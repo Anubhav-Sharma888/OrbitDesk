@@ -52,7 +52,7 @@ export type { EdgeWorkerOptions, ExecutionContextLike, ScheduledEventLike };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '4.6.0';
+const EDGE_VERSION = '4.7.0';
 
 async function buildSetupStatusSnapshot(
   effectiveEnv: EdgeEnv,
@@ -147,7 +147,7 @@ async function dispatchEdgeRequest(
 
   // Browser workspace RPC endpoint with Server-Timing & structured telemetry
   if (path === '/api/rpc' && method === 'POST') {
-    return handleApiRpc(request, effectiveEnv, options, telemetry);
+    return handleApiRpc(request, effectiveEnv, options, telemetry, ctx);
   }
 
   // SSE agent streaming endpoint (cookie or Bearer authenticated)
@@ -194,7 +194,7 @@ async function dispatchEdgeRequest(
 
   // Explicit human-only confirmed email send route (NOT reachable by MCP tokens)
   if (path === '/api/drafts/send' && method === 'POST') {
-    return handleConfirmedDraftSendRoute(request, effectiveEnv, options);
+    return handleConfirmedDraftSendRoute(request, effectiveEnv, options, ctx);
   }
 
   // Self-service full tenant wipe (strictly first-party human auth + explicit DELETE confirmation)

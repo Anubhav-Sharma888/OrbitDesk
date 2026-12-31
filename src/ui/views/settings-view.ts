@@ -42,6 +42,7 @@ import {
   buildApiKeyVaultPanel as renderApiKeyVaultPanel,
 } from './ai-usage-panel.js';
 import { renderSetupChecklistCard } from './setup-checklist.js';
+import { renderMemoryPanel } from './memory-panel.js';
 
 export interface SettingsViewContext {
   store: AppStore;
@@ -404,6 +405,7 @@ export function renderSettingsView(host: HTMLElement, ctx: SettingsViewContext):
   tabBar.setAttribute('aria-label', 'Settings sections');
   const tabDefs: { id: SettingsTab; label: string }[] = [
     { id: 'ai', label: 'AI & Keys' },
+    { id: 'memory', label: 'Memory' },
     { id: 'usage', label: 'Usage & Caps' },
     { id: 'workspace', label: 'Workspace' },
     { id: 'session', label: 'Session' },
@@ -777,6 +779,18 @@ export function renderSettingsView(host: HTMLElement, ctx: SettingsViewContext):
         aiCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     }
+    return;
+  }
+
+  if (settingsTab === 'memory') {
+    renderMemoryPanel(panelHost, {
+      store,
+      state: s,
+      isBusy: ctx.isBusy,
+      perform: ctx.perform,
+      onRerender: ctx.onRerender,
+      accountName: ctx.accountName,
+    });
     return;
   }
 

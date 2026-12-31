@@ -441,7 +441,7 @@ test('v301MobileWorkspaceTimezoneSubtabsAccountsAndSignInLegalLinks', async ({ p
   const tabTops = await page.evaluate(() =>
     Array.from(document.querySelectorAll('.settings-subtab')).map(el => Math.round(el.getBoundingClientRect().top))
   );
-  expect(tabTops.length).toBe(4);
+  expect(tabTops.length).toBe(5);
   expect(Math.max(...tabTops) - Math.min(...tabTops)).toBeLessThanOrEqual(2);
 
   // Workspace Display time zone vs Use device timezone gap is snug (no ~120dp blank gap)

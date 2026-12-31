@@ -203,9 +203,16 @@ Expired OAuth codes, revoked/expired tokens, pending states, and stale MCP sessi
 ### 12. Security Boundaries
 
 - **Per-Tenant Data & Cryptographic Isolation:** Every D1 SQL query scopes by `tenant_id`; every `tenant_secrets` entry binds `tenant_id\0key` as AES-GCM AAD.
-- **Human-Only Privilege Boundary:** Dynamic MCP Bearer tokens can never execute `SESSION_ONLY_RPC_COMMANDS` (`draft.send`, `agent.action.confirm`, `ai.key.*`, `ai.usage.budget.save`, `ai.usage.week.reset`, `ai.usage.alerts.dismiss`, `routine.save|delete|runNow`), `/api/drafts/send`, `/api/account`, or `/api/push/*`.
+- **Human-Only Privilege Boundary:** Dynamic MCP Bearer tokens can never execute `SESSION_ONLY_RPC_COMMANDS` (`draft.send`, `agent.action.confirm`, `ai.key.*`, `ai.usage.budget.save`, `ai.usage.week.reset`, `ai.usage.alerts.dismiss`, `routine.save|delete|runNow`, `memory.*`), `/api/drafts/send`, `/api/account`, or `/api/push/*`.
 - **Prompt-Injection Isolation:** External Gmail, Zoho, attachment, Classroom, and Calendar payloads are tagged `untrustedExternalData: true`, wrapped with boundary sanitization (`sanitizeUntrustedText` / `stripControlAndBoundaryMarkers`), isolated from inline binary forwarding (`attachedInline: false`), optionally distilled via a tool-less Quarantine Reader, and can never bypass confirmation gates.
 - **Transport, CSP & Secret Redaction:** Strict security headers (`HSTS`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, SHA-256 `script-src` CSP), SSRF allowlists for custom AI/Zoho/push URLs, and `scrubKey()` redaction on all errors and activity logs.
+
+### 13. 2-Tier Personal Memory & Cross-Chat Recall (`src/shared/memory.ts`, `src/edge/memory.ts`)
+
+- **Tier 1 — Living Profiles (`memory_profiles`):** One `global` profile plus one optional profile per connected account (`<connectionId>`), deterministically capped at `1,500` Markdown chars (`MAX_PROFILE_CHARS`) and exportable as `MEMORY.md` / JSON.
+- **Tier 2 — Episodic Recall Ledger (`memory_facts`):** Up to `100` timestamped 1-line facts per tenant (deduplicated by normalized text, FIFO-pruning oldest non-manual facts). Retrieved dynamically per chat by `(keyword/tag match weight * 3) + recencyBoost`, capped at top `5` facts / `800` chars.
+- **Strict Account Scoping:** `buildMemoryPromptBlock()` injects only `'global'` + active conversation `allowedConnectionIds` inside `<USER_MEMORY_PROFILE>` with an explicit boundary reminder that memory never overrides `SECURITY BOUNDARY` or authorizes unconfirmed writes.
+- **Anti-Poisoning Async Learning:** Background extraction via `ctx.waitUntil(...)` reads **strictly** from trusted `role: 'user'` messages (gated by `shouldExtractFromUserText()`) and explicit user draft edits (`source: 'draft_edit'`) — never from untrusted inbound email/Doc/Classroom tool outputs. Fully controllable in Settings → **Memory** (`src/ui/views/memory-panel.ts`).
 
 ---
 

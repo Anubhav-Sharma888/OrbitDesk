@@ -32,8 +32,17 @@ import {
   formatServerTiming,
   nowClock,
   readJsonLimited,
+  readSettingsFromStore,
   type EdgeWorkerOptions,
+  type ExecutionContextLike,
 } from '../runtime.js';
+import { loadTenantAiKeyMap } from '../ai-keys.js';
+import { createEdgeSecretVault } from '../oauth21.js';
+import {
+  extractAndPersistDraftStyleMemory,
+  MEMORY_FACTS_KIND,
+  MEMORY_PROFILES_KIND,
+} from '../memory.js';
 import { kindsForRpcCommand } from '../state-kinds.js';
 import { jsonResp } from './static.js';
 import type { EdgeEnv, TenantContext } from '../types.js';
@@ -247,7 +256,8 @@ export async function executeConfirmedDraftSend(
 export async function handleConfirmedDraftSendRoute(
   request: Request,
   env: EdgeEnv,
-  options: EdgeWorkerOptions
+  options: EdgeWorkerOptions,
+  ctx?: ExecutionContextLike
 ): Promise<Response> {
   const nowFn = options.now ?? Date.now;
   const clock = nowClock(nowFn);
@@ -312,6 +322,8 @@ export async function handleConfirmedDraftSendRoute(
   const appStart = performance.now();
 
   try {
+    const draftIdForMemory = typeof body.id === 'string' ? body.id : '';
+    const preSendDraft = draftIdForMemory ? store.get<ReplyDraft>('drafts', draftIdForMemory)?.data : undefined;
     const value = await executeConfirmedDraftSend(
       env,
       store,
@@ -323,6 +335,49 @@ export async function handleConfirmedDraftSendRoute(
     );
     const appMs = performance.now() - appStart;
     const flushMs = store.isDirty() ? (await store.flush()).flushMs : 0;
+    const sendSettings = readSettingsFromStore(store);
+    if (
+      ctx?.waitUntil &&
+      preSendDraft &&
+      sendSettings.memoryEnabled !== false &&
+      (preSendDraft.rephrased || preSendDraft.userContent.trim() !== preSendDraft.body.trim())
+    ) {
+      const accountLabel = store.get<ConnectionView>('edge_connections', preSendDraft.connectionId)?.data.label;
+      const learnJob = (async () => {
+        const freshStore = await EdgeD1Store.loadKinds(
+          env.DB,
+          cookieTenant.tenantId,
+          [
+            'settings',
+            MEMORY_PROFILES_KIND,
+            MEMORY_FACTS_KIND,
+            'ai_usage_daily',
+            'ai_usage_monthly',
+            'ai_usage_weekly',
+            'ai_usage_budget',
+            'ai_usage_meta',
+          ],
+          clock
+        );
+        const tenantAiKeys = env.ORBITDESK_MASTER_KEY?.trim()
+          ? await loadTenantAiKeyMap(createEdgeSecretVault(env, cookieTenant.tenantId, clock)).catch(() => ({}))
+          : {};
+        await extractAndPersistDraftStyleMemory({
+          env,
+          store: freshStore,
+          tenant: cookieTenant,
+          tenantAiKeys,
+          clock,
+          ids,
+          options,
+          connectionId: preSendDraft.connectionId,
+          accountLabel,
+          originalBody: preSendDraft.userContent,
+          finalBody: preSendDraft.body,
+        });
+      })().catch(() => {});
+      ctx.waitUntil(learnJob);
+    }
     return jsonResp({ ok: true, value }, 200, {
       'server-timing': formatServerTiming(loadMs, appMs, flushMs),
     });
