@@ -350,7 +350,7 @@ async function handleDeleteAllData(ctx: SettingsViewContext): Promise<void> {
       credentials: 'same-origin',
       headers: buildEdgeAuthHeaders({
         'content-type': 'application/json',
-        'X-WorkEnvoy-Confirm': 'DELETE',
+        'X-OrbitDesk-Confirm': 'DELETE',
       }),
       body: JSON.stringify({ confirm: 'DELETE' }),
     });
