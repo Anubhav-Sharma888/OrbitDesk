@@ -1,4 +1,4 @@
-// OrbitDesk v4.4.0 — Extracted Edge RPC Routes & State Projection.
+// WorkEnvoy v4.4.0 — Extracted Edge RPC Routes & State Projection.
 // Enforces centralized authorization policies, hardened approval lifecycle transitions,
 // rate limiting, Server-Timing, and zero-PII structured telemetry.
 
@@ -266,7 +266,7 @@ export async function handleApiRpc(
         ok: false,
         error: {
           code: 'UNAUTHENTICATED',
-          message: 'Sign in with Google at /oauth/login to open your OrbitDesk workspace.',
+          message: 'Sign in with Google at /oauth/login to open your WorkEnvoy workspace.',
         },
       },
       401
@@ -375,7 +375,7 @@ export async function handleApiRpc(
 
   let vault: EdgeSecretVault | null = null;
   let tenantAiKeys: TenantAiKeyMap = {};
-  if (env.ORBITDESK_MASTER_KEY?.trim()) {
+  if (env.WORKENVOY_MASTER_KEY?.trim()) {
     vault = createEdgeSecretVault(env, auth.tenant.tenantId, clock);
     tenantAiKeys = await loadTenantAiKeyMap(vault);
     rec.setAiKeys(tenantAiKeys);
@@ -1371,7 +1371,7 @@ export async function handleApiRpc(
             end: { dateTime: endIso, timeZone: calSettings.timeZone },
             extendedProperties: {
               private: {
-                orbitdesk: 'v1',
+                workenvoy: 'v1',
                 taskId: task.id,
                 routeKey,
               },

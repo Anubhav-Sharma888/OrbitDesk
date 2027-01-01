@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generates an ES256 (P-256) VAPID keypair for ₹0 Web Push notifications on OrbitDesk Edge.
+// Generates an ES256 (P-256) VAPID keypair for ₹0 Web Push notifications on WorkEnvoy Edge.
 // Usage: node scripts/generate-vapid.mjs [--json]
 import { generateKeyPairSync } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -26,7 +26,7 @@ if (isMain) {
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify(pair, null, 2));
   } else {
-    console.log('# OrbitDesk Web Push VAPID Keys (ES256 / P-256)');
+    console.log('# WorkEnvoy Web Push VAPID Keys (ES256 / P-256)');
     console.log('# Keep VAPID_PRIVATE_KEY secret! Upload via Cloudflare Wrangler Secrets:\n');
     console.log(`VAPID_PUBLIC_KEY=${pair.publicKey}`);
     console.log(`VAPID_PRIVATE_KEY=${pair.privateKey}\n`);

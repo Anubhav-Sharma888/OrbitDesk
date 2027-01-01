@@ -63,15 +63,15 @@ describe('scripts/setup.mjs pure helpers', () => {
     const template = readFileSync(WRANGLER_TEMPLATE, 'utf8');
     const rendered = setupMod.renderWranglerConfig(template, {
       databaseId: '11111111-2222-3333-4444-555555555555',
-      baseUrl: 'https://orbitdesk-edge.alice.workers.dev///',
+      baseUrl: 'https://workenvoy-edge.alice.workers.dev///',
       mode: 'self_hosted',
       ownerEmail: 'alice@example.com',
       geminiFreePlanConfirmed: true,
     });
 
     expect(rendered).toContain('database_id = "11111111-2222-3333-4444-555555555555"');
-    expect(rendered).toContain('ORBITDESK_MODE = "self_hosted"');
-    expect(rendered).toContain('ORBITDESK_BASE_URL = "https://orbitdesk-edge.alice.workers.dev"');
+    expect(rendered).toContain('WORKENVOY_MODE = "self_hosted"');
+    expect(rendered).toContain('WORKENVOY_BASE_URL = "https://workenvoy-edge.alice.workers.dev"');
     expect(rendered).toContain('OWNER_EMAIL = "alice@example.com"');
     expect(rendered).toContain('GEMINI_FREE_PLAN_CONFIRMED = "true"');
     expect(rendered).not.toContain('REPLACE_WITH_YOUR_D1_DATABASE_ID');
@@ -83,12 +83,12 @@ describe('scripts/setup.mjs pure helpers', () => {
     const template = readFileSync(WRANGLER_TEMPLATE, 'utf8');
     const rendered = setupMod.renderWranglerConfig(template, {
       databaseId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      baseUrl: 'https://orbitdesk-beta.example.workers.dev',
+      baseUrl: 'https://workenvoy-beta.example.workers.dev',
       mode: 'beta_multi_tenant',
       maxBetaTenants: 50,
     });
 
-    expect(rendered).toContain('ORBITDESK_MODE = "beta_multi_tenant"');
+    expect(rendered).toContain('WORKENVOY_MODE = "beta_multi_tenant"');
     expect(rendered).toContain('MAX_BETA_TENANTS = "50"');
     expect(rendered).toContain('# OWNER_EMAIL = "REPLACE_WITH_YOUR_EMAIL@example.com"');
   });
@@ -110,28 +110,28 @@ describe('scripts/setup.mjs pure helpers', () => {
 
     expect(() =>
       setupMod.renderWranglerConfig(template, {
-        databaseId: 'abc\nORBITDESK_MASTER_KEY = "oops"',
+        databaseId: 'abc\nWORKENVOY_MASTER_KEY = "oops"',
       })
     ).toThrow(/newline/i);
   });
 
   it('parseD1CreateOutput() parses Wrangler TOML, JSONC, and raw JSON outputs', () => {
     const tomlOutput = `
-✅ Successfully created DB 'orbitdesk-db' in region ENAM
+✅ Successfully created DB 'workenvoy-db' in region ENAM
 Created your new D1 database.
 
 [[d1_databases]]
 binding = "DB" # available in your Worker on env.DB
-database_name = "orbitdesk-db"
+database_name = "workenvoy-db"
 database_id = "12345678-1234-4321-abcd-1234567890ef"
 `;
     expect(setupMod.parseD1CreateOutput(tomlOutput)).toEqual({
       databaseId: '12345678-1234-4321-abcd-1234567890ef',
-      databaseName: 'orbitdesk-db',
+      databaseName: 'workenvoy-db',
     });
 
     const jsoncOutput = `
-✅ Successfully created DB 'orbitdesk-db' in region WNAM
+✅ Successfully created DB 'workenvoy-db' in region WNAM
 Created your new D1 database.
 
 {
@@ -139,7 +139,7 @@ Created your new D1 database.
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "orbitdesk-db",
+      "database_name": "workenvoy-db",
       "database_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     }
   ]
@@ -147,17 +147,17 @@ Created your new D1 database.
 `;
     expect(setupMod.parseD1CreateOutput(jsoncOutput)).toEqual({
       databaseId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      databaseName: 'orbitdesk-db',
+      databaseName: 'workenvoy-db',
     });
 
     const rawJsonOutput = JSON.stringify({
       uuid: '0f1e2d3c-4b5a-6789-abcd-ef0123456789',
-      name: 'orbitdesk-custom',
+      name: 'workenvoy-custom',
       created_at: '2026-04-01T00:00:00Z',
     });
     expect(setupMod.parseD1CreateOutput(rawJsonOutput)).toEqual({
       databaseId: '0f1e2d3c-4b5a-6789-abcd-ef0123456789',
-      databaseName: 'orbitdesk-custom',
+      databaseName: 'workenvoy-custom',
     });
 
     expect(setupMod.parseD1CreateOutput('database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"')).toBeNull();
@@ -173,7 +173,7 @@ Created your new D1 database.
       setupMod.parseWorkersSubdomain('Subdomain: \u001b[36mmy-org-123\u001b[0m')
     ).toBe('my-org-123');
     expect(
-      setupMod.parseWorkersSubdomain('Deployed to https://orbitdesk-edge.builder99.workers.dev')
+      setupMod.parseWorkersSubdomain('Deployed to https://workenvoy-edge.builder99.workers.dev')
     ).toBe('builder99');
     expect(setupMod.parseWorkersSubdomain('https://solo-dev.workers.dev')).toBe('solo-dev');
     expect(
@@ -182,10 +182,10 @@ Created your new D1 database.
 
     // Placeholders, missing info, or invalid input return null
     expect(
-      setupMod.parseWorkersSubdomain('https://orbitdesk-edge.<your-subdomain>.workers.dev')
+      setupMod.parseWorkersSubdomain('https://workenvoy-edge.<your-subdomain>.workers.dev')
     ).toBeNull();
     expect(
-      setupMod.parseWorkersSubdomain('https://orbitdesk-edge.REPLACE_WITH_SUBDOMAIN.workers.dev')
+      setupMod.parseWorkersSubdomain('https://workenvoy-edge.REPLACE_WITH_SUBDOMAIN.workers.dev')
     ).toBeNull();
     expect(
       setupMod.parseWorkersSubdomain('You are logged in with an OAuth Token, no subdomain shown.')
@@ -194,10 +194,10 @@ Created your new D1 database.
   });
 
   it('buildGcpChecklist() produces the exact Google OAuth callback URL, all 9 Workspace APIs, and Zoho note', () => {
-    const checklist = setupMod.buildGcpChecklist('https://orbitdesk-edge.alice.workers.dev/');
+    const checklist = setupMod.buildGcpChecklist('https://workenvoy-edge.alice.workers.dev/');
 
-    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/oauth/google/callback');
-    expect(checklist).toContain('Authorized JavaScript origin: https://orbitdesk-edge.alice.workers.dev');
+    expect(checklist).toContain('https://workenvoy-edge.alice.workers.dev/oauth/google/callback');
+    expect(checklist).toContain('Authorized JavaScript origin: https://workenvoy-edge.alice.workers.dev');
     expect(checklist).toContain('Core APIs (3');
     expect(checklist).toContain('Gmail API');
     expect(checklist).toContain('Google Calendar API');
@@ -209,14 +209,14 @@ Created your new D1 database.
     expect(checklist).toContain('Google Drive API');
     expect(checklist).toContain('Google Tasks API');
     expect(checklist).toContain('People API / Contacts');
-    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/oauth/zoho/callback');
+    expect(checklist).toContain('https://workenvoy-edge.alice.workers.dev/oauth/zoho/callback');
     expect(checklist).toContain('Testing');
     expect(checklist).toContain('Publish App');
     expect(checklist).toContain('7-Day Expiry');
     expect(checklist).toContain('In production');
     expect(checklist).toContain('Google Auth Platform -> Audience');
-    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/api/health');
-    expect(checklist).toContain('https://orbitdesk-edge.alice.workers.dev/mcp');
+    expect(checklist).toContain('https://workenvoy-edge.alice.workers.dev/api/health');
+    expect(checklist).toContain('https://workenvoy-edge.alice.workers.dev/mcp');
   });
 
   it('readPackageVersion() matches package.json dynamically', () => {
@@ -264,13 +264,13 @@ describe('scripts/setup.mjs CLI flags', () => {
     const stdout = runSetupCli([
       '--dry-run',
       '--worker-url',
-      'https://orbitdesk-edge.demo.workers.dev',
+      'https://workenvoy-edge.demo.workers.dev',
     ]);
 
     const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
-    expect(stdout).toContain(`[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan (v${pkg.version})`);
+    expect(stdout).toContain(`[dry-run] WorkEnvoy Edge 6-Step Self-Host Setup Plan (v${pkg.version})`);
     expect(stdout).toContain('1. Preflight check');
     expect(stdout).toContain('2. D1 database & config');
     expect(stdout).toContain('3. Apply SQL schema');
@@ -278,8 +278,8 @@ describe('scripts/setup.mjs CLI flags', () => {
     expect(stdout).toContain('5. Google OAuth, optional VAPID & secrets');
     expect(stdout).toContain('6. Build, deploy & verify');
     expect(stdout).toContain(`database_id = "${setupMod.REDACTED_D1_DATABASE_ID}"`);
-    expect(stdout).toContain('https://orbitdesk-edge.demo.workers.dev/oauth/google/callback');
-    expect(stdout).toContain('GET https://orbitdesk-edge.demo.workers.dev/api/health');
+    expect(stdout).toContain('https://workenvoy-edge.demo.workers.dev/oauth/google/callback');
+    expect(stdout).toContain('GET https://workenvoy-edge.demo.workers.dev/api/health');
     expect(stdout).toContain('VAPID_PUBLIC_KEY');
     expect(stdout).toContain('VAPID_PRIVATE_KEY');
     expect(stdout).toContain('VAPID_SUBJECT');

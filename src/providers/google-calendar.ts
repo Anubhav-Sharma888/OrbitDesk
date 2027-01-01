@@ -1,14 +1,14 @@
 import {AppError,type Destination,type CalendarView} from '../shared/contracts.js';
 import type {GoogleTransport} from './transport.js';
 export interface CalendarTime {date?:string;dateTime?:string;timeZone?:string}
-export interface CalendarOwnership {orbitdesk:'v1';taskId:string;routeKey:string}
+export interface CalendarOwnership {workenvoy:'v1';taskId:string;routeKey:string}
 export interface CalendarEvent {id:string;etag:string;summary?:string;description?:string;htmlLink?:string;start:CalendarTime;end:CalendarTime;status?:string;extendedProperties?:{private?:Record<string,string>};attendees?:unknown[];conferenceData?:unknown;recurrence?:unknown[];recurringEventId?:string}
 export interface ManagedCalendarEvent extends Omit<CalendarEvent,'etag'> {summary:string;description:string;extendedProperties:{private:CalendarOwnership & Record<string,string>}}
 export interface CalendarPort {listCalendars(connectionId:string):CalendarView[];get(destination:Destination,eventId:string):CalendarEvent|null;insert(destination:Destination,event:ManagedCalendarEvent):CalendarEvent;update(destination:Destination,event:ManagedCalendarEvent,etag:string):CalendarEvent;delete(destination:Destination,eventId:string,etag:string,ownership:CalendarOwnership):void;restore(destination:Destination,event:ManagedCalendarEvent,etag:string):CalendarEvent}
 function record(value:unknown):Record<string,unknown> {if(!value||typeof value!=='object'||Array.isArray(value))throw new AppError('MALFORMED_PROVIDER','Google returned invalid calendar data');return value as Record<string,unknown>}
 export function assertCalendarOwnership(event:CalendarEvent,ownership:CalendarOwnership):void {
  const actual=event.extendedProperties?.private;
- if(!actual||actual.orbitdesk!=='v1'||actual.taskId!==ownership.taskId||actual.routeKey!==ownership.routeKey)throw new AppError('FOREIGN_EVENT','A calendar event with this ID does not have verified OrbitDesk ownership');
+ if(!actual||actual.workenvoy!=='v1'||actual.taskId!==ownership.taskId||actual.routeKey!==ownership.routeKey)throw new AppError('FOREIGN_EVENT','A calendar event with this ID does not have verified WorkEnvoy ownership');
  if((event.attendees?.length??0)>0||event.conferenceData!=null||event.recurrence?.length||event.recurringEventId)throw new AppError('UNSUPPORTED_EVENT','This calendar event has guests, conferencing or recurrence and needs manual review');
  if(!event.etag||/[\r\n]/.test(event.etag))throw new AppError('MALFORMED_PROVIDER','Google did not supply an event version');
 }
@@ -33,10 +33,10 @@ function eventPath(destination:Destination,eventId?:string):string {
 }
 function payload(event:ManagedCalendarEvent):ManagedCalendarEvent {
  const ownership=event.extendedProperties?.private;
- if(!ownership||ownership.orbitdesk!=='v1'||!ownership.taskId||!ownership.routeKey)throw new AppError('INVALID_EVENT','Managed event ownership is required');
+ if(!ownership||ownership.workenvoy!=='v1'||!ownership.taskId||!ownership.routeKey)throw new AppError('INVALID_EVENT','Managed event ownership is required');
  if(event.attendees?.length||event.conferenceData!=null||event.recurrence?.length||event.recurringEventId)throw new AppError('UNSUPPORTED_EVENT','Calendar writes cannot add guests, conferencing or recurrence');
  // Whitelist every writable field. Source content never becomes provider options.
- return {id:event.id,summary:event.summary,description:event.description,start:{...event.start},end:{...event.end},extendedProperties:{private:{orbitdesk:'v1',taskId:ownership.taskId,routeKey:ownership.routeKey,...(ownership.sourceTimeUnspecified==='true'?{sourceTimeUnspecified:'true'}:{})}}};
+ return {id:event.id,summary:event.summary,description:event.description,start:{...event.start},end:{...event.end},extendedProperties:{private:{workenvoy:'v1',taskId:ownership.taskId,routeKey:ownership.routeKey,...(ownership.sourceTimeUnspecified==='true'?{sourceTimeUnspecified:'true'}:{})}}};
 }
 export class GoogleCalendar implements CalendarPort {
  constructor(private transport:Pick<GoogleTransport,'request'>){}
@@ -76,7 +76,7 @@ export class GoogleCalendar implements CalendarPort {
   if(result.id!==event.id)throw new AppError('NETWORK_UNCERTAIN','Google did not confirm the requested event');
   assertCalendarOwnership(result,body.extendedProperties.private);return result;
  }
- // Restore a trashed (status cancelled) OrbitDesk-owned event to active with
+ // Restore a trashed (status cancelled) WorkEnvoy-owned event to active with
  // the given content. Per the Calendar API reference, cancelled events on the
  // organizer's calendar expose their details so they can be restored
  // (undeleted); events.update replaces the whole resource, so the restore

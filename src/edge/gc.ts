@@ -6,7 +6,7 @@ export const CRON_TENANT_CURSOR_KEY = 'cron:tenant_cursor';
 export const DEFAULT_GC_LIMIT_PER_TABLE = 200;
 const MAX_GC_LIMIT_PER_TABLE = 1000;
 // Pre-registered first-party Android PKCE client must never be pruned by DCR GC.
-const PROTECTED_OAUTH_CLIENT_ID = 'orbitdesk-android';
+const PROTECTED_OAUTH_CLIENT_ID = 'workenvoy-android';
 
 export interface PruneExpiredEdgeRowsResult {
  oauthAuthCodes: number;
@@ -28,7 +28,7 @@ function readChanges(result: { meta?: { changes?: number } } | undefined): numbe
 /**
  * Deletes bounded batches of expired/consumed/revoked operational rows across
  * edge tables in a single D1 batch. Never deletes the `cron:tenant_cursor` row
- * or the first-party `orbitdesk-android` OAuth client.
+ * or the first-party `workenvoy-android` OAuth client.
  */
 export async function pruneExpiredEdgeRows(
  db: D1Database,

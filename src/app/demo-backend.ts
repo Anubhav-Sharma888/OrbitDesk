@@ -1,4 +1,4 @@
-// OrbitDesk local demo backend. This module wires the REAL application
+// WorkEnvoy local demo backend. This module wires the REAL application
 // service (createAppService from src/app/service.ts and the real domain
 // modules) to an in-memory record store and SIMULATED external provider
 // ports. It implements docs/spec.md's demo requirement: a local demo must be
@@ -17,7 +17,7 @@
 // workspace shows up on phone and laptop (the phone/laptop continuity demo).
 // Data lives until the server process exits. The backend can be rebuilt from
 // an explicit UiState (createDemoBackendFromState) — the demo server exposes
-// that only behind ORBITDESK_DEMO_ALLOW_RESET=1 (see
+// that only behind WORKENVOY_DEMO_ALLOW_RESET=1 (see
 // tests/browser/demo-server.mjs: /api/demo/reset, /__test/reset and
 // /__test/state); this module itself performs no I/O and enforces no flag.
 //
@@ -55,7 +55,7 @@ import type {CalendarEvent,CalendarPort,ManagedCalendarEvent} from '../providers
 import type {ReplySendPort} from '../replies/send.js';
 import type {SyncPort} from '../sync/scheduler.js';
 
-export const DEMO_OWNER='demo-owner@orbitdesk.local';
+export const DEMO_OWNER='demo-owner@workenvoy.local';
 
 // Node equivalents of the Apps Script runtime ports (runtime.ts). The clock
 // and ids are real; the codec uses Buffer; the HttpPort fails closed because
@@ -75,8 +75,8 @@ const noNetworkHttp:HttpPort={fetch(){throw new AppError('BLOCKED_URL','The loca
 // token or credential exists anywhere because the demo ports never authorize.
 interface DemoConnection extends ConnectionView {subject:string;serviceName:string}
 const sampleConnections:DemoConnection[]=[
- {id:'demo-personal',subject:'demo-personal',serviceName:'orbitdesk_demo_manual_personal',email:'personal@orbitdesk.local',label:'Personal (sample)',status:'active',capabilities:['mail.read','mail.send','calendar.list','calendar.read','calendar.write'],paused:false,backgroundReady:false,backgroundCapabilities:[]},
- {id:'demo-school',subject:'demo-school',serviceName:'orbitdesk_demo_manual_school',email:'student@orbitdesk.local',label:'Education (sample)',status:'active',capabilities:['classroom.read'],paused:false,backgroundReady:false,backgroundCapabilities:[]}
+ {id:'demo-personal',subject:'demo-personal',serviceName:'workenvoy_demo_manual_personal',email:'personal@workenvoy.local',label:'Personal (sample)',status:'active',capabilities:['mail.read','mail.send','calendar.list','calendar.read','calendar.write'],paused:false,backgroundReady:false,backgroundCapabilities:[]},
+ {id:'demo-school',subject:'demo-school',serviceName:'workenvoy_demo_manual_school',email:'student@workenvoy.local',label:'Education (sample)',status:'active',capabilities:['classroom.read'],paused:false,backgroundReady:false,backgroundCapabilities:[]}
 ];
 
 class DemoSecretStore implements SecretStore {
@@ -160,7 +160,7 @@ function asDue(value:unknown):Due {
 function normalizeMessageId(value:unknown,fallbackLocal:string):string {
  if(typeof value==='string'&&messageIdPattern.test(value))return value;
  const local=(typeof value==='string'?value:'').replace(/[\x00-\x1f\x7f\s<>"(),:;@\[\]\\]+/g,'')||fallbackLocal;
- return '<'+local+'@test.orbitdesk.local>';
+ return '<'+local+'@test.workenvoy.local>';
 }
 function normalizeReferences(value:unknown,threadMessageId:string):string {
  if(typeof value!=='string')return '';
@@ -184,8 +184,8 @@ function translateConnections(value:unknown):DemoConnection[] {
   const id=rowId(account.id,'accounts['+index+']',()=>idFallback(index));
   const status=typeof account.status==='string'&&['active','reconnect','blocked','disconnected'].includes(account.status)?account.status as ConnectionView['status']:'active';
   const connection:DemoConnection={
-   id,subject:id,serviceName:'orbitdesk_test_'+id.replace(/[^-A-Za-z0-9_]/g,'_'),
-   email:text(account.email,id+'@orbitdesk.local'),label:text(account.label,id),status,
+   id,subject:id,serviceName:'workenvoy_test_'+id.replace(/[^-A-Za-z0-9_]/g,'_'),
+   email:text(account.email,id+'@workenvoy.local'),label:text(account.label,id),status,
    capabilities:(Array.isArray(account.capabilities)?account.capabilities:[]).filter((item):item is Capability=>typeof item==='string'),
    paused:account.paused===true,backgroundReady:false,backgroundCapabilities:[]
   };
@@ -327,16 +327,16 @@ function defaultDemoState(clock:Clock):UiState {
    {id:'task-sample-override',version:1,title:'Plan project review (sample)',notes:'Manual task with an explicit item override, so it outranks the matching rule and the account default.',status:'open',kind:'manual',officialDue:{kind:'date',date:'2026-11-05'},plannedDue:{kind:'date',date:'2026-11-04'},sourceRefs:[],confidence:'clear',override:{mode:'review',destinations:[{connectionId:'demo-personal',calendarId:'primary'}]},createdAt:at,updatedAt:at},
    {id:'task-sample-standup',version:1,title:'Plan team stand-up (sample)',notes:'Ordinary manual task from the demo seed.',status:'open',kind:'manual',officialDue:{kind:'unknown'},sourceRefs:[],confidence:'clear',createdAt:at,updatedAt:at}
   ],
-  conversations:[{id:'chat-welcome',version:1,title:'Welcome to OrbitDesk (sample)',createdAt:at,updatedAt:at}],
-  messages:[{id:'msg-welcome',conversationId:'chat-welcome',role:'assistant',text:'This local demo runs the real OrbitDesk domain services on sample data. No Google account is connected, nothing is sent and no calendar is changed. Every browser connected to this demo server shares this workspace until the server exits.',version:1,createdAt:at}],
-  drafts:[{id:'draft-sample-1',version:1,connectionId:'demo-personal',sourceId:'mail-1',threadId:'thread-1',messageId:'<rfc-demo-mail-1@demo.orbitdesk.local>',references:'<rfc-demo-mail-1@demo.orbitdesk.local>',subject:'Project catch-up (sample)',to:['colleague@example.test'],body:'',userContent:'',status:'draft',rephrased:false,importedUnreviewed:true,createdAt:at,updatedAt:at}],
+  conversations:[{id:'chat-welcome',version:1,title:'Welcome to WorkEnvoy (sample)',createdAt:at,updatedAt:at}],
+  messages:[{id:'msg-welcome',conversationId:'chat-welcome',role:'assistant',text:'This local demo runs the real WorkEnvoy domain services on sample data. No Google account is connected, nothing is sent and no calendar is changed. Every browser connected to this demo server shares this workspace until the server exits.',version:1,createdAt:at}],
+  drafts:[{id:'draft-sample-1',version:1,connectionId:'demo-personal',sourceId:'mail-1',threadId:'thread-1',messageId:'<rfc-demo-mail-1@demo.workenvoy.local>',references:'<rfc-demo-mail-1@demo.workenvoy.local>',subject:'Project catch-up (sample)',to:['colleague@example.test'],body:'',userContent:'',status:'draft',rephrased:false,importedUnreviewed:true,createdAt:at,updatedAt:at}],
   routes:[{id:'rule-sample-1',version:1,label:'Classwork to demo calendar (sample)',sourceConnectionIds:['demo-school'],priority:100,enabled:true,conditions:{courseId:'course-demo'},decision:{mode:'review',destinations:[{connectionId:'demo-personal',calendarId:'primary'}]}}],
   activity:[
    {id:'activity-sample-1',at,kind:'demo',message:'Demo workspace created with sample data. No Google account is connected and nothing is sent.',status:'success'},
    {id:'activity-sample-2',at,kind:'demo',message:'Automation and AI stay off in the demo. Manual planning, reply drafts and exports remain available.',status:'success'}
   ],
   sources:[
-   {connectionId:'demo-personal',id:'mail-1',type:'gmail',title:'Project catch-up (sample)',text:'Could you share a short update on the launch plan this week?',receivedAt:at,updatedAt:at,sender:'colleague@example.test',threadId:'thread-1',rfcMessageId:'<rfc-demo-mail-1@demo.orbitdesk.local>'},
+   {connectionId:'demo-personal',id:'mail-1',type:'gmail',title:'Project catch-up (sample)',text:'Could you share a short update on the launch plan this week?',receivedAt:at,updatedAt:at,sender:'colleague@example.test',threadId:'thread-1',rfcMessageId:'<rfc-demo-mail-1@demo.workenvoy.local>'},
    {connectionId:'demo-school',id:'cw-1',type:'classroom',title:'Circuits problem set (sample)',text:'Published coursework. Due time has not been supplied.',receivedAt:at,updatedAt:at,courseId:'course-demo',courseworkId:'cw-1',officialDue:{kind:'unknown'},submissionState:'published'}
   ],
   memory:{
@@ -358,7 +358,7 @@ export interface DemoBackend {
  // Same entry contract as the deployed rpc() entrypoint, with the owner actor
  // derived here instead of from the caller.
  handle(command:unknown):RpcResponse;
- // Test-state hook (the demo server gates it behind ORBITDESK_DEMO_ALLOW_RESET=1):
+ // Test-state hook (the demo server gates it behind WORKENVOY_DEMO_ALLOW_RESET=1):
  // applies a Partial<UiState> patch to the CURRENT shared store — array
  // sections replace the whole kind, rows carry the posted versions.
  applyTestState(patch:unknown):RpcResponse;
@@ -392,7 +392,7 @@ export function createDemoBackend(options:{state?:unknown}={}):DemoBackend {
     return {checkpoint:null,done:true,consumedCalls:1,items:2};
    }
    const id='a'+run;
-   const source:SourceItem={connectionId,id,type:'gmail',title:'Synced Gmail update (sample #'+run+')',text:'This record was written by the demo sync simulator; no network request was made.',receivedAt:at,updatedAt:at,sender:'sync@orbitdesk.local',threadId:'thread-demo-'+run,rfcMessageId:'<rfc-demo-'+run+'@demo.orbitdesk.local>'};
+   const source:SourceItem={connectionId,id,type:'gmail',title:'Synced Gmail update (sample #'+run+')',text:'This record was written by the demo sync simulator; no network request was made.',receivedAt:at,updatedAt:at,sender:'sync@workenvoy.local',threadId:'thread-demo-'+run,rfcMessageId:'<rfc-demo-'+run+'@demo.workenvoy.local>'};
    store.put('sources','gmail:'+connectionId+':'+id,source,null);
    const task:Task={id:'task:sync:'+connectionId+':'+id,version:1,title:'Follow up on synced mail (sample #'+run+')',notes:'Created by the demo sync simulator. importedUnreviewed: review before routing.',status:'open',kind:'gmail',officialDue:{kind:'unknown'},sourceRefs:[{connectionId,type:'gmail',id}],confidence:'review',importedUnreviewed:true,createdAt:at,updatedAt:at};
    store.put('tasks',task.id,task,null);
@@ -567,7 +567,7 @@ function runDemoAgent(
   if(!target){
    return done('No imported Gmail messages are available to draft a reply to in this demo workspace. (Demo simulation)');
   }
-  const replyText='Hi — thanks for checking in. Here is a quick status update: I am reviewing the launch plan items in OrbitDesk and will follow up shortly.';
+  const replyText='Hi — thanks for checking in. Here is a quick status update: I am reviewing the launch plan items in WorkEnvoy and will follow up shortly.';
   const draft=store.atomic(()=>draftsSvc.create(target,replyText));
   const bodyPreview=draft.body.length>280?draft.body.slice(0,279)+'…':draft.body;
   pendingActions.push({kind:'confirm_send_draft',draftId:draft.id,to:draft.to,subject:draft.subject,bodyPreview,version:draft.version});
@@ -641,7 +641,7 @@ function runDemoAgent(
 
  const topSources=sources.slice(0,3).map(s=>'- ['+s.type+'] '+s.title).join('\n');
  const summary=[
-  'Here is a summary of your OrbitDesk workspace (**demo simulation** — no live API key used):',
+  'Here is a summary of your WorkEnvoy workspace (**demo simulation** — no live API key used):',
   '',
   '- **Sources:** '+gmailCount+' Gmail message(s), '+classroomCount+' Classroom item(s) *(read-only)*',
   '- **Tasks:** '+openCount+' open ('+reviewCount+' needing your review)',

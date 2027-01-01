@@ -30,7 +30,7 @@ function fakeCalendarPort(){
  const port:CalendarPort={
   listCalendars:(connectionId:string)=>[
    {connectionId,id:'main-cal',summary:'Main Calendar',accessRole:'owner',writable:true},
-   {connectionId,id:'reminders-cal',summary:'OrbitDesk Reminders',accessRole:'owner',writable:true},
+   {connectionId,id:'reminders-cal',summary:'WorkEnvoy Reminders',accessRole:'owner',writable:true},
    {connectionId,id:'external-readonly',summary:'University Calendar',accessRole:'reader',writable:false}
   ],
   get:(destination,id)=>structuredClone(events.get(key(destination,id))??null),

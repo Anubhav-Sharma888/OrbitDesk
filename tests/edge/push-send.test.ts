@@ -16,7 +16,7 @@ import type { EdgeEnv } from '../../src/edge/types.js';
 import { ANDROID_CLIENT_ID } from '../../src/edge/oauth21.js';
 import { sha256Hex } from '../../src/edge/oauth/crypto.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
 const fixedClock = { now: () => 1_760_000_000_000, iso: () => new Date(1_760_000_000_000).toISOString() };
 
@@ -152,7 +152,7 @@ describe('P6 Web Push VAPID delivery sender & Service Worker', () => {
   it('encrypts Web Push payloads strictly per RFC 8291 aes128gcm (full browser decryption round-trip)', async () => {
     const sim = await createSimulatedBrowserSubscription();
     const original = JSON.stringify({
-      title: 'OrbitDesk Morning Brief',
+      title: 'WorkEnvoy Morning Brief',
       body: '2 deadlines due today · 1 draft awaiting approval',
       url: '/',
       tag: 'daily-digest',
@@ -229,9 +229,9 @@ describe('P6 Web Push VAPID delivery sender & Service Worker', () => {
     const db = new InMemoryD1Database();
     const env: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: BASE_URL,
-      ORBITDESK_MASTER_KEY: MASTER_KEY,
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: BASE_URL,
+      WORKENVOY_MASTER_KEY: MASTER_KEY,
       OWNER_EMAIL: 'owner@example.com',
       GOOGLE_CLIENT_ID: 'gid',
       GOOGLE_CLIENT_SECRET: 'gsec-secret-value',
@@ -252,13 +252,13 @@ describe('P6 Web Push VAPID delivery sender & Service Worker', () => {
       .prepare(
         'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .bind(await sha256Hex(androidToken), 'access', 'fam1', ANDROID_CLIENT_ID, 't1', 'orbitdesk:read orbitdesk:write', nowMs + 3600_000, fixedClock.iso())
+      .bind(await sha256Hex(androidToken), 'access', 'fam1', ANDROID_CLIENT_ID, 't1', 'workenvoy:read workenvoy:write', nowMs + 3600_000, fixedClock.iso())
       .run();
     await db
       .prepare(
         'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .bind(await sha256Hex(mcpToken), 'access', 'fam2', 'dynamic-mcp-client', 't1', 'orbitdesk:read orbitdesk:write', nowMs + 3600_000, fixedClock.iso())
+      .bind(await sha256Hex(mcpToken), 'access', 'fam2', 'dynamic-mcp-client', 't1', 'workenvoy:read workenvoy:write', nowMs + 3600_000, fixedClock.iso())
       .run();
 
     // Unauthenticated & dynamic MCP Bearer rejected
@@ -324,7 +324,7 @@ describe('P6 Web Push VAPID delivery sender & Service Worker', () => {
   });
 
   it('wires push and notificationclick handlers in the offline-safe Service Worker and generates valid CLI keys', async () => {
-    const swCode = buildOfflineSafeServiceWorker('orbitdesk-shell-v5');
+    const swCode = buildOfflineSafeServiceWorker('workenvoy-shell-v6');
     expect(swCode).toContain('addEventListener("push"');
     expect(swCode).toContain('addEventListener("notificationclick"');
 

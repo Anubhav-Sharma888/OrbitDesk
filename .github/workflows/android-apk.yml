@@ -20,22 +20,22 @@ jobs:
         id: signing
         env:
           ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
-          ORBITDESK_KEYSTORE_PASSWORD: ${{ secrets.ORBITDESK_KEYSTORE_PASSWORD }}
-          ORBITDESK_KEY_ALIAS: ${{ secrets.ORBITDESK_KEY_ALIAS }}
-          ORBITDESK_KEY_PASSWORD: ${{ secrets.ORBITDESK_KEY_PASSWORD }}
+          WORKENVOY_KEYSTORE_PASSWORD: ${{ secrets.WORKENVOY_KEYSTORE_PASSWORD || secrets.ORBITDESK_KEYSTORE_PASSWORD }}
+          WORKENVOY_KEY_ALIAS: ${{ secrets.WORKENVOY_KEY_ALIAS || secrets.ORBITDESK_KEY_ALIAS }}
+          WORKENVOY_KEY_PASSWORD: ${{ secrets.WORKENVOY_KEY_PASSWORD || secrets.ORBITDESK_KEY_PASSWORD }}
         run: |
           MISSING=""
           [ -z "$ANDROID_RELEASE_KEYSTORE_B64" ] && MISSING="$MISSING ANDROID_RELEASE_KEYSTORE_B64"
-          [ -z "$ORBITDESK_KEYSTORE_PASSWORD" ] && MISSING="$MISSING ORBITDESK_KEYSTORE_PASSWORD"
-          [ -z "$ORBITDESK_KEY_ALIAS" ] && MISSING="$MISSING ORBITDESK_KEY_ALIAS"
-          [ -z "$ORBITDESK_KEY_PASSWORD" ] && MISSING="$MISSING ORBITDESK_KEY_PASSWORD"
+          [ -z "$WORKENVOY_KEYSTORE_PASSWORD" ] && MISSING="$MISSING WORKENVOY_KEYSTORE_PASSWORD"
+          [ -z "$WORKENVOY_KEY_ALIAS" ] && MISSING="$MISSING WORKENVOY_KEY_ALIAS"
+          [ -z "$WORKENVOY_KEY_PASSWORD" ] && MISSING="$MISSING WORKENVOY_KEY_PASSWORD"
 
           if [ -z "$MISSING" ]; then
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
             if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-              echo "::error::Tagged releases require all 4 Android signing GitHub Secrets: ANDROID_RELEASE_KEYSTORE_B64, ORBITDESK_KEYSTORE_PASSWORD, ORBITDESK_KEY_ALIAS, ORBITDESK_KEY_PASSWORD. Missing:$MISSING. Refusing to publish an unsigned or debug APK."
+              echo "::error::Tagged releases require all 4 Android signing GitHub Secrets: ANDROID_RELEASE_KEYSTORE_B64, WORKENVOY_KEYSTORE_PASSWORD, WORKENVOY_KEY_ALIAS, WORKENVOY_KEY_PASSWORD. Missing:$MISSING. Refusing to publish an unsigned or debug APK."
               exit 1
             else
               echo "::warning::Android signing secrets are missing ($MISSING). Building an unsigned release verification APK (app-release-unsigned.apk) only — do NOT distribute it as a release."
@@ -87,24 +87,24 @@ jobs:
         env:
           ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
         run: |
-          KEYSTORE_PATH="$RUNNER_TEMP/orbitdesk-release.jks"
+          KEYSTORE_PATH="$RUNNER_TEMP/workenvoy-release.jks"
           printf '%s' "$ANDROID_RELEASE_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
           test -s "$KEYSTORE_PATH"
-          echo "ORBITDESK_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "WORKENVOY_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
       - name: Build Release APK
         working-directory: android
         env:
-          ORBITDESK_KEYSTORE_PASSWORD: ${{ secrets.ORBITDESK_KEYSTORE_PASSWORD }}
-          ORBITDESK_KEY_ALIAS: ${{ secrets.ORBITDESK_KEY_ALIAS }}
-          ORBITDESK_KEY_PASSWORD: ${{ secrets.ORBITDESK_KEY_PASSWORD }}
-          ORBITDESK_APP_LINK_HOST: ${{ vars.ORBITDESK_APP_LINK_HOST }}
+          WORKENVOY_KEYSTORE_PASSWORD: ${{ secrets.WORKENVOY_KEYSTORE_PASSWORD || secrets.ORBITDESK_KEYSTORE_PASSWORD }}
+          WORKENVOY_KEY_ALIAS: ${{ secrets.WORKENVOY_KEY_ALIAS || secrets.ORBITDESK_KEY_ALIAS }}
+          WORKENVOY_KEY_PASSWORD: ${{ secrets.WORKENVOY_KEY_PASSWORD || secrets.ORBITDESK_KEY_PASSWORD }}
+          WORKENVOY_APP_LINK_HOST: ${{ vars.WORKENVOY_APP_LINK_HOST || vars.ORBITDESK_APP_LINK_HOST }}
         run: gradle --no-daemon assembleRelease
 
       - name: Delete release keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/orbitdesk-release.jks"
+        run: rm -f "$RUNNER_TEMP/workenvoy-release.jks"
 
       - name: Stage APK and checksums
         env:

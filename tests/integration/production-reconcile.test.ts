@@ -144,9 +144,9 @@ it('orphanedLinksAreCleanedUpAfterTaskMerge',()=>{
 
 it('manualUserDeletionOfAnOpenTaskEventStaysInConflict',()=>{
  // The user deletes the managed event directly in Google Calendar: the event
- // moves to trash (cancelled) but the link row remains — OrbitDesk must not
+ // moves to trash (cancelled) but the link row remains — WorkEnvoy must not
  // silently recreate over the user's deletion (link row present = external
- // deletion; restore-in-place fires only when OrbitDesk's own cleanup
+ // deletion; restore-in-place fires only when WorkEnvoy's own cleanup
  // removed the link).
  const env=reconcileFixture();
  const task=seedRoutedTask(env,1)!;
@@ -168,7 +168,7 @@ it('manualUserDeletionOfAnOpenTaskEventStaysInConflict',()=>{
 
 it('externallyDeletedEventStaysDeletedAcrossCompleteDismissRestore',()=>{
  // The user deletes the managed event directly in Google Calendar (trash
- // keeps its ownership metadata). OrbitDesk must never recreate it: the
+ // keeps its ownership metadata). WorkEnvoy must never recreate it: the
  // conflict pass keeps the link, the completion cleanup cannot claim a
  // confirmed delete of an already-cancelled event, and every later pass
  // (open or completed) keeps reporting the external deletion.

@@ -13,16 +13,16 @@ import {
 import type { EdgeEnv } from '../../src/edge/types.js';
 import type { Conversation, UiState } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'byok-vault-test-master-key-32-bytes!!';
 
 async function setupMultiTenantEnv(overrides: Partial<EdgeEnv> = {}) {
   const db = new InMemoryD1Database();
   const env: EdgeEnv = {
     DB: db,
-    ORBITDESK_MODE: 'beta_multi_tenant',
-    ORBITDESK_BASE_URL: BASE_URL,
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MODE: 'beta_multi_tenant',
+    WORKENVOY_BASE_URL: BASE_URL,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     GOOGLE_CLIENT_ID: 'gcid',
     GOOGLE_CLIENT_SECRET: 'gsec',
     ...overrides,
@@ -46,7 +46,7 @@ async function setupMultiTenantEnv(overrides: Partial<EdgeEnv> = {}) {
     .prepare(
       'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )
-    .bind(mcpHash, 'access', 'fam_1', 'client_1', 't_alice', 'orbitdesk:read orbitdesk:write orbitdesk:sync', nowMs + 3600_000, null, nowMs)
+    .bind(mcpHash, 'access', 'fam_1', 'client_1', 't_alice', 'workenvoy:read workenvoy:write workenvoy:sync', nowMs + 3600_000, null, nowMs)
     .run();
 
   return {

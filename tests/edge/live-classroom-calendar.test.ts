@@ -186,7 +186,7 @@ describe('Task 3: live full-context Classroom and direct live Calendar helpers',
       htmlLink: 'https://www.google.com/calendar/event?eid=evt1',
       start: { dateTime: '2026-12-23T10:00:00Z' },
       end: { dateTime: '2026-12-23T11:00:00Z' },
-      extendedProperties: { private: { orbitdesk: 'v1', taskId: 't1', routeKey: 'r1' } },
+      extendedProperties: { private: { workenvoy: 'v1', taskId: 't1', routeKey: 'r1' } },
       attendees: [{ email: 'alice@example.com' }]
      },
      {
@@ -234,7 +234,7 @@ describe('Task 3: live full-context Classroom and direct live Calendar helpers',
   expect(events[0].htmlLink).toBe('https://www.google.com/calendar/event?eid=evt1');
   expect(events[0].etag).toBe('"etag-1"');
   expect(events[0].extendedProperties).toEqual({
-   private: { orbitdesk: 'v1', taskId: 't1', routeKey: 'r1' }
+   private: { workenvoy: 'v1', taskId: 't1', routeKey: 'r1' }
   });
   expect(events[0].attendees).toEqual([{ email: 'alice@example.com' }]);
   expect(events[1].htmlLink).toBeUndefined();
@@ -269,7 +269,7 @@ describe('Task 3: live full-context Classroom and direct live Calendar helpers',
  });
 
  it('patchesManualCalendarEventWithEtagAndRejectsUnsupported', async () => {
-  // 1. Succeeds on writable calendar (writer) for a non-OrbitDesk manual event
+  // 1. Succeeds on writable calendar (writer) for a non-WorkEnvoy manual event
   //    sending If-Match, only provided patch fields, and NO extendedProperties.
   let patchHeaders: Record<string, string> = {};
   let patchBody: Record<string, unknown> | undefined;
@@ -498,7 +498,7 @@ describe('Task 3: live full-context Classroom and direct live Calendar helpers',
      start: { dateTime: '2026-12-24T09:00:00Z' },
      end: { dateTime: '2026-12-24T10:00:00Z' },
      extendedProperties: {
-      private: { orbitdesk: 'v1', taskId: 'task-1', routeKey: 'route-1' }
+      private: { workenvoy: 'v1', taskId: 'task-1', routeKey: 'route-1' }
      }
     },
     fetchImpl: foreignFetch

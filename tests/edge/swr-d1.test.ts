@@ -264,14 +264,14 @@ describe('EdgeD1Store selective loading (real node:sqlite + 0001_init.sql)', () 
 
   it('RPC state-wipe regression: ai.key.save, ai.usage.budget.save, routine.save, conversation.create, and message.append preserve ALL seeded state kinds', async () => {
     const db = createRealSqliteD1();
-    const baseUrl = 'https://orbitdesk.example.workers.dev';
+    const baseUrl = 'https://workenvoy.example.workers.dev';
     const ownerEmail = 'student@bmu.edu.in';
     const tenantId = 'tenant-state-preserve';
     const env: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: baseUrl,
-      ORBITDESK_MASTER_KEY: 'state-preserve-regression-master-key-32b!',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: baseUrl,
+      WORKENVOY_MASTER_KEY: 'state-preserve-regression-master-key-32b!',
       OWNER_EMAIL: ownerEmail,
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
@@ -596,28 +596,28 @@ describe('EdgeD1Store selective loading (real node:sqlite + 0001_init.sql)', () 
     await seedTenantRecords(db);
     const env: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: 'https://orbitdesk.example.workers.dev',
-      ORBITDESK_MASTER_KEY: 'mcp-selective-load-master-key-32-bytes!',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: 'https://workenvoy.example.workers.dev',
+      WORKENVOY_MASTER_KEY: 'mcp-selective-load-master-key-32-bytes!',
       OWNER_EMAIL: 'owner@example.com',
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
     };
     db.queries = [];
     const res = await handleRemoteMcp(
-      new Request('https://orbitdesk.example.workers.dev/mcp', {
+      new Request('https://workenvoy.example.workers.dev/mcp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
           method: 'tools/call',
-          params: { name: 'orbitdesk_list_tasks', arguments: {} },
+          params: { name: 'workenvoy_list_tasks', arguments: {} },
         }),
       }),
       env,
       {
-        tenant: { tenantId: 'tenant-a', email: 'owner@example.com', scopes: ['orbitdesk:read'] },
+        tenant: { tenantId: 'tenant-a', email: 'owner@example.com', scopes: ['workenvoy:read'] },
         now: fixedClock.now,
       }
     );
@@ -868,11 +868,11 @@ describe('swr-cache (src/ui/components/swr-cache.ts)', () => {
     expect(UI_CACHE_MAX_AGE_MS).toBe(10 * 60 * 1000);
     expect(UI_CACHE_MAX_BYTES).toBe(262_144);
     expect(UI_CACHE_SCHEMA_VERSION).toBe(1);
-    expect(buildUiCacheScopeKey('https://orbitdesk.example/', 'Alice@Example.com')).toBe(
-      `${UI_CACHE_KEY_PREFIX}https://orbitdesk.example:alice@example.com`
+    expect(buildUiCacheScopeKey('https://workenvoy.example/', 'Alice@Example.com')).toBe(
+      `${UI_CACHE_KEY_PREFIX}https://workenvoy.example:alice@example.com`
     );
-    expect(buildUiCacheScopeKey('https://orbitdesk.example', '')).toBe(
-      `${UI_CACHE_KEY_PREFIX}https://orbitdesk.example:anon`
+    expect(buildUiCacheScopeKey('https://workenvoy.example', '')).toBe(
+      `${UI_CACHE_KEY_PREFIX}https://workenvoy.example:anon`
     );
   });
 
@@ -1005,13 +1005,13 @@ describe('swr-cache (src/ui/components/swr-cache.ts)', () => {
     expect(storage.getItem(oversizedKey)).toBeNull();
   });
 
-  it('clears a single key or ALL orbitdesk_swr_v1:* keys on Sign Out while keeping unrelated preferences', () => {
+  it('clears a single key or ALL workenvoy_swr_v1:* keys on Sign Out while keeping unrelated preferences', () => {
     const storage = new MemoryStorage();
     installMockStorage(storage);
 
     const k1 = buildUiCacheScopeKey('https://server-a.example', 'alice@example.com');
     const k2 = buildUiCacheScopeKey('https://server-b.example', 'bob@example.com');
-    storage.setItem('orbitdesk_theme', 'dark');
+    storage.setItem('workenvoy_theme', 'dark');
     expect(saveUiStateSnapshot(k1, makeLiveUiState(), 1_700_000_000_000)).toBe(true);
     expect(saveUiStateSnapshot(k2, makeLiveUiState(), 1_700_000_000_000)).toBe(true);
 
@@ -1019,14 +1019,14 @@ describe('swr-cache (src/ui/components/swr-cache.ts)', () => {
     clearUiStateSnapshot(k1);
     expect(storage.getItem(k1)).toBeNull();
     expect(storage.getItem(k2)).not.toBeNull();
-    expect(storage.getItem('orbitdesk_theme')).toBe('dark');
+    expect(storage.getItem('workenvoy_theme')).toBe('dark');
 
     // Re-add k1 and clear ALL SWR keys (Sign Out / Delete My Data / Switch Server).
     expect(saveUiStateSnapshot(k1, makeLiveUiState(), 1_700_000_000_000)).toBe(true);
     clearUiStateSnapshot();
     expect(storage.getItem(k1)).toBeNull();
     expect(storage.getItem(k2)).toBeNull();
-    expect(storage.getItem('orbitdesk_theme')).toBe('dark');
+    expect(storage.getItem('workenvoy_theme')).toBe('dark');
   });
 
   it('recovers from corrupt JSON, wrong schema version, QuotaExceededError, and unavailable localStorage without throwing', () => {

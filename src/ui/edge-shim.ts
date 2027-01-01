@@ -3,12 +3,12 @@
 // single-retry refreshSession() on 401/UNAUTHENTICATED, explicit send confirmation header,
 // and server-timing capture.
 import type { Command, RpcResponse } from '../shared/contracts.js';
-import type { OrbitDeskNativeBridge } from './rpc-client.js';
+import type { WorkEnvoyNativeBridge } from './rpc-client.js';
 
-interface OrbitDeskEdgeWindow extends Window {
-  __orbitdeskEdge?: boolean;
-  __orbitdeskLastTiming?: string;
-  OrbitDeskNative?: OrbitDeskNativeBridge;
+interface WorkEnvoyEdgeWindow extends Window {
+  __workenvoyEdge?: boolean;
+  __workenvoyLastTiming?: string;
+  WorkEnvoyNative?: WorkEnvoyNativeBridge;
   google?: {
     script?: {
       run?: unknown;
@@ -16,11 +16,11 @@ interface OrbitDeskEdgeWindow extends Window {
   };
 }
 
-function getEdgeWindow(): OrbitDeskEdgeWindow {
-  return window as unknown as OrbitDeskEdgeWindow;
+function getEdgeWindow(): WorkEnvoyEdgeWindow {
+  return window as unknown as WorkEnvoyEdgeWindow;
 }
 
-function getNativeToken(bridge: OrbitDeskNativeBridge | undefined): string {
+function getNativeToken(bridge: WorkEnvoyNativeBridge | undefined): string {
   try {
     return typeof bridge?.getSessionToken === 'function' ? bridge.getSessionToken() || '' : '';
   } catch {
@@ -31,14 +31,14 @@ function getNativeToken(bridge: OrbitDeskNativeBridge | undefined): string {
 async function sendRpcFetch(
   cmd: Command,
   token: string,
-  w: OrbitDeskEdgeWindow
+  w: WorkEnvoyEdgeWindow
 ): Promise<{ response: Response; body: RpcResponse | null }> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (token) {
     headers['authorization'] = `Bearer ${token}`;
   }
   if (cmd && cmd.type === 'draft.send' && cmd.payload && cmd.payload.instruction === 'send') {
-    headers['x-orbitdesk-confirm'] = 'send';
+    headers['x-workenvoy-confirm'] = 'send';
   }
   const response = await fetch('/api/rpc', {
     method: 'POST',
@@ -48,7 +48,7 @@ async function sendRpcFetch(
   });
   const timing = response.headers.get('server-timing');
   if (timing) {
-    w.__orbitdeskLastTiming = timing;
+    w.__workenvoyLastTiming = timing;
   }
   const body = (await response.json().catch(() => null)) as RpcResponse | null;
   return { response, body };
@@ -57,7 +57,7 @@ async function sendRpcFetch(
 function createRunner(
   ok: (res: RpcResponse) => void,
   fail: (err: unknown) => void,
-  w: OrbitDeskEdgeWindow
+  w: WorkEnvoyEdgeWindow
 ) {
   return {
     withSuccessHandler(fn: (res: RpcResponse) => void) {
@@ -67,7 +67,7 @@ function createRunner(
       return createRunner(ok, fn, w);
     },
     rpc(cmd: Command) {
-      const bridge = w.OrbitDeskNative;
+      const bridge = w.WorkEnvoyNative;
       const initialToken = getNativeToken(bridge);
       sendRpcFetch(cmd, initialToken, w)
         .then(async ({ response, body }) => {
@@ -122,7 +122,7 @@ function createRunner(
 
 const w = getEdgeWindow();
 if (!w.google?.script?.run) {
-  w.__orbitdeskEdge = true;
+  w.__workenvoyEdge = true;
   w.google = {
     script: {
       run: createRunner(

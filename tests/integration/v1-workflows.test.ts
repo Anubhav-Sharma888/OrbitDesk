@@ -36,7 +36,7 @@ function fakeCalendarPort(onInsert?:(destination:Destination,body:ManagedCalenda
  const port:CalendarPort={
   listCalendars:(connectionId:string)=>[
    {connectionId,id:connectionId+'-calendar',summary:'Primary',accessRole:'owner',writable:true},
-   {connectionId,id:connectionId+'-reminders',summary:'OrbitDesk Reminders',accessRole:'owner',writable:true}
+   {connectionId,id:connectionId+'-reminders',summary:'WorkEnvoy Reminders',accessRole:'owner',writable:true}
   ],
   get:(destination,id)=>structuredClone(events.get(key(destination,id))??null),
   insert:(destination,body)=>{
@@ -74,7 +74,7 @@ function fakeCalendarPort(onInsert?:(destination:Destination,body:ManagedCalenda
 
 it('googleCalendarPayloadPreservesSourceTimeUnspecifiedOnly',()=>{
  const calls:HttpRequest[]=[];
- const ownership={orbitdesk:'v1' as const,taskId:'task-1',routeKey:'route-1'};
+ const ownership={workenvoy:'v1' as const,taskId:'task-1',routeKey:'route-1'};
  const transport=new GoogleTransport({access:()=>'token-a'} as never,{fetch:(r:HttpRequest):HttpResponse=>{
   calls.push(r);
   if(r.url.includes('/users/me/calendarList'))return {status:200,json:{items:[{id:'cal-1',accessRole:'owner'}]}};

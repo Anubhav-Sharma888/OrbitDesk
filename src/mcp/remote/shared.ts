@@ -1,4 +1,4 @@
-// OrbitDesk Live Remote MCP Tool Schemas & Definitions (40 allowlisted tools, zero email-send tools).
+// WorkEnvoy Live Remote MCP Tool Schemas & Definitions (40 allowlisted tools, zero email-send tools).
 // Zero Node-only imports (pure Web Crypto + Fetch + URL — Workers-safe).
 
 import {
@@ -75,7 +75,7 @@ import {
  syncGmailAsync,
  upsertCalendarEventAsync
 } from '../../edge/google-async.js';
-import { getGoogleAccessToken, getMicrosoftAccessToken, getZohoAccessToken, type OrbitDeskScope } from '../../edge/oauth21.js';
+import { getGoogleAccessToken, getMicrosoftAccessToken, getZohoAccessToken, type WorkEnvoyScope } from '../../edge/oauth21.js';
 import {
  createZohoDraftAsync,
  listZohoMessagesLiveAsync,
@@ -183,12 +183,12 @@ export type {
   AiMessage,
   AiToolDefinition,
   StoredTenantAiKeyRecord,
-  OrbitDeskScope,
+  WorkEnvoyScope,
   EdgeEnv,
   TenantContext,
 };
 
-export function hasScope(tenant: TenantContext, required: OrbitDeskScope): boolean {
+export function hasScope(tenant: TenantContext, required: WorkEnvoyScope): boolean {
  return tenant.scopes.includes(required);
 }
 export type GmailAccess = 'off' | 'read' | 'read_send';
@@ -226,7 +226,7 @@ export interface ToolContext {
 
 export interface RemoteToolDef {
  name: string;
- scope: OrbitDeskScope;
+ scope: WorkEnvoyScope;
  description: string;
  inputSchema: Record<string, unknown>;
  run(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> | unknown;
@@ -384,7 +384,7 @@ export function normalizeCalendarTimeInput(raw: unknown, defaultTimeZone: string
 }
 
 export function isServerEnvAiAllowed(env: EdgeEnv, tenantEmail?: string): boolean {
- if (env.ORBITDESK_MODE !== 'beta_multi_tenant') return true;
+ if (env.WORKENVOY_MODE !== 'beta_multi_tenant') return true;
  if (!tenantEmail) return true;
  const owner = typeof env.OWNER_EMAIL === 'string' ? env.OWNER_EMAIL.trim().toLowerCase() : '';
  if (!owner) return false;
@@ -433,8 +433,8 @@ export function collectScrubSecrets(
  if (typeof env.GOOGLE_CLIENT_SECRET === 'string' && env.GOOGLE_CLIENT_SECRET.length >= 6) {
   secrets.add(env.GOOGLE_CLIENT_SECRET);
  }
- if (typeof env.ORBITDESK_MASTER_KEY === 'string' && env.ORBITDESK_MASTER_KEY.length >= 6) {
-  secrets.add(env.ORBITDESK_MASTER_KEY);
+ if (typeof env.WORKENVOY_MASTER_KEY === 'string' && env.WORKENVOY_MASTER_KEY.length >= 6) {
+  secrets.add(env.WORKENVOY_MASTER_KEY);
  }
  const envMap = env as unknown as Record<string, unknown>;
  const getEnv = (k: string): string | undefined =>
@@ -524,7 +524,7 @@ export function buildSummary(ctx: ToolContext) {
  const accounts = ctx.store.list<ConnectionView>('edge_connections').map(r => r.data);
  const settings = readSettings(ctx.store);
  return {
-  mode: ctx.env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted',
+  mode: ctx.env.WORKENVOY_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted',
   tenant: { email: ctx.tenant.email, scopes: ctx.tenant.scopes },
   counts: {
    accounts: accounts.length,

@@ -58,7 +58,7 @@ async function openSettingsWorkspace(page: Page) {
 }
 
 test('setupChecklistShows6StepsLegalLinksAdminPolicyAndDeleteModalGating', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Wave 3 mock fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Wave 3 mock fixture');
   const state = makeLiveState();
   await attachMockRpc(context, state);
 
@@ -74,7 +74,7 @@ test('setupChecklistShows6StepsLegalLinksAdminPolicyAndDeleteModalGating', async
   await context.route('**/api/account', async route => {
     if (route.request().method() === 'DELETE') {
       deleteCalls += 1;
-      capturedConfirmHeader = route.request().headers()['x-orbitdesk-confirm'] ?? '';
+      capturedConfirmHeader = route.request().headers()['x-workenvoy-confirm'] ?? '';
       capturedBody = route.request().postDataJSON() as Record<string, unknown>;
       await route.fulfill({ json: { ok: true, deleted: true } });
       return;
@@ -143,7 +143,7 @@ test('setupChecklistShows6StepsLegalLinksAdminPolicyAndDeleteModalGating', async
 });
 
 test('deleteMyDataFailsClosedInDemoMode', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Demo mock fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Demo mock fixture');
   const state = demoState();
   await attachMockRpc(context, state);
 
@@ -164,7 +164,7 @@ test('deleteMyDataFailsClosedInDemoMode', async ({ page, context }) => {
 });
 
 test('offlineBannerShowsOnOfflineEventAndReconnectedOnOnlineEvent', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Simulates window offline/online events');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Simulates window offline/online events');
   const state = demoState();
   await attachMockRpc(context, state);
 
@@ -190,7 +190,7 @@ test('offlineBannerShowsOnOfflineEventAndReconnectedOnOnlineEvent', async ({ pag
 });
 
 test('voiceMicHiddenWhenSpeechRecognitionAbsentZeroConsoleErrors', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Tests SpeechRecognition feature detection');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Tests SpeechRecognition feature detection');
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   page.on('console', msg => {
@@ -216,7 +216,7 @@ test('voiceMicHiddenWhenSpeechRecognitionAbsentZeroConsoleErrors', async ({ page
 });
 
 test('voiceMicDictationTogglesAndAppendsTranscriptWhenSupported', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Tests mocked SpeechRecognition dictation flow');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Tests mocked SpeechRecognition dictation flow');
   await page.addInitScript(() => {
     type MockRec = {
       lang: string;
@@ -329,7 +329,7 @@ test('voiceMicDictationTogglesAndAppendsTranscriptWhenSupported', async ({ page,
 });
 
 test('v301MobileOfflineNoFootnoteClipHitBoxesMic44AndDemoDedupe', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic v3.0.1 mobile layout checks');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic v3.0.1 mobile layout checks');
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, unknown>;
     w.SpeechRecognition = class {
@@ -425,7 +425,7 @@ test('v301MobileOfflineNoFootnoteClipHitBoxesMic44AndDemoDedupe', async ({ page,
 });
 
 test('v301MobileWorkspaceTimezoneSubtabsAccountsAndSignInLegalLinks', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic v3.0.1 mock state');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic v3.0.1 mock state');
   const state = makeLiveState(s => {
     if (s.accounts[0]) {
       s.accounts[0].label = `ANUBHAV SHARMA (${s.accounts[0].email.toUpperCase()})`;
@@ -483,7 +483,7 @@ test('v301MobileWorkspaceTimezoneSubtabsAccountsAndSignInLegalLinks', async ({ p
 });
 
 test('v301DesktopLeftRailFooterPinnedAt1440x900', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic desktop rail state');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic desktop rail state');
   const state = makeLiveState(s => {
     s.conversations = Array.from({ length: 12 }, (_, i) => ({
       id: `conv-${i}`,

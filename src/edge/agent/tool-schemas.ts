@@ -149,7 +149,7 @@ export const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
   },
   {
     name: 'search_messages',
-    description: 'Search OrbitDesk chat messages by keyword.',
+    description: 'Search WorkEnvoy chat messages by keyword.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   },
   {
@@ -159,7 +159,7 @@ export const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
   },
   {
     name: 'list_tasks',
-    description: 'List OrbitDesk tasks in scope (optionally filtered by status or category).',
+    description: 'List WorkEnvoy tasks in scope (optionally filtered by status or category).',
     parameters: { type: 'object', properties: { status: { type: 'string' }, category: { type: 'string' } } },
   },
   {
@@ -169,7 +169,7 @@ export const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
   },
   {
     name: 'create_task',
-    description: 'Create a personal task in OrbitDesk.',
+    description: 'Create a personal task in WorkEnvoy.',
     parameters: {
       type: 'object',
       properties: { title: { type: 'string' }, notes: { type: 'string' }, date: { type: 'string' }, category: { type: 'string' } },
@@ -187,7 +187,7 @@ export const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
   },
   {
     name: 'complete_task',
-    description: 'Mark a task complete in OrbitDesk (never submits Google Classroom coursework).',
+    description: 'Mark a task complete in WorkEnvoy (never submits Google Classroom coursework).',
     parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
   },
   {

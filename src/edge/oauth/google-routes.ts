@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 Google authorization, web login, secondary account link, and callback routes.
+// WorkEnvoy OAuth 2.1 Google authorization, web login, secondary account link, and callback routes.
 
 import { AppError, type Capability, type ConnectionView } from '../../shared/contracts.js';
 import { scopesFor } from '../../accounts/oauth.js';
@@ -111,7 +111,7 @@ export async function handleAuthorizeGet(url: URL, env: EdgeEnv): Promise<Respon
 export async function handleAuthorizePost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
  const params = await parseBodyParams(request);
  if (!verifyFormCsrf(request, env, params.csrf_token)) {
-  return renderSimplePage('Cross-site request blocked', 'Please submit authorization from OrbitDesk directly.', 403);
+  return renderSimplePage('Cross-site request blocked', 'Please submit authorization from WorkEnvoy directly.', 403);
  }
  const clientId = params.client_id ?? '';
  const redirectUri = params.redirect_uri ?? '';
@@ -279,7 +279,7 @@ export async function handleWebLoginGet(url: URL, env: EdgeEnv, nowMs: number): 
 export async function handleWebLoginPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
  const params = await parseBodyParams(request);
  if (!verifyFormCsrf(request, env, params.csrf_token)) {
-  return renderSimplePage('Cross-site request blocked', 'Please start sign-in from OrbitDesk directly.', 403);
+  return renderSimplePage('Cross-site request blocked', 'Please start sign-in from WorkEnvoy directly.', 403);
  }
  const loginHint = sanitizeLoginHint(params.login_hint);
  const caps = capabilitiesFromForm(params);
@@ -346,7 +346,7 @@ async function startWebLoginRedirect(
 export async function handleLinkGet(request: Request, url: URL, env: EdgeEnv, nowMs: number): Promise<Response> {
  const tenant = await authenticateLinkRequest(request, env, nowMs);
  if (!tenant) {
-  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before linking another Google account.', 401);
+  return renderSimplePage('Sign in required', 'Sign in to WorkEnvoy before linking another Google account.', 401);
  }
  const allowedSet = new Set<Capability>(ALL_LOGIN_CAPABILITIES);
  const rawCaps = (url.searchParams.get('caps') ?? '').trim();
@@ -368,11 +368,11 @@ export async function handleLinkGet(request: Request, url: URL, env: EdgeEnv, no
 export async function handleLinkPost(request: Request, env: EdgeEnv, nowMs: number): Promise<Response> {
  const tenant = await authenticateLinkRequest(request, env, nowMs);
  if (!tenant) {
-  return renderSimplePage('Sign in required', 'Sign in to OrbitDesk before linking another Google account.', 401);
+  return renderSimplePage('Sign in required', 'Sign in to WorkEnvoy before linking another Google account.', 401);
  }
  const params = await parseBodyParams(request);
  if (!verifyFormCsrf(request, env, params.csrf_token)) {
-  return renderSimplePage('Cross-site request blocked', 'Please confirm account linking from OrbitDesk directly.', 403);
+  return renderSimplePage('Cross-site request blocked', 'Please confirm account linking from WorkEnvoy directly.', 403);
  }
  const rateLimit = await checkRateLimit(
   env,
@@ -493,7 +493,7 @@ export async function handleGoogleCallback(
    .bind(pending.tenant_id)
    .first<TenantRow>();
   if (!ownerTenant) {
-   return renderSimplePage('Tenant not found', 'Your OrbitDesk session expired before linking finished. Please sign in and retry.', 400);
+   return renderSimplePage('Tenant not found', 'Your WorkEnvoy session expired before linking finished. Please sign in and retry.', 400);
   }
   tenantId = ownerTenant.tenant_id;
   await env.DB.prepare('UPDATE tenants SET updated_at = ?, last_seen_at = ? WHERE tenant_id = ?')
@@ -511,14 +511,14 @@ export async function handleGoogleCallback(
    if (!configuredOwner) {
     return renderSimplePage(
      'Owner configuration required',
-     'Set OWNER_EMAIL on this self-hosted OrbitDesk instance before signing in.',
+     'Set OWNER_EMAIL on this self-hosted WorkEnvoy instance before signing in.',
      403
     );
    }
    if (email !== configuredOwner) {
     return renderSimplePage(
      'Owner access required',
-     'This self-hosted OrbitDesk instance is locked to its configured owner account.',
+     'This self-hosted WorkEnvoy instance is locked to its configured owner account.',
      403
     );
    }
@@ -558,7 +558,7 @@ export async function handleGoogleCallback(
      } else {
       return renderSimplePage(
        'Beta capacity reached',
-       `This hosted OrbitDesk beta is currently capped at ${cap} tenants. You can self-host OrbitDesk free on Cloudflare Workers.`,
+       `This hosted WorkEnvoy beta is currently capped at ${cap} tenants. You can self-host WorkEnvoy free on Cloudflare Workers.`,
        403
       );
      }

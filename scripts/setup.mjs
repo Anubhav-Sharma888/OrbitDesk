@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// OrbitDesk Edge — Interactive Self-Host Onboarding CLI
+// WorkEnvoy Edge — Interactive Self-Host Onboarding CLI
 // Version is read dynamically from package.json.
 // Pure Node 24+ built-ins, zero external dependencies.
 //
@@ -28,7 +28,7 @@ export const DEFAULT_DRY_RUN_WORKER_URL = 'https://workenvoy.<your-subdomain>.wo
 export const REDACTED_D1_DATABASE_ID = 'REDACTED_D1_DATABASE_ID_PREVIEW';
 
 /**
- * Reads the current OrbitDesk version from `package.json` so CLI banners never drift.
+ * Reads the current WorkEnvoy version from `package.json` so CLI banners never drift.
  */
 export function readPackageVersion(repoRoot = DEFAULT_REPO_ROOT) {
   try {
@@ -255,12 +255,12 @@ export function renderWranglerConfig(template, opts = {}) {
     if (!ALLOWED_MODES.has(mode)) {
       throw new Error(`Invalid mode "${mode}". Expected "self_hosted" or "beta_multi_tenant".`);
     }
-    if (!/^ORBITDESK_MODE\s*=\s*"[^"]*"/m.test(output)) {
-      throw new Error('Template is missing `ORBITDESK_MODE = "..."`');
+    if (!/^WORKENVOY_MODE\s*=\s*"[^"]*"/m.test(output)) {
+      throw new Error('Template is missing `WORKENVOY_MODE = "..."`');
     }
     output = output.replace(
-      /^ORBITDESK_MODE\s*=\s*"[^"]*"/m,
-      () => `ORBITDESK_MODE = "${escapeTomlString(mode)}"`
+      /^WORKENVOY_MODE\s*=\s*"[^"]*"/m,
+      () => `WORKENVOY_MODE = "${escapeTomlString(mode)}"`
     );
   }
 
@@ -268,12 +268,12 @@ export function renderWranglerConfig(template, opts = {}) {
     const normalizedBaseUrl = normalizeWorkerOrigin(opts.baseUrl, {
       allowPlaceholder: Boolean(opts.allowPlaceholderUrl),
     });
-    if (!/^ORBITDESK_BASE_URL\s*=\s*"[^"]*"/m.test(output)) {
-      throw new Error('Template is missing `ORBITDESK_BASE_URL = "..."`');
+    if (!/^WORKENVOY_BASE_URL\s*=\s*"[^"]*"/m.test(output)) {
+      throw new Error('Template is missing `WORKENVOY_BASE_URL = "..."`');
     }
     output = output.replace(
-      /^ORBITDESK_BASE_URL\s*=\s*"[^"]*"/m,
-      () => `ORBITDESK_BASE_URL = "${escapeTomlString(normalizedBaseUrl)}"`
+      /^WORKENVOY_BASE_URL\s*=\s*"[^"]*"/m,
+      () => `WORKENVOY_BASE_URL = "${escapeTomlString(normalizedBaseUrl)}"`
     );
   }
 
@@ -423,7 +423,7 @@ export function parseD1CreateOutput(output) {
 
 /**
  * Builds the concise copy-paste Google Cloud Console OAuth 2.0 Web Client checklist
- * aligned with OrbitDesk Edge (`docs/deploy-cloudflare-free.md` and `src/edge/oauth21.ts`).
+ * aligned with WorkEnvoy Edge (`docs/deploy-cloudflare-free.md` and `src/edge/oauth21.ts`).
  *
  * @param {string} workerUrl Deployed Worker origin (e.g. `https://workenvoy.alice.workers.dev`)
  * @returns {string}
@@ -512,7 +512,7 @@ export function parseArgs(argv) {
 function getHelpText(repoRoot = DEFAULT_REPO_ROOT) {
   const version = readPackageVersion(repoRoot);
   return [
-    `OrbitDesk Edge Self-Host Setup CLI (v${version})`,
+    `WorkEnvoy Edge Self-Host Setup CLI (v${version})`,
     '',
     'Usage:',
     '  node scripts/setup.mjs [options]',
@@ -521,7 +521,7 @@ function getHelpText(repoRoot = DEFAULT_REPO_ROOT) {
     '  --check                Non-interactive preflight diagnostics (prints zero secrets/IDs)',
     '  --dry-run, -n          Print the 6-step setup plan, redacted config preview, and GCP checklist',
     '  --worker-url <url>     Optional Worker HTTPS URL for --dry-run preview',
-    '  --mode <mode>          Optional ORBITDESK_MODE (self_hosted | beta_multi_tenant) for --dry-run',
+    '  --mode <mode>          Optional WORKENVOY_MODE (self_hosted | beta_multi_tenant) for --dry-run',
     '  --owner-email <email>  Optional OWNER_EMAIL placeholder for --dry-run preview',
     '  --help, -h             Show this help message',
   ].join('\n');
@@ -590,7 +590,7 @@ export function runPreflightCheck({ repoRoot = DEFAULT_REPO_ROOT, checkWrangler 
   const ok = nodeOk && templateExists && migrationExists;
 
   const lines = [
-    `OrbitDesk Edge Setup v${version} — Preflight Diagnostics (--check)`,
+    `WorkEnvoy Edge Setup v${version} — Preflight Diagnostics (--check)`,
     `  [${nodeOk ? 'PASS' : 'FAIL'}] Node.js version: v${nodeVersion} (requires >= ${MIN_NODE_MAJOR})`,
     `  [${templateExists ? 'PASS' : 'FAIL'}] wrangler.template.toml: ${templateExists ? 'present' : 'missing'}`,
     `  [${migrationExists ? 'PASS' : 'FAIL'}] migrations/0001_init.sql: ${migrationExists ? 'present' : 'missing'}`,
@@ -653,13 +653,13 @@ export function runDryRun({
   const gcpChecklist = buildGcpChecklist(normalizedOrigin);
 
   const plan = [
-    `[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan (v${version})`,
+    `[dry-run] WorkEnvoy Edge 6-Step Self-Host Setup Plan (v${version})`,
     '  1. Preflight check: verify Node.js >= 24 and Cloudflare auth (`wrangler whoami`, auto-detecting `workers.dev` subdomain when available).',
     '  2. D1 database & config: run `wrangler d1 create workenvoy-db` (or use existing database_id) and render `wrangler.toml` from `wrangler.template.toml` (OWNER_EMAIL and optional GEMINI_FREE_PLAN_CONFIRMED live in `[vars]`, never duplicated as secrets; refuses to overwrite existing `wrangler.toml` without confirmation; supports placeholder URL until first deploy).',
     '  3. Apply SQL schema: run `wrangler d1 execute workenvoy-db --remote --file=migrations/0001_init.sql`.',
-    '  4. Master encryption key: auto-generate 32-byte base64url `ORBITDESK_MASTER_KEY` and pipe via stdin to `wrangler secret put ORBITDESK_MASTER_KEY` (value is NEVER printed).',
+    '  4. Master encryption key: auto-generate 32-byte base64url `WORKENVOY_MASTER_KEY` and pipe via stdin to `wrangler secret put WORKENVOY_MASTER_KEY` (value is NEVER printed).',
     `  5. Google OAuth, optional VAPID & secrets: print Google Cloud Console checklist (${normalizedOrigin}/oauth/google/callback, 9 Workspace APIs + optional Zoho callback) and run \`wrangler secret put\` for GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, optional GEMINI_API_KEY, and optional Web Push VAPID keys (auto-generated ES256 VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT piped via stdin; private key is NEVER printed). Note: OWNER_EMAIL and GEMINI_FREE_PLAN_CONFIRMED are configured in wrangler.toml [vars], NOT as secrets.`,
-    `  6. Build, deploy & verify: run \`npm run build:edge\`, \`wrangler deploy --config wrangler.toml\` (or \`npm run deploy\`), and verify \`GET ${normalizedOrigin}/api/health\` (if using a placeholder URL, deploy first, copy the real workers.dev URL into ORBITDESK_BASE_URL + GCP Redirect URI, and re-deploy).`,
+    `  6. Build, deploy & verify: run \`npm run build:edge\`, \`wrangler deploy --config wrangler.toml\` (or \`npm run deploy\`), and verify \`GET ${normalizedOrigin}/api/health\` (if using a placeholder URL, deploy first, copy the real workers.dev URL into WORKENVOY_BASE_URL + GCP Redirect URI, and re-deploy).`,
     '',
     '--- Generated wrangler.toml preview (database_id redacted, zero secrets) ---',
     previewConfig.trimEnd(),
@@ -717,7 +717,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
   const version = readPackageVersion(repoRoot);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    process.stdout.write(`\nOrbitDesk Edge Self-Host Setup CLI (v${version})\n`);
+    process.stdout.write(`\nWorkEnvoy Edge Self-Host Setup CLI (v${version})\n`);
 
     // Step 1: Preflight check (node >= 24, wrangler whoami)
     process.stdout.write('\n[Step 1/6] Preflight check\n');
@@ -772,7 +772,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
         workerOrigin = DEFAULT_DRY_RUN_WORKER_URL;
         deferredWorkerUrl = true;
         process.stdout.write(
-          'Using placeholder ORBITDESK_BASE_URL for now. Post-deploy steps: run `npm run deploy` (`npx wrangler deploy --config wrangler.toml`) first -> copy your real `https://workenvoy.<subdomain>.workers.dev` URL -> update ORBITDESK_BASE_URL in wrangler.toml and Google Cloud Redirect URI -> re-deploy.\n'
+          'Using placeholder WORKENVOY_BASE_URL for now. Post-deploy steps: run `npm run deploy` (`npx wrangler deploy --config wrangler.toml`) first -> copy your real `https://workenvoy.<subdomain>.workers.dev` URL -> update WORKENVOY_BASE_URL in wrangler.toml and Google Cloud Redirect URI -> re-deploy.\n'
         );
       }
     } else {
@@ -871,13 +871,13 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       return 1;
     }
 
-    // Step 4: Auto-generate ORBITDESK_MASTER_KEY and pipe via stdin (NEVER print value!)
-    process.stdout.write('\n[Step 4/6] Generate & upload ORBITDESK_MASTER_KEY\n');
+    // Step 4: Auto-generate WORKENVOY_MASTER_KEY and pipe via stdin (NEVER print value!)
+    process.stdout.write('\n[Step 4/6] Generate & upload WORKENVOY_MASTER_KEY\n');
     const masterKey = generateMasterKey();
     if (
-      !putSecretViaStdin(wranglerCmd, repoRoot, 'ORBITDESK_MASTER_KEY', masterKey, {
+      !putSecretViaStdin(wranglerCmd, repoRoot, 'WORKENVOY_MASTER_KEY', masterKey, {
         successMessage:
-          'Generated 32-byte base64url ORBITDESK_MASTER_KEY and uploaded via stdin (secret value hidden).',
+          'Generated 32-byte base64url WORKENVOY_MASTER_KEY and uploaded via stdin (secret value hidden).',
       })
     ) {
       return 1;
@@ -1008,7 +1008,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
       process.stdout.write(
         '1. Copy the deployed `https://workenvoy.<subdomain>.workers.dev` URL printed by `wrangler deploy --config wrangler.toml` above.\n'
       );
-      process.stdout.write('2. Update `ORBITDESK_BASE_URL` in `wrangler.toml` with that exact HTTPS origin.\n');
+      process.stdout.write('2. Update `WORKENVOY_BASE_URL` in `wrangler.toml` with that exact HTTPS origin.\n');
       process.stdout.write(
         '3. Update Google Cloud Console -> Authorized JavaScript origin & redirect URI (`<your-url>/oauth/google/callback`).\n'
       );
@@ -1038,7 +1038,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
     process.stdout.write(
       `Health check OK: mode=${String(healthJson.mode)} version=${String(healthJson.version)} d1=${String(healthJson.d1)}\n`
     );
-    process.stdout.write(`\nOrbitDesk Edge is live at ${workerOrigin}\n`);
+    process.stdout.write(`\nWorkEnvoy Edge is live at ${workerOrigin}\n`);
     process.stdout.write(`Remote MCP endpoint: ${workerOrigin}/mcp\n`);
     return 0;
   } finally {

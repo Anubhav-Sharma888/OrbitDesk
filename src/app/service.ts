@@ -11,7 +11,7 @@ import {ExportService} from '../storage/exports.js';
 import type {GroqConfiguration} from '../ai/groq.js';
 import {AI_MODEL_PATTERN,PROVIDER_CATALOG,PROVIDER_IDS,createAiProvider,isAiProviderId,validateAiConfig,type AiProvider,type AiProviderConfig} from '../ai/provider.js';
 import {DEFAULT_GEMINI_MODEL} from '../ai/gemini.js';
-import {OrbitDeskAgent,extractActionableItems,scrubSecrets,type AgentRunResult} from '../ai/agent.js';
+import {WorkEnvoyAgent,extractActionableItems,scrubSecrets,type AgentRunResult} from '../ai/agent.js';
 import {AiProposalService} from '../ai/proposals.js';
 import {sourceKey} from '../tasks/correlate.js';
 import {addMemoryFact,buildMemoryState,clearAllMemory,clearMemoryProfile,deleteMemoryFact,mergeAutoProfilePatch,normalizeMemoryScope,recordDraftRefinePreference,saveMemoryProfile,type DraftRefineStyle} from '../shared/memory.js';
@@ -457,7 +457,7 @@ export class AppService {
   const secrets=this.secretValues(settings);
   const result:AgentRunResult=this.deps.agentRunner
    ?this.deps.agentRunner({conversationId:p.conversationId,text:prompt,requestId,settings,history})
-   :new OrbitDeskAgent({
+   :new WorkEnvoyAgent({
      store:this.deps.store,
      clock:this.deps.clock,
      ids:this.deps.ids,
@@ -604,7 +604,7 @@ export class AppService {
  // idempotently (deterministic event IDs + remote state checks). It acts on
  // open tasks plus any task that still owns calendar links whose routing
  // decision is not 'review' — review leaves existing events untouched, while
- // complete/dismiss/ignore/route-change reconcile obsolete OrbitDesk-owned
+ // complete/dismiss/ignore/route-change reconcile obsolete WorkEnvoy-owned
  // mappings. Eligible tasks rotate fairly: a durable cursor starts each pass
  // after the last task the previous pass processed, so later tasks eventually
  // receive consideration even when older tasks stay open. LIVE CALENDAR

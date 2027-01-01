@@ -113,10 +113,10 @@ jobs:
       - name: Syntax-check Android Java sources (javac --release 17)
         run: |
           ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          OUT_DIR="$RUNNER_TEMP/orbitdesk-javac-check"
+          OUT_DIR="$RUNNER_TEMP/workenvoy-javac-check"
           rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
           javac --release 17 -cp "$ANDROID_JAR" -d "$OUT_DIR" \
-            android/app/src/main/java/com/orbitdesk/app/*.java
+            android/app/src/main/java/com/workenvoy/app/*.java
           rm -rf "$OUT_DIR"
 
       - name: Setup Gradle 8.10

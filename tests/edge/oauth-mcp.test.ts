@@ -18,15 +18,15 @@ import { REMOTE_TOOL_NAMES, handleRemoteMcp } from '../../src/mcp/remote.js';
 import type { EdgeEnv, GoogleGrantRecord } from '../../src/edge/types.js';
 import type { CalendarView, SourceItem } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'test-master-key-for-edge-oauth-mcp-suite-32b';
 
 function makeEnv(overrides: Partial<EdgeEnv> = {}): EdgeEnv {
  return {
   DB: new InMemoryD1Database(),
-  ORBITDESK_MODE: 'self_hosted',
-  ORBITDESK_BASE_URL: BASE_URL,
-  ORBITDESK_MASTER_KEY: MASTER_KEY,
+  WORKENVOY_MODE: 'self_hosted',
+  WORKENVOY_BASE_URL: BASE_URL,
+  WORKENVOY_MASTER_KEY: MASTER_KEY,
   OWNER_EMAIL: 'owner@example.com',
   GOOGLE_CLIENT_ID: 'google-client-id.apps.googleusercontent.com',
   GOOGLE_CLIENT_SECRET: 'google-client-secret',
@@ -76,7 +76,7 @@ async function completeOAuthFlow(
  scope: string;
 }> {
  const redirectUri = options.redirectUri ?? 'http://127.0.0.1:4444/callback';
- const scope = options.scope ?? 'orbitdesk:read orbitdesk:write orbitdesk:sync';
+ const scope = options.scope ?? 'workenvoy:read workenvoy:write workenvoy:sync';
  const regRes = await handleOAuthRequest(
   new Request(`${BASE_URL}/oauth/register`, {
    method: 'POST',
@@ -190,7 +190,7 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   expect(await prm!.json()).toMatchObject({
    resource: `${BASE_URL}/mcp`,
    authorization_servers: [BASE_URL],
-   scopes_supported: ['orbitdesk:read', 'orbitdesk:write', 'orbitdesk:sync']
+   scopes_supported: ['workenvoy:read', 'workenvoy:write', 'workenvoy:sync']
   });
 
   const asm = await handleOAuthRequest(new Request(`${BASE_URL}/.well-known/oauth-authorization-server`), env);
@@ -436,7 +436,7 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
  });
 
  it('enforces OWNER_EMAIL in self_hosted mode and MAX_BETA_TENANTS in beta_multi_tenant mode', async () => {
-  const selfHosted = makeEnv({ ORBITDESK_MODE: 'self_hosted', OWNER_EMAIL: 'owner@example.com' });
+  const selfHosted = makeEnv({ WORKENVOY_MODE: 'self_hosted', OWNER_EMAIL: 'owner@example.com' });
   const reg = await handleOAuthRequest(
    new Request(`${BASE_URL}/oauth/register`, {
     method: 'POST',
@@ -471,7 +471,7 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   expect(denied?.status).toBe(403);
 
   // beta_multi_tenant cap = 2
-  const beta = makeEnv({ ORBITDESK_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined, MAX_BETA_TENANTS: '2' });
+  const beta = makeEnv({ WORKENVOY_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined, MAX_BETA_TENANTS: '2' });
   await completeOAuthFlow(beta, { sub: 'u1', email: 'u1@example.com' });
   await completeOAuthFlow(beta, { sub: 'u2', email: 'u2@example.com' });
 
@@ -522,7 +522,7 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   );
   expect(androidRes?.status).toBe(200);
   const androidHtml = await androidRes!.text();
-  expect(androidHtml).toContain('Sign in to OrbitDesk Android');
+  expect(androidHtml).toContain('Sign in to WorkEnvoy Android');
   expect(androidHtml).not.toMatch(/MCP client/i);
   expect(androidHtml).toContain('<details');
   expect(androidHtml).toContain('Customize individual Google Workspace permissions');
@@ -569,7 +569,7 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
  });
 
  it('does not force OWNER_EMAIL login_hint in self_hosted mode unless user explicitly passes login_hint', async () => {
-  const env = makeEnv({ ORBITDESK_MODE: 'self_hosted', OWNER_EMAIL: 'owner@example.com' });
+  const env = makeEnv({ WORKENVOY_MODE: 'self_hosted', OWNER_EMAIL: 'owner@example.com' });
 
   // 1. /oauth/login?direct=1 without login_hint -> NO login_hint param, keeps prompt=consent select_account
   const directNoHint = await handleOAuthRequest(new Request(`${BASE_URL}/oauth/login?direct=1`), env);
@@ -661,7 +661,7 @@ describe('OAuth 2.1 + PKCE Authorization Server', () => {
   expect(authUrlWithHint.searchParams.get('prompt')).toBe('consent select_account');
  });
 
- it('extends session TTL to 30 days and rotates refresh_token cleanly for public PKCE orbitdesk-android client', async () => {
+ it('extends session TTL to 30 days and rotates refresh_token cleanly for public PKCE workenvoy-android client', async () => {
   expect(SESSION_TTL_SECONDS).toBe(30 * 24 * 3600);
   const env = makeEnv();
   const fixedNow = Date.parse('2026-12-25T10:00:00Z');
@@ -875,12 +875,12 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
   expect(REMOTE_TOOL_NAMES.length).toBeGreaterThanOrEqual(18);
   expect(REMOTE_TOOL_NAMES).not.toContain('send_email');
   expect(REMOTE_TOOL_NAMES).not.toContain('draft.send');
-  expect(REMOTE_TOOL_NAMES).not.toContain('orbitdesk_send_email');
-  expect(REMOTE_TOOL_NAMES).not.toContain('orbitdesk_send_draft');
+  expect(REMOTE_TOOL_NAMES).not.toContain('workenvoy_send_email');
+  expect(REMOTE_TOOL_NAMES).not.toContain('workenvoy_send_draft');
  });
 
  it('isolates tenants completely across task CRUD, routes, drafts, and sources', async () => {
-  const env = makeEnv({ ORBITDESK_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
+  const env = makeEnv({ WORKENVOY_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
   const tenantA = await completeOAuthFlow(env, { sub: 'tenant-a', email: 'a@example.com' });
   const tenantB = await completeOAuthFlow(env, { sub: 'tenant-b', email: 'b@example.com' });
 
@@ -889,7 +889,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    id: 1,
    method: 'tools/call',
    params: {
-    name: 'orbitdesk_create_task',
+    name: 'workenvoy_create_task',
     arguments: { title: 'Tenant A secret task', dueDate: '2026-12-25', category: 'exam' }
    }
   });
@@ -900,7 +900,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 2,
    method: 'tools/call',
-   params: { name: 'orbitdesk_list_tasks', arguments: { status: 'all' } }
+   params: { name: 'workenvoy_list_tasks', arguments: { status: 'all' } }
   });
   expect(JSON.parse(listB.json.result.content[0].text).tasks).toHaveLength(0);
 
@@ -908,7 +908,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 3,
    method: 'tools/call',
-   params: { name: 'orbitdesk_get_task', arguments: { id: taskA.id } }
+   params: { name: 'workenvoy_get_task', arguments: { id: taskA.id } }
   });
   expect(getB.json.result.isError).toBe(true);
 
@@ -916,7 +916,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 4,
    method: 'tools/call',
-   params: { name: 'orbitdesk_complete_task', arguments: { id: taskA.id } }
+   params: { name: 'workenvoy_complete_task', arguments: { id: taskA.id } }
   });
   expect(JSON.parse(completeA.json.result.content[0].text)).toMatchObject({
    classroomSubmitted: false,
@@ -925,13 +925,13 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
  });
 
  it('enforces scope checks, writable-only calendar writes, draft-only replies, and safe settings', async () => {
-  const env = makeEnv({ ORBITDESK_MODE: 'self_hosted', OWNER_EMAIL: 'owner@example.com' });
-  const readOnly = await completeOAuthFlow(env, { sub: 'sub-ro', email: 'owner@example.com' }, { scope: 'orbitdesk:read' });
+  const env = makeEnv({ WORKENVOY_MODE: 'self_hosted', OWNER_EMAIL: 'owner@example.com' });
+  const readOnly = await completeOAuthFlow(env, { sub: 'sub-ro', email: 'owner@example.com' }, { scope: 'workenvoy:read' });
   const deniedWrite = await callMcp(env, readOnly.accessToken, {
    jsonrpc: '2.0',
    id: 1,
    method: 'tools/call',
-   params: { name: 'orbitdesk_create_task', arguments: { title: 'Should fail' } }
+   params: { name: 'workenvoy_create_task', arguments: { title: 'Should fail' } }
   });
   expect(deniedWrite.json.result.isError).toBe(true);
   expect(deniedWrite.json.result.content[0].text).toContain('INSUFFICIENT_SCOPE');
@@ -965,7 +965,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    id: 2,
    method: 'tools/call',
    params: {
-    name: 'orbitdesk_create_reply_draft',
+    name: 'workenvoy_create_reply_draft',
     arguments: { connectionId: connId, sourceId: 'm-1', userContent: 'Will share an update today.' }
    }
   });
@@ -979,7 +979,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 3,
    method: 'tools/call',
-   params: { name: 'orbitdesk_create_task', arguments: { title: 'Prep demo', dueDate: '2026-12-28' } }
+   params: { name: 'workenvoy_create_task', arguments: { title: 'Prep demo', dueDate: '2026-12-28' } }
   });
   const taskId = JSON.parse(created.json.result.content[0].text).task.id;
 
@@ -987,7 +987,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 4,
    method: 'tools/call',
-   params: { name: 'orbitdesk_add_to_calendar', arguments: { taskId, connectionId: connId, calendarId: 'readonly' } }
+   params: { name: 'workenvoy_add_to_calendar', arguments: { taskId, connectionId: connId, calendarId: 'readonly' } }
   });
   expect(roCal.json.result.isError).toBe(true);
   expect(roCal.json.result.content[0].text).toContain('CALENDAR_UNWRITABLE');
@@ -1017,7 +1017,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
     jsonrpc: '2.0',
     id: 5,
     method: 'tools/call',
-    params: { name: 'orbitdesk_add_to_calendar', arguments: { taskId, connectionId: connId, calendarId: 'primary' } }
+    params: { name: 'workenvoy_add_to_calendar', arguments: { taskId, connectionId: connId, calendarId: 'primary' } }
    },
    {},
    calendarMockFetch
@@ -1031,7 +1031,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 6,
    method: 'tools/call',
-   params: { name: 'orbitdesk_update_settings', arguments: { apiKey: 'AIza-no' } }
+   params: { name: 'workenvoy_update_settings', arguments: { apiKey: 'AIza-no' } }
   });
   expect(badKey.json.result.isError).toBe(true);
 
@@ -1039,17 +1039,17 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 7,
    method: 'tools/call',
-   params: { name: 'orbitdesk_update_settings', arguments: { aiEnabled: true, aiConsent: false } }
+   params: { name: 'workenvoy_update_settings', arguments: { aiEnabled: true, aiConsent: false } }
   });
   expect(badConsent.json.result.isError).toBe(true);
 
   // Confirm encrypted Google grant is never plaintext in D1.
-  const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+  const vault = new EdgeSecretVault(env.DB, tenantId, env.WORKENVOY_MASTER_KEY);
   const grant = await vault.getJson<GoogleGrantRecord>(`grant:${connId}`);
   expect(grant?.refreshToken).toBe('google-refresh-sub-ro');
  });
 
- it('runs orbitdesk_run_agent with Gemini header-only key and bounded tool loop', async () => {
+ it('runs workenvoy_run_agent with Gemini header-only key and bounded tool loop', async () => {
   const secretKey = 'AIza_EDGE_TEST_KEY_SECRET_12345';
   const env = makeEnv({ GEMINI_API_KEY: secretKey, GEMINI_MODEL: 'gemini-3.8-flash', GEMINI_FREE_PLAN_CONFIRMED: 'true' });
   const flow = await completeOAuthFlow(env, { sub: 'sub-ai', email: 'owner@example.com' });
@@ -1058,7 +1058,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 1,
    method: 'tools/call',
-   params: { name: 'orbitdesk_update_settings', arguments: { aiEnabled: true, aiConsent: true } }
+   params: { name: 'workenvoy_update_settings', arguments: { aiEnabled: true, aiConsent: true } }
   });
 
   let step = 0;
@@ -1071,7 +1071,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    if (step === 1) {
     return new Response(
      JSON.stringify({
-      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'orbitdesk_create_task', args: { title: 'Agent created task' } } }] }, finishReason: 'STOP' }]
+      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'workenvoy_create_task', args: { title: 'Agent created task' } } }] }, finishReason: 'STOP' }]
      }),
      { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
@@ -1091,18 +1091,18 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
     jsonrpc: '2.0',
     id: 2,
     method: 'tools/call',
-    params: { name: 'orbitdesk_run_agent', arguments: { prompt: 'Create a task called Agent created task' } }
+    params: { name: 'workenvoy_run_agent', arguments: { prompt: 'Create a task called Agent created task' } }
    },
    {},
    geminiFetch
   );
   const out = JSON.parse(agentRes.json.result.content[0].text);
   expect(out.roundsUsed).toBe(2);
-  expect(out.toolTraces[0]).toEqual({ tool: 'orbitdesk_create_task', status: 'ok' });
+  expect(out.toolTraces[0]).toEqual({ tool: 'workenvoy_create_task', status: 'ok' });
   expect(JSON.stringify(agentRes.json)).not.toContain(secretKey);
  });
 
- it('fails closed when orbitdesk_add_to_calendar targets an uncached calendar', async () => {
+ it('fails closed when workenvoy_add_to_calendar targets an uncached calendar', async () => {
   const env = makeEnv();
   const flow = await completeOAuthFlow(env, { sub: 'sub-cal-fc', email: 'owner@example.com' });
   const connId = 'g_' + (await sha256Hex('sub-cal-fc')).slice(0, 16);
@@ -1111,7 +1111,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 1,
    method: 'tools/call',
-   params: { name: 'orbitdesk_create_task', arguments: { title: 'Uncached cal task', dueDate: '2026-12-28' } }
+   params: { name: 'workenvoy_create_task', arguments: { title: 'Uncached cal task', dueDate: '2026-12-28' } }
   });
   const taskId = JSON.parse(created.json.result.content[0].text).task.id;
 
@@ -1119,7 +1119,7 @@ describe('Remote Streamable HTTP MCP (/mcp)', () => {
    jsonrpc: '2.0',
    id: 2,
    method: 'tools/call',
-   params: { name: 'orbitdesk_add_to_calendar', arguments: { taskId, connectionId: connId, calendarId: 'missing-cal' } }
+   params: { name: 'workenvoy_add_to_calendar', arguments: { taskId, connectionId: connId, calendarId: 'missing-cal' } }
   });
   expect(res.json.result.isError).toBe(true);
   expect(res.json.result.content[0].text).toContain('CALENDAR_UNWRITABLE');
@@ -1213,7 +1213,7 @@ describe('Wave 1 OAuth 2.1 Security Hardening', () => {
   const csrfMatch = html.match(/name="csrf_token"\s+value="([^"]+)"/);
   expect(csrfMatch).toBeTruthy();
   const csrfCookiePair = (getRes!.headers.get('set-cookie') ?? '').split(';')[0];
-  expect(csrfCookiePair).toContain('orbitdesk_csrf=');
+  expect(csrfCookiePair).toContain('workenvoy_csrf=');
 
   // POST without CSRF token -> 403
   const badPost = await handleOAuthRequest(
@@ -1381,7 +1381,7 @@ describe('Wave 1 OAuth 2.1 Security Hardening', () => {
      body: new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
-      scope: 'orbitdesk:read',
+      scope: 'workenvoy:read',
       code_challenge: challenge,
       code_challenge_method: 'S256',
       resource,
@@ -1520,7 +1520,7 @@ describe('Wave 1 OAuth 2.1 Security Hardening', () => {
  });
 
  it('validates MCP-Session-Id on POST /mcp (non-initialize), updates last_seen_at, and preserves stateless requests', async () => {
-  const env = makeEnv({ ORBITDESK_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
+  const env = makeEnv({ WORKENVOY_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
   const flowA = await completeOAuthFlow(env, { sub: 'sess-a', email: 'a@example.com' });
   const flowB = await completeOAuthFlow(env, { sub: 'sess-b', email: 'b@example.com' });
 

@@ -1,4 +1,4 @@
-package com.orbitdesk.app;
+package com.workenvoy.app;
 
 import org.junit.Test;
 
@@ -13,10 +13,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Pure JUnit 4 unit tests for OrbitDesk Android core security, URL normalization,
+ * Pure JUnit 4 unit tests for WorkEnvoy Android core security, URL normalization,
  * server list deduplication/validation, and CachedAccessToken generation guard logic.
  */
-public class OrbitDeskUnitTest {
+public class WorkEnvoyUnitTest {
 
     // -------------------------------------------------------------------------
     // URL origin normalization & trust checks
@@ -53,13 +53,13 @@ public class OrbitDeskUnitTest {
 
     @Test
     public void isExactLocalDemoUrl_allowsOnlyBundledAssetPath() {
-        assertTrue(MainActivity.isExactLocalDemoUrl("file:///android_asset/orbitdesk.html"));
+        assertTrue(MainActivity.isExactLocalDemoUrl("file:///android_asset/workenvoy.html"));
         assertFalse(MainActivity.isExactLocalDemoUrl(null));
         assertFalse(MainActivity.isExactLocalDemoUrl(""));
-        assertFalse(MainActivity.isExactLocalDemoUrl("file://evil.example/android_asset/orbitdesk.html"));
+        assertFalse(MainActivity.isExactLocalDemoUrl("file://evil.example/android_asset/workenvoy.html"));
         assertFalse(MainActivity.isExactLocalDemoUrl("file:///android_asset/other.html"));
         assertFalse(MainActivity.isExactLocalDemoUrl("file:///android_asset/../etc/passwd"));
-        assertFalse(MainActivity.isExactLocalDemoUrl("https://example.com/android_asset/orbitdesk.html"));
+        assertFalse(MainActivity.isExactLocalDemoUrl("https://example.com/android_asset/workenvoy.html"));
     }
 
     @Test
@@ -249,10 +249,10 @@ public class OrbitDeskUnitTest {
 
     @Test
     public void androidAppLinks_resolvesAndValidatesVerifiedCallbackOnlyForConfiguredHost() {
-        String host = "orbitdesk-edge.example.workers.dev";
+        String host = "workenvoy-edge.example.workers.dev";
         assertEquals(
-                "https://orbitdesk-edge.example.workers.dev/oauth/android-callback",
-                MainActivity.resolveOAuthRedirectUri("https://ORBITDESK-EDGE.EXAMPLE.WORKERS.DEV/", host)
+                "https://workenvoy-edge.example.workers.dev/oauth/android-callback",
+                MainActivity.resolveOAuthRedirectUri("https://WORKENVOY-EDGE.EXAMPLE.WORKERS.DEV/", host)
         );
         // Falls back to custom scheme when server host differs or App Link host is unconfigured
         assertEquals(
@@ -261,7 +261,7 @@ public class OrbitDeskUnitTest {
         );
         assertEquals(
                 MainActivity.OAUTH_REDIRECT_URI,
-                MainActivity.resolveOAuthRedirectUri("https://orbitdesk-edge.example.workers.dev", "")
+                MainActivity.resolveOAuthRedirectUri("https://workenvoy-edge.example.workers.dev", "")
         );
         assertEquals(
                 MainActivity.OAUTH_REDIRECT_URI,
@@ -269,13 +269,13 @@ public class OrbitDeskUnitTest {
         );
 
         // Callback URL matching accepts custom scheme and exact verified HTTPS callback only
-        assertTrue(MainActivity.isAuthCallbackUrl("orbitdesk://auth?code=abc&state=xyz", host));
-        assertTrue(MainActivity.isAuthCallbackUrl("https://orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc&state=xyz", host));
-        assertFalse(MainActivity.isAuthCallbackUrl("http://orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", host));
+        assertTrue(MainActivity.isAuthCallbackUrl("workenvoy://auth?code=abc&state=xyz", host));
+        assertTrue(MainActivity.isAuthCallbackUrl("https://workenvoy-edge.example.workers.dev/oauth/android-callback?code=abc&state=xyz", host));
+        assertFalse(MainActivity.isAuthCallbackUrl("http://workenvoy-edge.example.workers.dev/oauth/android-callback?code=abc", host));
         assertFalse(MainActivity.isAuthCallbackUrl("https://evil.example/oauth/android-callback?code=abc", host));
-        assertFalse(MainActivity.isAuthCallbackUrl("https://orbitdesk-edge.example.workers.dev/oauth/other?code=abc", host));
-        assertFalse(MainActivity.isAuthCallbackUrl("https://orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", ""));
-        assertFalse(MainActivity.isAuthCallbackUrl("https://user:pass@orbitdesk-edge.example.workers.dev/oauth/android-callback?code=abc", host));
+        assertFalse(MainActivity.isAuthCallbackUrl("https://workenvoy-edge.example.workers.dev/oauth/other?code=abc", host));
+        assertFalse(MainActivity.isAuthCallbackUrl("https://workenvoy-edge.example.workers.dev/oauth/android-callback?code=abc", ""));
+        assertFalse(MainActivity.isAuthCallbackUrl("https://user:pass@workenvoy-edge.example.workers.dev/oauth/android-callback?code=abc", host));
     }
 
     // -------------------------------------------------------------------------

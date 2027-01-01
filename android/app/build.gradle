@@ -2,10 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
-def releaseKeystorePath = System.getenv('ORBITDESK_KEYSTORE_PATH')
-def releaseKeystorePassword = System.getenv('ORBITDESK_KEYSTORE_PASSWORD')
-def releaseKeyAlias = System.getenv('ORBITDESK_KEY_ALIAS')
-def releaseKeyPassword = System.getenv('ORBITDESK_KEY_PASSWORD')
+def releaseKeystorePath = System.getenv('WORKENVOY_KEYSTORE_PATH')
+def releaseKeystorePassword = System.getenv('WORKENVOY_KEYSTORE_PASSWORD')
+def releaseKeyAlias = System.getenv('WORKENVOY_KEY_ALIAS')
+def releaseKeyPassword = System.getenv('WORKENVOY_KEY_PASSWORD')
 def hasReleaseSigning = [
     releaseKeystorePath,
     releaseKeystorePassword,
@@ -13,7 +13,7 @@ def hasReleaseSigning = [
     releaseKeyPassword,
 ].every { it != null && !it.trim().isEmpty() }
 
-def rawAppLinkHost = (System.getenv('ORBITDESK_APP_LINK_HOST') ?: '')
+def rawAppLinkHost = (System.getenv('WORKENVOY_APP_LINK_HOST') ?: '')
     .trim()
     .toLowerCase(Locale.ROOT)
     .replaceFirst('^https?://', '')
@@ -24,19 +24,19 @@ def configuredAppLinkHost = (rawAppLinkHost ==~ /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z
     : ''
 
 android {
-    namespace 'com.orbitdesk.app'
+    namespace 'com.workenvoy.app'
     compileSdk 36
 
     defaultConfig {
-        applicationId "com.orbitdesk.app"
+        applicationId "com.workenvoy.app"
         minSdk 24
         targetSdk 36
-        versionCode 25
-        versionName "5.1.0"
+        versionCode 26
+        versionName "6.0.0"
         manifestPlaceholders = [
             appLinkHost: configuredAppLinkHost ? configuredAppLinkHost : 'app-links-unconfigured.invalid'
         ]
-        resValue "string", "orbitdesk_app_link_host", configuredAppLinkHost
+        resValue "string", "workenvoy_app_link_host", configuredAppLinkHost
     }
 
     signingConfigs {

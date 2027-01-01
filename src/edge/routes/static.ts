@@ -7,9 +7,9 @@ import {
 import type { EdgeEnv } from '../types.js';
 
 const BOOT_JS =
-  "(function(){try{var t=localStorage.getItem('orbitdesk_theme');var mode=(t==='dark'||t==='light')?t:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=mode;var m=document.querySelector('meta[name=\"theme-color\"]');if(m)m.setAttribute('content',mode==='dark'?'#0F1616':'#F3F6F5');if(window.OrbitDeskNative&&typeof window.OrbitDeskNative.setThemeMode==='function'){window.OrbitDeskNative.setThemeMode(mode);}}catch(e){document.documentElement.dataset.theme='light';}})();";
+  "(function(){try{var t=localStorage.getItem('workenvoy_theme');var mode=(t==='dark'||t==='light')?t:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=mode;var m=document.querySelector('meta[name=\"theme-color\"]');if(m)m.setAttribute('content',mode==='dark'?'#0F1616':'#F3F6F5');if(window.WorkEnvoyNative&&typeof window.WorkEnvoyNative.setThemeMode==='function'){window.WorkEnvoyNative.setThemeMode(mode);}}catch(e){document.documentElement.dataset.theme='light';}})();";
 
-const SW_JS = buildOfflineSafeServiceWorker('orbitdesk-shell-v5');
+const SW_JS = buildOfflineSafeServiceWorker('workenvoy-shell-v6');
 
 const DEFAULT_FALLBACK_HTML =
   '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WorkEnvoy Edge</title><body style="background:#0a0d16;color:#f5f7ff;font-family:system-ui,sans-serif;padding:40px"><h1>WorkEnvoy Edge</h1><p>Build with <code>npm run build:edge</code> to embed the v3 Living Orbit UI.</p><p><a href="/oauth/login" style="color:#10e8b8">Sign in with Google</a></p></body></html>';
@@ -173,7 +173,7 @@ export async function handleStaticRoute(
     } catch {
       d1 = 'error';
     }
-    const mode = env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
+    const mode = env.WORKENVOY_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
     return jsonResp(
       { ok: d1 === 'ok', mode, version: options.version, d1 },
       d1 === 'ok' ? 200 : 503
@@ -182,7 +182,7 @@ export async function handleStaticRoute(
 
   // Public compliance pages (Haven v3.0, zero inline scripts)
   if (path === '/privacy' && (method === 'GET' || method === 'HEAD')) {
-    const html = renderPrivacyPolicyHtml(env.ORBITDESK_BASE_URL);
+    const html = renderPrivacyPolicyHtml(env.WORKENVOY_BASE_URL);
     const etag = computeWeakEtag(html);
     const headers = securityHeaders({
       'content-type': 'text/html; charset=utf-8',
@@ -199,7 +199,7 @@ export async function handleStaticRoute(
   }
 
   if (path === '/terms' && (method === 'GET' || method === 'HEAD')) {
-    const html = renderTermsOfServiceHtml(env.ORBITDESK_BASE_URL);
+    const html = renderTermsOfServiceHtml(env.WORKENVOY_BASE_URL);
     const etag = computeWeakEtag(html);
     const headers = securityHeaders({
       'content-type': 'text/html; charset=utf-8',
@@ -222,7 +222,7 @@ export async function handleStaticRoute(
       .split(',')
       .map(part => part.trim())
       .filter(Boolean);
-    const pkg = env.ANDROID_PACKAGE_NAME?.trim() || 'com.orbitdesk.app';
+    const pkg = env.ANDROID_PACKAGE_NAME?.trim() || 'com.workenvoy.app';
     let payload: unknown[] = [];
     if (fingerprints.length > 0) {
       try {

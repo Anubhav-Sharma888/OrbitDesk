@@ -45,9 +45,9 @@ import { MemoryRecordStore } from '../../src/storage/record-store.js';
 import type { EdgeEnv } from '../../src/edge/types.js';
 import type { Clock, ConnectionView, Ids } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'v47-memory-test-master-key-32bytes!!';
-const TENANT = { tenantId: 't_mem', email: 'owner@example.com', scopes: ['orbitdesk:read', 'orbitdesk:write'] };
+const TENANT = { tenantId: 't_mem', email: 'owner@example.com', scopes: ['workenvoy:read', 'workenvoy:write'] };
 const FIXED_NOW = Date.parse('2027-01-01T08:00:00.000Z');
 
 function makeClock(nowMs = FIXED_NOW): Clock {
@@ -66,9 +66,9 @@ async function setupEdgeEnv() {
   const db = new InMemoryD1Database();
   const env: EdgeEnv = {
     DB: db,
-    ORBITDESK_MODE: 'self_hosted',
-    ORBITDESK_BASE_URL: BASE_URL,
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MODE: 'self_hosted',
+    WORKENVOY_BASE_URL: BASE_URL,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     OWNER_EMAIL: TENANT.email,
     GOOGLE_CLIENT_ID: 'gcid',
     GOOGLE_CLIENT_SECRET: 'gsec',
@@ -521,8 +521,8 @@ describe('v4.8.0 — Quota Guardrails, Background Router & Recipient Tone Matchi
     };
     const geminiEnv: EdgeEnv = {
       DB: new InMemoryD1Database(),
-      ORBITDESK_BASE_URL: BASE_URL,
-      ORBITDESK_MASTER_KEY: MASTER_KEY,
+      WORKENVOY_BASE_URL: BASE_URL,
+      WORKENVOY_MASTER_KEY: MASTER_KEY,
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
       GEMINI_API_KEY: 'gkey',

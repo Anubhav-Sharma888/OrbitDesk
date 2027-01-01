@@ -9,7 +9,7 @@ export type AgentStreamResult =
   | { ok: true; state?: UiState; value?: unknown }
   | { ok: false; error: { code: string; message: string }; state?: UiState };
 
-export interface OrbitDeskNativeBridge {
+export interface WorkEnvoyNativeBridge {
   isNative?(): boolean;
   getServerUrl?(): string;
   getSessionToken?(): string;
@@ -41,9 +41,9 @@ export interface ParsedSseFrame {
   data: string;
 }
 
-export function getNativeBridge(): OrbitDeskNativeBridge | undefined {
+export function getNativeBridge(): WorkEnvoyNativeBridge | undefined {
   if (typeof window === 'undefined') return undefined;
-  return (window as unknown as { OrbitDeskNative?: OrbitDeskNativeBridge }).OrbitDeskNative;
+  return (window as unknown as { WorkEnvoyNative?: WorkEnvoyNativeBridge }).WorkEnvoyNative;
 }
 
 export function safeUuid(): string {
@@ -84,7 +84,7 @@ export async function call(type: string, payload: Record<string, unknown> = {}):
       headers['authorization'] = `Bearer ${token}`;
     }
     if (type === 'draft.send' && payload.instruction === 'send') {
-      headers['x-orbitdesk-confirm'] = 'send';
+      headers['x-workenvoy-confirm'] = 'send';
     }
     const response = await fetch('/api/rpc', {
       method: 'POST',
@@ -94,7 +94,7 @@ export async function call(type: string, payload: Record<string, unknown> = {}):
     });
     const timing = response.headers.get('server-timing');
     if (timing && hasWindow) {
-      (window as unknown as { __orbitdeskLastTiming?: string }).__orbitdeskLastTiming = timing;
+      (window as unknown as { __workenvoyLastTiming?: string }).__workenvoyLastTiming = timing;
     }
     const body = (await response.json().catch(() => null)) as RpcResponse | null;
     return { response, body };
@@ -251,10 +251,10 @@ export async function streamAgent(
 ): Promise<AgentStreamResult> {
   const hasWindow = typeof window !== 'undefined';
   const win = hasWindow
-    ? (window as unknown as { __orbitdeskEdge?: boolean; google?: { script?: { run?: unknown } } })
+    ? (window as unknown as { __workenvoyEdge?: boolean; google?: { script?: { run?: unknown } } })
     : undefined;
   const gasRun = win?.google?.script?.run;
-  if (gasRun && !win?.__orbitdeskEdge) {
+  if (gasRun && !win?.__workenvoyEdge) {
     const fallback = await call('agent.run', payload);
     return dispatchFallbackResult(fallback, handlers);
   }
@@ -277,7 +277,7 @@ export async function streamAgent(
     });
     const timing = response.headers.get('server-timing');
     if (timing && hasWindow) {
-      (window as unknown as { __orbitdeskLastTiming?: string }).__orbitdeskLastTiming = timing;
+      (window as unknown as { __workenvoyLastTiming?: string }).__workenvoyLastTiming = timing;
     }
     return response;
   };

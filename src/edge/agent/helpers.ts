@@ -171,26 +171,26 @@ export function buildPendingActionMeta(
         summary: `Calendar: ${String(args.calendarId ?? '')}`.slice(0, 280),
       };
     }
-    case 'orbitdesk_create_doc': {
+    case 'workenvoy_create_doc': {
       const docTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Untitled doc';
       return {
         title: `Create Google Doc: ${docTitle}`.slice(0, 140),
         summary: 'Creates a new Google Doc in your connected Google account.',
       };
     }
-    case 'orbitdesk_append_sheet_row':
+    case 'workenvoy_append_sheet_row':
       return {
         title: 'Append row to Google Sheet',
         summary: `Appends a row to spreadsheet ${String(args.spreadsheetId ?? '')}`.slice(0, 280),
       };
-    case 'orbitdesk_create_google_task': {
+    case 'workenvoy_create_google_task': {
       const tTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Google task';
       return {
         title: `Create Google Task: ${tTitle}`.slice(0, 140),
         summary: 'Adds a new task to your connected Google Tasks list.',
       };
     }
-    case 'orbitdesk_complete_google_task':
+    case 'workenvoy_complete_google_task':
       return {
         title: 'Complete Google Task',
         summary: `Marks Google Task ${String(args.taskId ?? '')} complete.`.slice(0, 280),

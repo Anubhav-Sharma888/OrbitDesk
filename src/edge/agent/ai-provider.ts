@@ -91,7 +91,7 @@ export interface ResolvedEffectiveProvider extends ResolvedEnvProvider {
 }
 
 export function isServerEnvAiAllowed(env: EdgeEnv, tenantEmail?: string): boolean {
-  if (env.ORBITDESK_MODE !== 'beta_multi_tenant') return true;
+  if (env.WORKENVOY_MODE !== 'beta_multi_tenant') return true;
   if (!tenantEmail) return true;
   const owner = envGet(env, 'OWNER_EMAIL');
   if (!owner) return false;
@@ -142,7 +142,7 @@ export function scrubKey(text: string, env: EdgeEnv, tenantAiKeys?: TenantAiKeyM
   const secretKeys = new Set<string>([
     env.GOOGLE_CLIENT_SECRET,
     env.ZOHO_CLIENT_SECRET,
-    env.ORBITDESK_MASTER_KEY,
+    env.WORKENVOY_MASTER_KEY,
     env.VAPID_PRIVATE_KEY,
   ].filter((v): v is string => typeof v === 'string' && v.length >= 6));
   for (const id of PROVIDER_IDS) {

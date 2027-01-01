@@ -250,7 +250,7 @@ class V24MockRpc {
 }
 
 test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic auth & native bridge fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic auth & native bridge fixture');
   mkdirSync(ARTIFACT_DIR, { recursive: true });
 
   // 1. Unauthenticated Quiet Studio Google Sign-In screen with native bridge Switch server
@@ -264,9 +264,9 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
   await page.addInitScript(() => {
     (window as any).__serverDialogs = 0;
     (window as any).__themeModes = [];
-    (window as any).OrbitDeskNative = {
+    (window as any).WorkEnvoyNative = {
       isNative: () => true,
-      getServerUrl: () => 'https://orbitdesk-edge.example.workers.dev',
+      getServerUrl: () => 'https://workenvoy-edge.example.workers.dev',
       getSessionToken: () => '',
       openServerDialog: () => {
         (window as any).__serverDialogs += 1;
@@ -283,7 +283,7 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
   const googleBtn = page.getByRole('button', { name: 'Continue with Google', exact: true });
   await expect(googleBtn).toBeVisible();
   await expect(googleBtn.locator('svg.google-mark-svg')).toBeVisible();
-  await expect(page.getByTestId('auth-server-pill')).toContainText('orbitdesk-edge.example.workers.dev');
+  await expect(page.getByTestId('auth-server-pill')).toContainText('workenvoy-edge.example.workers.dev');
   await page.getByRole('button', { name: 'Switch server', exact: true }).click();
   expect(await page.evaluate(() => (window as any).__serverDialogs)).toBe(1);
   await page.screenshot({ path: join(ARTIFACT_DIR, 'v24-signin-light.png'), fullPage: true });
@@ -316,9 +316,9 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
     (window as any).__signOutCalls = 0;
     (window as any).__serverDialogs = 0;
     (window as any).__token = 'expired-token';
-    (window as any).OrbitDeskNative = {
+    (window as any).WorkEnvoyNative = {
       isNative: () => true,
-      getServerUrl: () => 'https://orbitdesk-edge.example.workers.dev',
+      getServerUrl: () => 'https://workenvoy-edge.example.workers.dev',
       getSessionToken: () => (window as any).__token,
       refreshSession: () => {
         (window as any).__refreshCalls += 1;
@@ -352,7 +352,7 @@ test('signInGoogleButtonSilentRefreshSignOutAndSwitchServer', async ({ page, con
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('tab', { name: 'Session', exact: true }).click();
   const sessionCard = page.locator('#settings-session-card');
-  await expect(sessionCard).toContainText('orbitdesk-edge.example.workers.dev');
+  await expect(sessionCard).toContainText('workenvoy-edge.example.workers.dev');
   await sessionCard.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect.poll(() => rpc.commands.some(c => c.type === 'auth.logout')).toBe(true);
   await expect.poll(() => page.evaluate(() => (window as any).__signOutCalls)).toBe(1);
@@ -369,7 +369,7 @@ async function openSeededChat(page: Page, title = 'Weekly planning') {
 }
 
 test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic weekly spend fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic weekly spend fixture');
   mkdirSync(ARTIFACT_DIR, { recursive: true });
   const rpc = new V24MockRpc(s => {
     s.messages = [
@@ -489,7 +489,7 @@ test('weeklySpendingCapValidationMeterMilestoneBannerResetAndMobile369HeaderFix'
 });
 
 test('scheduledTasksAll6SchedulesCalendarOptInScheduleFromChatAndUsbFixes', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Scheduled Tasks & USB QA fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Scheduled Tasks & USB QA fixture');
   mkdirSync(ARTIFACT_DIR, { recursive: true });
   const rpc = new V24MockRpc(s => {
     s.messages = [

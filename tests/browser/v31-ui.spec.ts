@@ -80,7 +80,7 @@ async function openChatByTitle(page: Page, title = 'Weekly planning') {
 }
 
 test('swrCacheInstantBootBackgroundRefreshAndFullWipeOnSignOut', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic v3.1 SWR fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic v3.1 SWR fixture');
   const initialState = makeLiveState(s => {
     s.conversations = [
       { id: 'chat-cached', version: 1, title: 'Cached SWR Chat', createdAt: now, updatedAt: now },
@@ -154,10 +154,10 @@ test('swrCacheInstantBootBackgroundRefreshAndFullWipeOnSignOut', async ({ page, 
     const swrKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('orbitdesk_swr_v1:')) swrKeys.push(k);
+      if (k && k.startsWith('workenvoy_swr_v1:')) swrKeys.push(k);
     }
     return {
-      lastActor: localStorage.getItem('orbitdesk_last_actor'),
+      lastActor: localStorage.getItem('workenvoy_last_actor'),
       swrKeys,
     };
   });
@@ -177,7 +177,7 @@ test('swrCacheInstantBootBackgroundRefreshAndFullWipeOnSignOut', async ({ page, 
   await expect(syncingPill).toHaveCount(0);
   await expect(page.locator('.haven-rail-chats').getByRole('button', { name: 'Fresh Server Chat', exact: true })).toBeVisible();
 
-  // Sign out wipes ALL orbitdesk_swr_v1:* keys and orbitdesk_last_actor immediately
+  // Sign out wipes ALL workenvoy_swr_v1:* keys and workenvoy_last_actor immediately
   await page.locator('.haven-rail').getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect.poll(() => logoutCalls).toBe(1);
   await expect(page.locator('.auth-screen')).toBeVisible();
@@ -186,10 +186,10 @@ test('swrCacheInstantBootBackgroundRefreshAndFullWipeOnSignOut', async ({ page, 
     const swrKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('orbitdesk_swr_v1:')) swrKeys.push(k);
+      if (k && k.startsWith('workenvoy_swr_v1:')) swrKeys.push(k);
     }
     return {
-      lastActor: localStorage.getItem('orbitdesk_last_actor'),
+      lastActor: localStorage.getItem('workenvoy_last_actor'),
       swrKeys,
     };
   });
@@ -198,14 +198,14 @@ test('swrCacheInstantBootBackgroundRefreshAndFullWipeOnSignOut', async ({ page, 
 });
 
 test('swrCacheWipedOnUnauthenticatedAndSwitchServer', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic v3.1 SWR cache invalidation fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic v3.1 SWR cache invalidation fixture');
   const liveState = makeLiveState();
   let stateGetCount = 0;
 
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, unknown>;
     w.__switchServerOpened = 0;
-    w.OrbitDeskNative = {
+    w.WorkEnvoyNative = {
       isNative: () => true,
       getServerUrl: () => location.origin,
       getSessionToken: () => 'native-token',
@@ -245,11 +245,11 @@ test('swrCacheWipedOnUnauthenticatedAndSwitchServer', async ({ page, context }) 
     const swrKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('orbitdesk_swr_v1:')) swrKeys.push(k);
+      if (k && k.startsWith('workenvoy_swr_v1:')) swrKeys.push(k);
     }
     return {
       opened: w.__switchServerOpened,
-      lastActor: localStorage.getItem('orbitdesk_last_actor'),
+      lastActor: localStorage.getItem('workenvoy_last_actor'),
       swrKeys,
     };
   });
@@ -259,8 +259,8 @@ test('swrCacheWipedOnUnauthenticatedAndSwitchServer', async ({ page, context }) 
 
   // Seed cache again, reload, and let background state.get return UNAUTHENTICATED -> cache wiped & auth screen shown
   await page.evaluate(state => {
-    const key = `orbitdesk_swr_v1:${location.origin}:alice@example.test`;
-    localStorage.setItem('orbitdesk_last_actor', 'alice@example.test');
+    const key = `workenvoy_swr_v1:${location.origin}:alice@example.test`;
+    localStorage.setItem('workenvoy_last_actor', 'alice@example.test');
     localStorage.setItem(key, JSON.stringify({ v: 1, savedAtMs: Date.now(), state }));
   }, liveState);
 
@@ -270,10 +270,10 @@ test('swrCacheWipedOnUnauthenticatedAndSwitchServer', async ({ page, context }) 
     const swrKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('orbitdesk_swr_v1:')) swrKeys.push(k);
+      if (k && k.startsWith('workenvoy_swr_v1:')) swrKeys.push(k);
     }
     return {
-      lastActor: localStorage.getItem('orbitdesk_last_actor'),
+      lastActor: localStorage.getItem('workenvoy_last_actor'),
       swrKeys,
     };
   });
@@ -282,7 +282,7 @@ test('swrCacheWipedOnUnauthenticatedAndSwitchServer', async ({ page, context }) 
 });
 
 test('strictQuarantineReaderToggleSavesFlagInSettingsWorkspace', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic v3.1 Settings fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic v3.1 Settings fixture');
   const state = makeLiveState();
   const commands: Command[] = [];
 
@@ -328,7 +328,7 @@ test('strictQuarantineReaderToggleSavesFlagInSettingsWorkspace', async ({ page, 
 });
 
 test('smoothIncrementalStreamingDeltasPreserveComposerFocus', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic incremental SSE stream');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic incremental SSE stream');
   const state = makeLiveState();
 
   await page.addInitScript(() => {
@@ -463,7 +463,7 @@ test('smoothIncrementalStreamingDeltasPreserveComposerFocus', async ({ page, con
 });
 
 test('extractedActivityAndRoutingViewsRenderAndPreviewCleanly', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic extracted view fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic extracted view fixture');
   const state = makeLiveState();
   const commands: Command[] = [];
   const pageErrors: string[] = [];

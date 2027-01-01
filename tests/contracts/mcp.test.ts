@@ -12,7 +12,7 @@ import {
   TOOLS,
 } from '../../src/mcp/server.js';
 
-describe('OrbitDesk MCP server', () => {
+describe('WorkEnvoy MCP server', () => {
   it('maps selective per-app access levels to exact capabilities and back', () => {
     const caps = capabilitiesFromApps({ gmail: 'read_send', calendar: 'read_write', classroom: 'read' });
     expect(caps).toEqual(['mail.read', 'mail.send', 'calendar.list', 'calendar.read', 'calendar.write', 'classroom.read']);
@@ -31,16 +31,16 @@ describe('OrbitDesk MCP server', () => {
       method: 'initialize',
       params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } },
     });
-    expect(init?.result).toMatchObject({ protocolVersion: '2025-03-26', serverInfo: { name: 'orbitdesk-mcp' } });
+    expect(init?.result).toMatchObject({ protocolVersion: '2025-03-26', serverInfo: { name: 'workenvoy-mcp' } });
     // Notification returns null
     expect(handleMcpMessage(ctx, { jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
 
     const list = handleMcpMessage(ctx, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const toolNames = ((list?.result as { tools: { name: string }[] }).tools).map(t => t.name);
-    expect(toolNames).toContain('orbitdesk_list_accounts');
-    expect(toolNames).toContain('orbitdesk_plan_connection');
-    expect(toolNames).toContain('orbitdesk_list_sources');
-    expect(toolNames.every(n => n.startsWith('orbitdesk_'))).toBe(true);
+    expect(toolNames).toContain('workenvoy_list_accounts');
+    expect(toolNames).toContain('workenvoy_plan_connection');
+    expect(toolNames).toContain('workenvoy_list_sources');
+    expect(toolNames.every(n => n.startsWith('workenvoy_'))).toBe(true);
     // Safety invariant: MCP never exposes a direct email-send tool.
     expect(toolNames.some(n => /send/i.test(n))).toBe(false);
 
@@ -48,7 +48,7 @@ describe('OrbitDesk MCP server', () => {
       jsonrpc: '2.0',
       id: 3,
       method: 'resources/read',
-      params: { uri: 'orbitdesk://workspace/accounts' },
+      params: { uri: 'workenvoy://workspace/accounts' },
     });
     const text = ((res?.result as { contents: { text: string }[] }).contents[0].text);
     const parsed = JSON.parse(text);
@@ -63,7 +63,7 @@ describe('OrbitDesk MCP server', () => {
       id: 10,
       method: 'tools/call',
       params: {
-        name: 'orbitdesk_plan_connection',
+        name: 'workenvoy_plan_connection',
         arguments: { email: 'anubhav.26ece@bmu.edu.in', accountType: 'education', workflow: 'agent' },
       },
     });
@@ -77,13 +77,13 @@ describe('OrbitDesk MCP server', () => {
   });
 
   it('fails closed on mutations in read-only export snapshot mode', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'orbitdesk-mcp-test-'));
+    const dir = mkdtempSync(join(tmpdir(), 'workenvoy-mcp-test-'));
     try {
       const exportPath = join(dir, 'export.json');
       writeFileSync(
         exportPath,
         JSON.stringify({
-          format: 'orbitdesk-export',
+          format: 'workenvoy-export',
           version: 1,
           records: [
             {
@@ -114,7 +114,7 @@ describe('OrbitDesk MCP server', () => {
         jsonrpc: '2.0',
         id: 20,
         method: 'tools/call',
-        params: { name: 'orbitdesk_list_tasks', arguments: { status: 'open' } },
+        params: { name: 'workenvoy_list_tasks', arguments: { status: 'open' } },
       });
       expect((readRes?.result as { content: { text: string }[] }).content[0].text).toContain('BMU Signals Quiz');
 
@@ -122,7 +122,7 @@ describe('OrbitDesk MCP server', () => {
         jsonrpc: '2.0',
         id: 21,
         method: 'tools/call',
-        params: { name: 'orbitdesk_create_task', arguments: { title: 'Should be blocked' } },
+        params: { name: 'workenvoy_create_task', arguments: { title: 'Should be blocked' } },
       });
       expect((mutRes?.result as { isError?: boolean }).isError).toBe(true);
       expect((mutRes?.result as { content: { text: string }[] }).content[0].text).toContain('READ_ONLY_SNAPSHOT');
@@ -135,12 +135,12 @@ describe('OrbitDesk MCP server', () => {
     execFileSync('node', ['scripts/build.mjs'], { cwd: process.cwd(), stdio: 'pipe' });
     const input = [
       JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
-      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'orbitdesk_workspace_summary', arguments: {} } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'workenvoy_workspace_summary', arguments: {} } }),
     ].join('\n') + '\n';
     const out = execFileSync('node', ['dist/mcp/server.mjs', '--demo'], { input, encoding: 'utf8' });
     const lines = out.trim().split('\n').map(l => JSON.parse(l));
     expect(lines).toHaveLength(2);
-    expect(lines[0].result.serverInfo.name).toBe('orbitdesk-mcp');
+    expect(lines[0].result.serverInfo.name).toBe('workenvoy-mcp');
     const summary = JSON.parse(lines[1].result.content[0].text);
     expect(summary.mode).toBe('demo');
     expect(summary.counts.accounts).toBe(2);

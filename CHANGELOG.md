@@ -1,6 +1,23 @@
 # Changelog
 
-All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v5.1.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v6.0.0`.
+
+---
+
+## [6.0.0] — Complete WorkEnvoy Hard Rename (Breaking, Android `versionCode 26`)
+
+### Breaking Changes
+- **Full Hard Rename from `OrbitDesk` → `WorkEnvoy` across active code, APIs, Android, MCP & tooling:**
+  - **Environment Variables & Secrets:** `ORBITDESK_MODE` → `WORKENVOY_MODE`, `ORBITDESK_BASE_URL` → `WORKENVOY_BASE_URL`, `ORBITDESK_MASTER_KEY` → `WORKENVOY_MASTER_KEY`, `ORBITDESK_KEY_ID` → `WORKENVOY_KEY_ID`, `ORBITDESK_APP_LINK_HOST` → `WORKENVOY_APP_LINK_HOST`, `ORBITDESK_KEYSTORE_*` → `WORKENVOY_KEYSTORE_*` (APK workflow falls back to legacy `ORBITDESK_*` secrets temporarily until renamed in GitHub Settings).
+  - **Cookies, Headers & Service Worker:** `orbitdesk_session` → `workenvoy_session`, `orbitdesk_csrf` → `workenvoy_csrf`, `X-OrbitDesk-Confirm` → `X-WorkEnvoy-Confirm`, `orbitdesk-shell-v5` → `workenvoy-shell-v6`.
+  - **Remote & Local MCP:** `orbitdesk-remote-mcp` → `workenvoy-remote-mcp`, all `orbitdesk_*` tool names → `workenvoy_*`, OAuth scopes `orbitdesk:read|write|sync` → `workenvoy:read|write|sync`.
+  - **Android App:** Package ID `com.orbitdesk.app` → `com.workenvoy.app`, Java package moved to `com/workenvoy/app/`, `OrbitDeskOriginUtils` → `WorkEnvoyOriginUtils`, `OrbitDeskUnitTest` → `WorkEnvoyUnitTest`, JS bridge `OrbitDeskNative` → `WorkEnvoyNative`, custom scheme `orbitdesk://auth` → `workenvoy://auth`.
+  - **Plugins & Scripts:** `plugins/orbitdesk/` → `plugins/workenvoy/`, `skills/orbitdesk/` → `skills/workenvoy/`, package name `"orbitdesk"` → `"workenvoy"`.
+  - **AI System Prompt & Copy:** Agent now introduces itself as **WorkEnvoy** everywhere across system prompt, tool descriptions, push notifications, demo chat, and OAuth consent pages.
+- **Migration Notes:**
+  1. Copy your existing `ORBITDESK_MASTER_KEY` value into `WORKENVOY_MASTER_KEY` (to preserve encrypted D1 secrets) and rename `ORBITDESK_MODE` / `ORBITDESK_BASE_URL` → `WORKENVOY_MODE` / `WORKENVOY_BASE_URL` in local `wrangler.toml` before deploying `v6.0.0`.
+  2. Re-pair Remote MCP clients (`mcp_config.json`) with updated `workenvoy_*` tool names and `workenvoy:read|write|sync` scopes.
+  3. Install the new `WorkEnvoy-android-release.apk` (`com.workenvoy.app`) alongside/replacing the previous package.
 
 ---
 

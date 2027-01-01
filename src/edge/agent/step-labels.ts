@@ -2,10 +2,10 @@
 import type { Capability } from '../../shared/contracts.js';
 
 export const WORKSPACE_WRITE_TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
-  orbitdesk_create_doc: 'docs.write',
-  orbitdesk_append_sheet_row: 'sheets.write',
-  orbitdesk_create_google_task: 'tasks.write',
-  orbitdesk_complete_google_task: 'tasks.write',
+  workenvoy_create_doc: 'docs.write',
+  workenvoy_append_sheet_row: 'sheets.write',
+  workenvoy_create_google_task: 'tasks.write',
+  workenvoy_complete_google_task: 'tasks.write',
 };
 
 /**
@@ -55,22 +55,22 @@ export function getCalmStepLabel(toolName: string, gated = false): string {
       return 'Checking scheduled routines...';
     case 'schedule_task_create':
       return gated ? 'Preparing routine approval...' : 'Creating scheduled routine...';
-    case 'orbitdesk_search_drive':
+    case 'workenvoy_search_drive':
       return 'Searching Google Drive...';
-    case 'orbitdesk_read_doc':
+    case 'workenvoy_read_doc':
       return 'Checking Google Docs...';
-    case 'orbitdesk_create_doc':
+    case 'workenvoy_create_doc':
       return gated ? 'Preparing Google Doc approval...' : 'Creating Google Doc...';
-    case 'orbitdesk_read_sheet':
+    case 'workenvoy_read_sheet':
       return 'Checking Google Sheets...';
-    case 'orbitdesk_append_sheet_row':
+    case 'workenvoy_append_sheet_row':
       return gated ? 'Preparing Google Sheets approval...' : 'Updating Google Sheets...';
-    case 'orbitdesk_read_slides':
+    case 'workenvoy_read_slides':
       return 'Checking Google Slides...';
-    case 'orbitdesk_list_google_tasks':
+    case 'workenvoy_list_google_tasks':
       return 'Checking Google Tasks...';
-    case 'orbitdesk_create_google_task':
-    case 'orbitdesk_complete_google_task':
+    case 'workenvoy_create_google_task':
+    case 'workenvoy_complete_google_task':
       return gated ? 'Preparing Google Tasks approval...' : 'Updating Google Tasks...';
     default:
       return 'Working on your request...';

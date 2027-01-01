@@ -126,13 +126,13 @@ const VALID_AUTH = 'k'.repeat(22); // 22 base64url chars (~16 bytes)
 
 describe('src/edge/routes/compliance.ts', () => {
   it('renders Haven v3.0 Privacy Policy and Terms HTML without inline scripts or gradients', () => {
-    const privacy = renderPrivacyPolicyHtml('https://orbitdesk.example.com/');
-    const terms = renderTermsOfServiceHtml('https://orbitdesk.example.com/');
+    const privacy = renderPrivacyPolicyHtml('https://workenvoy.example.com/');
+    const terms = renderTermsOfServiceHtml('https://workenvoy.example.com/');
 
     assertCleanHavenHtml(privacy);
     assertCleanHavenHtml(terms);
 
-    expect(privacy).toContain('https://orbitdesk.example.com');
+    expect(privacy).toContain('https://workenvoy.example.com');
     expect(privacy).toContain('AES-256-GCM');
     expect(privacy).toContain('Limited Use');
     expect(privacy).toContain('Classroom');
@@ -155,26 +155,26 @@ describe('src/edge/routes/compliance.ts', () => {
   it('builds valid Android Digital Asset Links JSON and validates inputs', () => {
     const fp1 = '14:6d:e9:83:c5:73:06:50:d8:ee:b9:95:2f:34:fc:64:16:a0:83:42:e6:1d:be:a8:8a:04:96:b2:3f:cf:44:e5';
     const fp2 = fp1.toUpperCase();
-    const links = buildAssetLinksJson('app.orbitdesk.android', [fp1, fp2]);
+    const links = buildAssetLinksJson('app.workenvoy.android', [fp1, fp2]);
     expect(links).toEqual([
       {
         relation: ['delegate_permission/common.handle_all_urls'],
         target: {
           namespace: 'android_app',
-          package_name: 'app.orbitdesk.android',
+          package_name: 'app.workenvoy.android',
           sha256_cert_fingerprints: [fp2],
         },
       },
     ]);
 
-    expect(buildAssetLinksJson('app.orbitdesk.android', [])).toEqual([]);
+    expect(buildAssetLinksJson('app.workenvoy.android', [])).toEqual([]);
     expect(() => buildAssetLinksJson('bad package', [fp2])).toThrow(AppError);
-    expect(() => buildAssetLinksJson('app.orbitdesk.android', ['NOT-A-FP'])).toThrow(AppError);
+    expect(() => buildAssetLinksJson('app.workenvoy.android', ['NOT-A-FP'])).toThrow(AppError);
   });
 
   it('builds an offline-safe service worker that never caches /api/, /oauth/, /mcp, or POST', async () => {
-    const swCode = buildOfflineSafeServiceWorker('orbitdesk-shell-v4');
-    expect(swCode).toContain('orbitdesk-shell-v4');
+    const swCode = buildOfflineSafeServiceWorker('workenvoy-shell-v4');
+    expect(swCode).toContain('workenvoy-shell-v4');
     expect(swCode).toContain('/boot.js');
     expect(swCode).toContain('/icon.svg');
     expect(swCode).toContain('/manifest.webmanifest');
@@ -201,7 +201,7 @@ describe('src/edge/routes/compliance.ts', () => {
         };
       },
       async keys() {
-        return ['orbitdesk-shell-v3', 'orbitdesk-shell-v4'];
+        return ['workenvoy-shell-v3', 'workenvoy-shell-v4'];
       },
       async delete(name: string) {
         deletedCaches.push(name);
@@ -220,7 +220,7 @@ describe('src/edge/routes/compliance.ts', () => {
     const mockFetch = async (input: string | Request) => {
       if (offline) throw new TypeError('Failed to fetch');
       const url = typeof input === 'string' ? input : input.url;
-      const pathname = new URL(url, 'https://orbitdesk.example.com').pathname;
+      const pathname = new URL(url, 'https://workenvoy.example.com').pathname;
       const headers =
         pathname === '/'
           ? { 'content-type': 'text/html', 'cache-control': 'no-store' }
@@ -229,7 +229,7 @@ describe('src/edge/routes/compliance.ts', () => {
     };
 
     const mockSelf = {
-      location: { origin: 'https://orbitdesk.example.com' },
+      location: { origin: 'https://workenvoy.example.com' },
       clients: {
         claim: async () => {
           claimed = true;
@@ -251,26 +251,26 @@ describe('src/edge/routes/compliance.ts', () => {
     listeners.get('install')!({ waitUntil: (p: Promise<unknown>) => (installPromise = p) });
     await installPromise;
     expect(skippedWaiting).toBe(true);
-    const v4Cache = cacheEntries.get('orbitdesk-shell-v4')!;
+    const v4Cache = cacheEntries.get('workenvoy-shell-v4')!;
     expect([...v4Cache.keys()].sort()).toEqual(['/', '/boot.js', '/icon.svg', '/manifest.webmanifest']);
 
     // Run activate (prunes v3)
-    cacheEntries.set('orbitdesk-shell-v3', new Map());
+    cacheEntries.set('workenvoy-shell-v3', new Map());
     let activatePromise: Promise<unknown> | undefined;
     listeners.get('activate')!({ waitUntil: (p: Promise<unknown>) => (activatePromise = p) });
     await activatePromise;
-    expect(deletedCaches).toContain('orbitdesk-shell-v3');
+    expect(deletedCaches).toContain('workenvoy-shell-v3');
     expect(claimed).toBe(true);
 
     // Verify bypass rules
     const fetchHandler = listeners.get('fetch')!;
     for (const [url, method] of [
-      ['https://orbitdesk.example.com/api/rpc', 'GET'],
-      ['https://orbitdesk.example.com/api/agent/stream', 'POST'],
-      ['https://orbitdesk.example.com/oauth/login', 'GET'],
-      ['https://orbitdesk.example.com/mcp', 'POST'],
-      ['https://orbitdesk.example.com/mcp', 'GET'],
-      ['https://orbitdesk.example.com/', 'POST'],
+      ['https://workenvoy.example.com/api/rpc', 'GET'],
+      ['https://workenvoy.example.com/api/agent/stream', 'POST'],
+      ['https://workenvoy.example.com/oauth/login', 'GET'],
+      ['https://workenvoy.example.com/mcp', 'POST'],
+      ['https://workenvoy.example.com/mcp', 'GET'],
+      ['https://workenvoy.example.com/', 'POST'],
       ['https://other.example.com/icon.svg', 'GET'],
     ] as const) {
       let intercepted = false;
@@ -287,7 +287,7 @@ describe('src/edge/routes/compliance.ts', () => {
     offline = true;
     let navRespPromise: Promise<Response> | undefined;
     fetchHandler({
-      request: { url: 'https://orbitdesk.example.com/?view=inbox', method: 'GET', mode: 'navigate' },
+      request: { url: 'https://workenvoy.example.com/?view=inbox', method: 'GET', mode: 'navigate' },
       respondWith: (p: Promise<Response>) => {
         navRespPromise = p;
       },
@@ -300,7 +300,7 @@ describe('src/edge/routes/compliance.ts', () => {
     v4Cache.clear();
     let emptyNavPromise: Promise<Response> | undefined;
     fetchHandler({
-      request: { url: 'https://orbitdesk.example.com/', method: 'GET', mode: 'navigate' },
+      request: { url: 'https://workenvoy.example.com/', method: 'GET', mode: 'navigate' },
       respondWith: (p: Promise<Response>) => {
         emptyNavPromise = p;
       },
@@ -335,13 +335,13 @@ describe('src/edge/routes/compliance.ts', () => {
         .prepare(
           'INSERT INTO oauth_auth_codes (code_hash, client_id, tenant_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
         )
-        .bind(`code_${tenantId}`, 'c1', tenantId, 'https://cb', 'orbitdesk:read', 'ch', 'S256', exp, iso)
+        .bind(`code_${tenantId}`, 'c1', tenantId, 'https://cb', 'workenvoy:read', 'ch', 'S256', exp, iso)
         .run();
       await db
         .prepare(
           'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         )
-        .bind(`tok_${tenantId}`, 'access', 'fam1', 'c1', tenantId, 'orbitdesk:read', exp, iso)
+        .bind(`tok_${tenantId}`, 'access', 'fam1', 'c1', tenantId, 'workenvoy:read', exp, iso)
         .run();
       await db
         .prepare(
@@ -423,7 +423,7 @@ describe('src/edge/agent/prompt.ts', () => {
     expect(workerSource).toContain('CONFIRM_GATED_WRITE_TOOLS');
 
     expect(WORKSPACE_TOOL_NAMES.size).toBe(11);
-    expect(WORKSPACE_TOOL_NAMES.has('orbitdesk_create_doc')).toBe(true);
+    expect(WORKSPACE_TOOL_NAMES.has('workenvoy_create_doc')).toBe(true);
     expect(EXTERNAL_WRITE_TOOL_NAMES.size).toBe(5);
     expect(CONFIRM_GATED_WRITE_TOOLS.size).toBe(6);
     expect(CONFIRM_GATED_WRITE_TOOLS.has('schedule_task_create')).toBe(true);
@@ -639,22 +639,22 @@ describe('src/edge/push.ts', () => {
 });
 
 describe('P2 Verified Android App Links OAuth callback', () => {
-  const BASE = 'https://orbitdesk.example.workers.dev';
+  const BASE = 'https://workenvoy.example.workers.dev';
   const CERT = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':');
 
   it('allows https://<base>/oauth/android-callback only when ANDROID_APP_CERT_SHA256 is set and serves safe fallback', async () => {
-    expect(getAndroidAppLinkRedirectUri({ ORBITDESK_BASE_URL: BASE })).toBeNull();
+    expect(getAndroidAppLinkRedirectUri({ WORKENVOY_BASE_URL: BASE })).toBeNull();
     expect(
-      getAndroidAppLinkRedirectUri({ ORBITDESK_BASE_URL: BASE, ANDROID_APP_CERT_SHA256: CERT })
+      getAndroidAppLinkRedirectUri({ WORKENVOY_BASE_URL: BASE, ANDROID_APP_CERT_SHA256: CERT })
     ).toBe(`${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}`);
 
     const makeEnv = (withCert: boolean): EdgeEnv =>
       ({
         DB: new InMemoryD1Database(),
-        ORBITDESK_MODE: 'self_hosted',
-        ORBITDESK_BASE_URL: BASE,
+        WORKENVOY_MODE: 'self_hosted',
+        WORKENVOY_BASE_URL: BASE,
         OWNER_EMAIL: 'owner@example.com',
-        ORBITDESK_MASTER_KEY: Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url'),
+        WORKENVOY_MASTER_KEY: Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url'),
         GOOGLE_CLIENT_ID: 'cid',
         GOOGLE_CLIENT_SECRET: 'csec',
         ...(withCert ? { ANDROID_APP_CERT_SHA256: CERT } : {}),
@@ -663,7 +663,7 @@ describe('P2 Verified Android App Links OAuth callback', () => {
     const challenge = 'A'.repeat(43);
     const authorizeUrl = `${BASE}/oauth/authorize?client_id=${ANDROID_CLIENT_ID}&response_type=code&redirect_uri=${encodeURIComponent(
       `${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}`
-    )}&scope=orbitdesk%3Aread&state=st123&code_challenge=${challenge}&code_challenge_method=S256`;
+    )}&scope=workenvoy%3Aread&state=st123&code_challenge=${challenge}&code_challenge_method=S256`;
 
     // Unconfigured server rejects HTTPS App Link redirect_uri cleanly
     const rejected = await handleOAuthRequest(new Request(authorizeUrl), makeEnv(false));
@@ -675,7 +675,7 @@ describe('P2 Verified Android App Links OAuth callback', () => {
     const authHtml = await allowed!.text();
     expect(authHtml).toContain(`${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}`);
 
-    // Fallback page safely forwards only OAuth params to orbitdesk://auth with no-store & zero inline scripts
+    // Fallback page safely forwards only OAuth params to workenvoy://auth with no-store & zero inline scripts
     const fallback = await handleOAuthRequest(
       new Request(`${BASE}${ANDROID_APP_LINK_CALLBACK_PATH}?code=abc_123&state=st_456&evil=dropme`),
       makeEnv(true)
@@ -684,7 +684,7 @@ describe('P2 Verified Android App Links OAuth callback', () => {
     expect(fallback?.headers.get('cache-control')).toContain('no-store');
     expect(fallback?.headers.get('referrer-policy')).toBe('no-referrer');
     const html = await fallback!.text();
-    expect(html).toContain('orbitdesk://auth?code=abc_123&amp;state=st_456');
+    expect(html).toContain('workenvoy://auth?code=abc_123&amp;state=st_456');
     expect(html).not.toContain('dropme');
     expect(html).not.toContain('<script');
   });

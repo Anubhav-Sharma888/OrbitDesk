@@ -1,4 +1,4 @@
-// OrbitDesk v4.4.0 — Negative Security, Authorization Policy, Approval Lifecycle & Telemetry Tests.
+// WorkEnvoy v4.4.0 — Negative Security, Authorization Policy, Approval Lifecycle & Telemetry Tests.
 // Covers: cross-tenant isolation, unselected account scope, expired approvals, tampered payload digests,
 // replayed completed approvals, read-only capability write rejection, malformed connection IDs,
 // X-Request-Id correlation propagation, calm SSE step labels, and zero-PII structured telemetry.
@@ -34,7 +34,7 @@ import { handleEdgeRequest } from '../../src/edge/worker.js';
 import type { EdgeEnv } from '../../src/edge/types.js';
 import type { CalendarView, Capability, ConnectionView, Task } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'v44-authz-lifecycle-test-master-key-32b';
 const TENANT_A = { tenantId: 't_alpha', email: 'alpha@example.com' };
 const TENANT_B = { tenantId: 't_beta', email: 'beta@example.com' };
@@ -48,9 +48,9 @@ async function setupMultiTenantEnv() {
   const db = new InMemoryD1Database();
   const env: EdgeEnv = {
     DB: db,
-    ORBITDESK_MODE: 'beta_multi_tenant',
-    ORBITDESK_BASE_URL: BASE_URL,
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MODE: 'beta_multi_tenant',
+    WORKENVOY_BASE_URL: BASE_URL,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     OWNER_EMAIL: TENANT_A.email,
     GOOGLE_CLIENT_ID: 'gcid',
     GOOGLE_CLIENT_SECRET: 'gsec',
@@ -382,7 +382,7 @@ describe('Centralized Authorization Policy (src/edge/policies/authorization.ts)'
     expect(calRes.json.error?.code).toBe('CAPABILITY_REQUIRED');
     expect(calCalls).toBe(0);
 
-    // End-to-end agent.run proposing orbitdesk_create_doc on read-only account -> rejected before approval card!
+    // End-to-end agent.run proposing workenvoy_create_doc on read-only account -> rejected before approval card!
     let round = 0;
     const mockFetch: typeof fetch = async input => {
       if (String(input).includes('generativelanguage.googleapis.com')) {
@@ -396,7 +396,7 @@ describe('Centralized Authorization Policy (src/edge/policies/authorization.ts)'
                     parts: [
                       {
                         functionCall: {
-                          name: 'orbitdesk_create_doc',
+                          name: 'workenvoy_create_doc',
                           args: { connectionId: 'g_readonly', title: 'Forbidden Doc' },
                         },
                       },
@@ -727,7 +727,7 @@ describe('X-Request-Id Correlation, Calm SSE Step Labels & Zero-PII Structured T
     expect(generatedId).toMatch(/^req_/);
 
     // 2. Propagates valid caller-supplied X-Request-Id on 200 and 404 responses.
-    const customId = 'trace-orbitdesk-v44-001';
+    const customId = 'trace-workenvoy-v44-001';
     const propagated = await handleEdgeRequest(
       new Request(`${BASE_URL}/api/does-not-exist`, { headers: { [REQUEST_ID_HEADER]: customId } }),
       env

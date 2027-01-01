@@ -6,7 +6,7 @@ WorkEnvoy runs the **Haven v4.0 UI (`v4.0.0`)**, **OAuth 2.1 + PKCE Authorizatio
 
 ## Which Mode Should You Pick?
 
-| Mode | `ORBITDESK_MODE` | Best for | Google OAuth / CASA Cost |
+| Mode | `WORKENVOY_MODE` | Best for | Google OAuth / CASA Cost |
 |---|---|---|---|
 | **Approach B — Self-Hosted Personal Cloud** | `self_hosted` | You (or any public user cloning/deploying their own Worker) | **₹0** — GCP "Testing" mode with your email added as a Test User. No CASA audit required. |
 | **Approach C — Phase 1 Hosted Beta (≤100 users)** | `beta_multi_tenant` | Sharing a single hosted URL with up to `MAX_BETA_TENANTS` (default `100`) testers | **₹0** — GCP "Testing" mode caps test users at 100, matching `MAX_BETA_TENANTS`. *(Public >100-user production Gmail restricted scopes require Google verification + CASA assessment.)* |
@@ -49,7 +49,7 @@ Server-Timing: d1-load;dur=1.4, app;dur=0.8, d1-flush;dur=2.1
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Anubhav-Sharma888/WorkEnvoy)
 
 1. **Click Deploy to Cloudflare:** Cloudflare reads the committed [`wrangler.jsonc`](../wrangler.jsonc) and [`.dev.vars.example`](../.dev.vars.example), automatically creates your free D1 database, and runs `migrations/0001_init.sql`.
-2. **Automatic zero-config bootstrap:** WorkEnvoy automatically infers `ORBITDESK_BASE_URL` from the live Worker request origin and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 — no manual key generation needed.
+2. **Automatic zero-config bootstrap:** WorkEnvoy automatically infers `WORKENVOY_BASE_URL` from the live Worker request origin and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 — no manual key generation needed.
 3. **Guided `/setup` checklist:** Open your deployed Worker URL and WorkEnvoy opens the **`/setup`** checklist page displaying your exact copy-paste **Google Redirect URI** (`https://<your-worker>.workers.dev/oauth/google/callback`) and links to set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in Cloudflare Workers Secrets.
 4. **Automatic first-sign-in ownership:** In `self_hosted` mode, the first Google account to sign in automatically claims ownership of the Worker — **zero `OWNER_EMAIL` editing needed**. All other Google accounts are rejected fail-closed.
 
@@ -65,8 +65,8 @@ Server-Timing: d1-load;dur=1.4, app;dur=0.8, d1-flush;dur=2.1
 
 WorkEnvoy cleanly supports running **both** hosting models from the same codebase:
 
-- **Option B — Public Self-Hosted (default in GitHub repo):** The committed `wrangler.jsonc` stays set to `ORBITDESK_MODE = "self_hosted"` so unlimited public users can 1-click deploy their own private, free Worker with automatic first-sign-in ownership.
-- **Option A — Your Shared Beta Instance:** On your own deployed Cloudflare Worker, switch `ORBITDESK_MODE` to `"beta_multi_tenant"` (and optionally set `MAX_BETA_TENANTS = "100"`) in Cloudflare Dashboard → **Settings → Variables and Secrets** (or your local gitignored `wrangler.toml`).
+- **Option B — Public Self-Hosted (default in GitHub repo):** The committed `wrangler.jsonc` stays set to `WORKENVOY_MODE = "self_hosted"` so unlimited public users can 1-click deploy their own private, free Worker with automatic first-sign-in ownership.
+- **Option A — Your Shared Beta Instance:** On your own deployed Cloudflare Worker, switch `WORKENVOY_MODE` to `"beta_multi_tenant"` (and optionally set `MAX_BETA_TENANTS = "100"`) in Cloudflare Dashboard → **Settings → Variables and Secrets** (or your local gitignored `wrangler.toml`).
   - **Keep `OWNER_EMAIL` set** to your Google email address: **only the owner** uses the Worker's server-level `GEMINI_API_KEY` default.
   - Up to **100 beta users** receive strictly isolated D1 tenant data (`tenant_id` primary keys + per-tenant AES-256-GCM AAD) and bring their own free BYOK API key inside **Settings → AI & Keys → Encrypted Vault** — so beta testers never consume your personal AI quota.
 
@@ -109,7 +109,7 @@ npx wrangler d1 execute workenvoy-db --remote --file=migrations/0001_init.sql
 2. In GCP → **Credentials → Create OAuth client ID → Web application**:
    - Authorized redirect URI:
      ```text
-     https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/oauth/google/callback
+     https://workenvoy.YOUR_SUBDOMAIN.workers.dev/oauth/google/callback
      ```
 
 ### 4. Set Encrypted Secrets (Never in `wrangler.toml`!)
@@ -123,7 +123,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 Store all secrets with Wrangler:
 
 ```sh
-npx wrangler secret put ORBITDESK_MASTER_KEY
+npx wrangler secret put WORKENVOY_MASTER_KEY
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 
@@ -156,19 +156,19 @@ npx wrangler secret put GROQ_API_KEY
 ### 5. Select Mode & Deploy
 
 In `wrangler.toml` (copied from `wrangler.template.toml`):
-- **Approach B (self-hosted):** `ORBITDESK_MODE = "self_hosted"` and `OWNER_EMAIL = "you@example.com"`
-- **Approach C Phase 1 (100-user beta):** `ORBITDESK_MODE = "beta_multi_tenant"` and `MAX_BETA_TENANTS = "100"`
+- **Approach B (self-hosted):** `WORKENVOY_MODE = "self_hosted"` and `OWNER_EMAIL = "you@example.com"`
+- **Approach C Phase 1 (100-user beta):** `WORKENVOY_MODE = "beta_multi_tenant"` and `MAX_BETA_TENANTS = "100"`
 - **Optional Android App Links (`/.well-known/assetlinks.json` + `/oauth/android-callback`):**
-  1. Set `ANDROID_APP_CERT_SHA256` (comma-separated uppercase SHA-256 signing fingerprints) via `npx wrangler secret put ANDROID_APP_CERT_SHA256` or under `[vars]` in `wrangler.toml`, and optionally set `ANDROID_PACKAGE_NAME` (defaults to `com.orbitdesk.app`).
-  2. Set the GitHub Actions repository variable **`ORBITDESK_APP_LINK_HOST`** (your bare Worker hostname, e.g. `orbitdesk.YOUR_SUBDOMAIN.workers.dev`) so `.github/workflows/android-apk.yml` verifies HTTPS App Links into the Android build at compile time.
-  3. `/oauth/android-callback` serves a `Cache-Control: no-store` / `Referrer-Policy: no-referrer` fallback handoff page alongside the `orbitdesk://auth` custom-scheme fallback.
-- **Live Web Push VAPID delivery & Service Worker (`orbitdesk-shell-v5`):**
+  1. Set `ANDROID_APP_CERT_SHA256` (comma-separated uppercase SHA-256 signing fingerprints) via `npx wrangler secret put ANDROID_APP_CERT_SHA256` or under `[vars]` in `wrangler.toml`, and optionally set `ANDROID_PACKAGE_NAME` (defaults to `com.workenvoy.app`).
+  2. Set the GitHub Actions repository variable **`WORKENVOY_APP_LINK_HOST`** (your bare Worker hostname, e.g. `workenvoy.YOUR_SUBDOMAIN.workers.dev`) so `.github/workflows/android-apk.yml` verifies HTTPS App Links into the Android build at compile time.
+  3. `/oauth/android-callback` serves a `Cache-Control: no-store` / `Referrer-Policy: no-referrer` fallback handoff page alongside the `workenvoy://auth` custom-scheme fallback.
+- **Live Web Push VAPID delivery & Service Worker (`workenvoy-shell-v5`):**
   - Upload `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` (generated via `node scripts/generate-vapid.mjs`).
   - WorkEnvoy Edge delivers encrypted payloads using pure WebCrypto **RFC 8292 ES256 JWT + RFC 8291/8188 `aes128gcm`** (`src/edge/push-send.ts`) with automatic `404`/`410 Gone` subscription pruning, routine-completion alerts, daily digest cron alerts, `POST /api/push/test` (rate-limited **10/hr**), and a **Send test alert** button in Settings.
-  - The offline-safe Service Worker (**`orbitdesk-shell-v5`**) includes `push` and `notificationclick` handlers.
+  - The offline-safe Service Worker (**`workenvoy-shell-v5`**) includes `push` and `notificationclick` handlers.
   - *Platform note:* Browser Web Push works on **Desktop browsers** and **Mobile Chrome / iOS 16.4+ installed PWAs**, **not** inside the Android APK WebView.
 
-Update `ORBITDESK_BASE_URL` to your exact `https://orbitdesk.<your-subdomain>.workers.dev` URL, then deploy using `npm run deploy` (`wrangler deploy --config wrangler.toml`) so your local `wrangler.toml` does not collide with the committed `wrangler.jsonc`:
+Update `WORKENVOY_BASE_URL` to your exact `https://workenvoy.<your-subdomain>.workers.dev` URL, then deploy using `npm run deploy` (`wrangler deploy --config wrangler.toml`) so your local `wrangler.toml` does not collide with the committed `wrangler.jsonc`:
 
 ```sh
 npm run build:edge
@@ -179,8 +179,8 @@ npm run deploy
 Verify health (zero secrets returned):
 
 ```sh
-curl https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/api/health
-# {"ok":true,"mode":"self_hosted","version":"5.1.0","d1":"ok"}
+curl https://workenvoy.YOUR_SUBDOMAIN.workers.dev/api/health
+# {"ok":true,"mode":"self_hosted","version":"6.0.0","d1":"ok"}
 ```
 
 ---
@@ -203,17 +203,17 @@ WorkEnvoy implements **RFC 9728** (`/.well-known/oauth-protected-resource`), **R
 
 Remote MCP endpoint:
 ```text
-https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp
+https://workenvoy.YOUR_SUBDOMAIN.workers.dev/mcp
 ```
 
-> **Safety guarantee:** Remote MCP exposes **no** `send_email` or `draft.send` tool. `orbitdesk_create_reply_draft` creates a draft only and returns a `reviewUrl` requiring explicit human approval inside WorkEnvoy (`POST /api/drafts/send`). Google Classroom is strictly read-only, and Calendar writes strictly refuse read-only calendars.
+> **Safety guarantee:** Remote MCP exposes **no** `send_email` or `draft.send` tool. `workenvoy_create_reply_draft` creates a draft only and returns a `reviewUrl` requiring explicit human approval inside WorkEnvoy (`POST /api/drafts/send`). Google Classroom is strictly read-only, and Calendar writes strictly refuse read-only calendars.
 
 ### Antigravity (`mcp_config.json`)
 ```json
 {
   "mcpServers": {
-    "orbitdesk": {
-      "serverUrl": "https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp"
+    "workenvoy": {
+      "serverUrl": "https://workenvoy.YOUR_SUBDOMAIN.workers.dev/mcp"
     }
   }
 }
@@ -223,8 +223,8 @@ https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp
 ```json
 {
   "mcpServers": {
-    "orbitdesk": {
-      "httpUrl": "https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp",
+    "workenvoy": {
+      "httpUrl": "https://workenvoy.YOUR_SUBDOMAIN.workers.dev/mcp",
       "oauth": {
         "enabled": true
       }
@@ -235,20 +235,20 @@ https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp
 
 ### Claude (Claude Desktop / Claude.ai Custom Connectors)
 1. Open **Settings → Connectors → Add custom connector**.
-2. Paste `https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp`.
+2. Paste `https://workenvoy.YOUR_SUBDOMAIN.workers.dev/mcp`.
 3. Click **Connect** — Claude discovers OAuth 2.1 metadata automatically, registers via `/oauth/register`, and opens your WorkEnvoy consent screen.
 
 ### ChatGPT (Connectors / Apps with Remote MCP)
 1. Open **Settings → Connectors → Create**.
-2. Enter MCP Server URL: `https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/mcp`.
+2. Enter MCP Server URL: `https://workenvoy.YOUR_SUBDOMAIN.workers.dev/mcp`.
 3. Select **OAuth** authentication — ChatGPT uses RFC 8414/9728 discovery + PKCE S256 automatically.
 4. Approve only the scopes you need on the WorkEnvoy consent screen.
 
 ---
 
 ## Security Checklist Before Sharing
-- `ORBITDESK_MASTER_KEY`, `GOOGLE_CLIENT_SECRET`, `VAPID_PRIVATE_KEY`, `GEMINI_API_KEY`, and `GROQ_API_KEY` are stored **only** via `wrangler secret put`.
-- If using Android App Links, verify `https://orbitdesk.YOUR_SUBDOMAIN.workers.dev/.well-known/assetlinks.json` returns your exact package name and SHA-256 fingerprint (returns `[]` safely when unconfigured).
-- `ORBITDESK_BASE_URL` uses `https://` in production so session cookies include `Secure; HttpOnly; SameSite=Lax`.
+- `WORKENVOY_MASTER_KEY`, `GOOGLE_CLIENT_SECRET`, `VAPID_PRIVATE_KEY`, `GEMINI_API_KEY`, and `GROQ_API_KEY` are stored **only** via `wrangler secret put`.
+- If using Android App Links, verify `https://workenvoy.YOUR_SUBDOMAIN.workers.dev/.well-known/assetlinks.json` returns your exact package name and SHA-256 fingerprint (returns `[]` safely when unconfigured).
+- `WORKENVOY_BASE_URL` uses `https://` in production so session cookies include `Secure; HttpOnly; SameSite=Lax`.
 - In `self_hosted` mode, `OWNER_EMAIL` is set so other Google accounts are rejected at `/oauth/google/callback`.
 - Never share bearer tokens or paste API keys into Chat, Sheets, or Git commits.

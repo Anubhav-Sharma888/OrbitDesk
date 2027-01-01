@@ -13,15 +13,15 @@ import { OAuthBroker } from '../../src/accounts/oauth.js';
 import type { EdgeEnv, GoogleGrantRecord, TenantContext } from '../../src/edge/types.js';
 import type { Capability, Codec, ConnectionView } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'workspace-apps-mcp-test-master-key-32b';
 
 function makeEnv(overrides: Record<string, unknown> = {}): EdgeEnv {
  return {
   DB: new InMemoryD1Database(),
-  ORBITDESK_MODE: 'self_hosted',
-  ORBITDESK_BASE_URL: BASE_URL,
-  ORBITDESK_MASTER_KEY: MASTER_KEY,
+  WORKENVOY_MODE: 'self_hosted',
+  WORKENVOY_BASE_URL: BASE_URL,
+  WORKENVOY_MASTER_KEY: MASTER_KEY,
   OWNER_EMAIL: 'owner@example.com',
   GOOGLE_CLIENT_ID: 'client-id',
   GOOGLE_CLIENT_SECRET: 'client-secret',
@@ -43,7 +43,7 @@ async function seedTenantGrant(
  )
   .bind(tenantId, email, email, iso, iso, iso)
   .run();
- const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+ const vault = new EdgeSecretVault(env.DB, tenantId, env.WORKENVOY_MASTER_KEY);
  const grant: GoogleGrantRecord = {
   connectionId,
   email,
@@ -68,7 +68,7 @@ async function seedTenantGrant(
  return {
   tenantId,
   email,
-  scopes: ['orbitdesk:read', 'orbitdesk:write', 'orbitdesk:sync']
+  scopes: ['workenvoy:read', 'workenvoy:write', 'workenvoy:sync']
  };
 }
 
@@ -153,7 +153,7 @@ function mockWorkspaceFetch(): typeof fetch {
     JSON.stringify({
      presentationId: 'pres-1',
      title: 'Pitch Deck',
-     slides: [{ objectId: 's1', pageElements: [{ shape: { text: { textElements: [{ textRun: { content: 'OrbitDesk Slide 1\n' } }] } } }] }]
+     slides: [{ objectId: 's1', pageElements: [{ shape: { text: { textElements: [{ textRun: { content: 'WorkEnvoy Slide 1\n' } }] } } }] }]
     }),
     { status: 200 }
    );
@@ -171,17 +171,17 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
     'outlook_read_message_live',
     'outlook_create_draft',
     'gmail_create_draft',
-    'orbitdesk_list_google_tasklists',
-    'orbitdesk_list_google_tasks',
-    'orbitdesk_create_google_task',
-    'orbitdesk_complete_google_task',
-    'orbitdesk_search_drive',
-    'orbitdesk_read_doc',
-    'orbitdesk_create_doc',
-    'orbitdesk_read_sheet',
-    'orbitdesk_append_sheet_row',
-    'orbitdesk_search_contacts',
-    'orbitdesk_read_slides',
+    'workenvoy_list_google_tasklists',
+    'workenvoy_list_google_tasks',
+    'workenvoy_create_google_task',
+    'workenvoy_complete_google_task',
+    'workenvoy_search_drive',
+    'workenvoy_read_doc',
+    'workenvoy_create_doc',
+    'workenvoy_read_sheet',
+    'workenvoy_append_sheet_row',
+    'workenvoy_search_contacts',
+    'workenvoy_read_slides',
     'gmail_list_live',
     'gmail_read_live',
     'gmail_read_attachment',
@@ -197,8 +197,8 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
   );
   expect(REMOTE_TOOL_NAMES).not.toContain('send_email');
   expect(REMOTE_TOOL_NAMES).not.toContain('draft.send');
-  expect(REMOTE_TOOL_NAMES).not.toContain('orbitdesk_send_email');
-  expect(REMOTE_TOOL_NAMES).not.toContain('orbitdesk_send_draft');
+  expect(REMOTE_TOOL_NAMES).not.toContain('workenvoy_send_email');
+  expect(REMOTE_TOOL_NAMES).not.toContain('workenvoy_send_draft');
   expect(REMOTE_TOOL_NAMES).not.toContain('gmail_send_message');
   expect(REMOTE_TOOL_NAMES).not.toContain('gmail_send_live');
  });
@@ -258,23 +258,23 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
   ]);
   const f = mockWorkspaceFetch();
 
-  expect((await callTool(env, tenant, 'orbitdesk_list_google_tasklists', {}, f)).data.tasklists[0].id).toBe('tl-1');
-  expect((await callTool(env, tenant, 'orbitdesk_list_google_tasks', {}, f)).data.tasks[0].id).toBe('tk-1');
-  expect((await callTool(env, tenant, 'orbitdesk_create_google_task', { title: 'Submit lab' }, f)).data.task.id).toBe('tk-new');
-  expect((await callTool(env, tenant, 'orbitdesk_complete_google_task', { taskId: 'tk-1' }, f)).data.task.status).toBe('completed');
-  expect((await callTool(env, tenant, 'orbitdesk_search_drive', { q: 'Syllabus' }, f)).data.files[0].name).toBe('Syllabus.pdf');
-  expect((await callTool(env, tenant, 'orbitdesk_read_doc', { documentId: 'doc-1' }, f)).data.doc.text).toContain('Hello Docs');
-  expect((await callTool(env, tenant, 'orbitdesk_create_doc', { title: 'Notes', bodyText: 'Init' }, f)).data.doc.documentId).toBe('doc-new');
-  expect((await callTool(env, tenant, 'orbitdesk_read_sheet', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B2' }, f)).data.values).toHaveLength(2);
-  expect((await callTool(env, tenant, 'orbitdesk_append_sheet_row', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B1', values: ['Bob', 95] }, f)).data.updatedRows).toBe(1);
-  expect((await callTool(env, tenant, 'orbitdesk_search_contacts', { query: 'Ada' }, f)).data.contacts[0].emails).toContain('ada@example.com');
-  expect((await callTool(env, tenant, 'orbitdesk_read_slides', { presentationId: 'pres-1' }, f)).data.slides.slides[0].text).toContain('OrbitDesk Slide 1');
+  expect((await callTool(env, tenant, 'workenvoy_list_google_tasklists', {}, f)).data.tasklists[0].id).toBe('tl-1');
+  expect((await callTool(env, tenant, 'workenvoy_list_google_tasks', {}, f)).data.tasks[0].id).toBe('tk-1');
+  expect((await callTool(env, tenant, 'workenvoy_create_google_task', { title: 'Submit lab' }, f)).data.task.id).toBe('tk-new');
+  expect((await callTool(env, tenant, 'workenvoy_complete_google_task', { taskId: 'tk-1' }, f)).data.task.status).toBe('completed');
+  expect((await callTool(env, tenant, 'workenvoy_search_drive', { q: 'Syllabus' }, f)).data.files[0].name).toBe('Syllabus.pdf');
+  expect((await callTool(env, tenant, 'workenvoy_read_doc', { documentId: 'doc-1' }, f)).data.doc.text).toContain('Hello Docs');
+  expect((await callTool(env, tenant, 'workenvoy_create_doc', { title: 'Notes', bodyText: 'Init' }, f)).data.doc.documentId).toBe('doc-new');
+  expect((await callTool(env, tenant, 'workenvoy_read_sheet', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B2' }, f)).data.values).toHaveLength(2);
+  expect((await callTool(env, tenant, 'workenvoy_append_sheet_row', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B1', values: ['Bob', 95] }, f)).data.updatedRows).toBe(1);
+  expect((await callTool(env, tenant, 'workenvoy_search_contacts', { query: 'Ada' }, f)).data.contacts[0].emails).toContain('ada@example.com');
+  expect((await callTool(env, tenant, 'workenvoy_read_slides', { presentationId: 'pres-1' }, f)).data.slides.slides[0].text).toContain('WorkEnvoy Slide 1');
 
   // Internal STORAGE_SPREADSHEET_ID is strictly blocked!
   const blocked = await callTool(
    env,
    tenant,
-   'orbitdesk_append_sheet_row',
+   'workenvoy_append_sheet_row',
    { spreadsheetId: 'internal-storage-sheet-id', range: 'Sheet1!A1:B1', values: ['evil', 1] },
    f
   );
@@ -293,19 +293,19 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
   const f = mockWorkspaceFetch();
 
   // Read-only allowed
-  expect((await callTool(env, readOnly, 'orbitdesk_list_google_tasks', {}, f)).isError).toBe(false);
-  expect((await callTool(env, readOnly, 'orbitdesk_read_doc', { documentId: 'doc-1' }, f)).isError).toBe(false);
-  expect((await callTool(env, readOnly, 'orbitdesk_read_sheet', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B2' }, f)).isError).toBe(false);
+  expect((await callTool(env, readOnly, 'workenvoy_list_google_tasks', {}, f)).isError).toBe(false);
+  expect((await callTool(env, readOnly, 'workenvoy_read_doc', { documentId: 'doc-1' }, f)).isError).toBe(false);
+  expect((await callTool(env, readOnly, 'workenvoy_read_sheet', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B2' }, f)).isError).toBe(false);
 
   // Writes rejected with CAPABILITY_REQUIRED
   for (const [tool, args] of [
-   ['orbitdesk_create_google_task', { title: 'Nope' }],
-   ['orbitdesk_complete_google_task', { taskId: 'tk-1' }],
-   ['orbitdesk_create_doc', { title: 'Nope' }],
-   ['orbitdesk_append_sheet_row', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B1', values: ['x'] }],
-   ['orbitdesk_search_drive', {}],
-   ['orbitdesk_search_contacts', { query: 'Ada' }],
-   ['orbitdesk_read_slides', { presentationId: 'pres-1' }]
+   ['workenvoy_create_google_task', { title: 'Nope' }],
+   ['workenvoy_complete_google_task', { taskId: 'tk-1' }],
+   ['workenvoy_create_doc', { title: 'Nope' }],
+   ['workenvoy_append_sheet_row', { spreadsheetId: 'sheet-ok', range: 'Sheet1!A1:B1', values: ['x'] }],
+   ['workenvoy_search_drive', {}],
+   ['workenvoy_search_contacts', { query: 'Ada' }],
+   ['workenvoy_read_slides', { presentationId: 'pres-1' }]
   ] as const) {
    const res = await callTool(env, readOnly, tool, args, f);
    expect(res.isError).toBe(true);
@@ -314,11 +314,11 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
  });
 
  it('isolates Workspace grants across tenants', async () => {
-  const env = makeEnv({ ORBITDESK_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
+  const env = makeEnv({ WORKENVOY_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
   await seedTenantGrant(env, 'tenant-a', 'a@example.com', 'conn-a', ['drive.read']);
   const tenantB = await seedTenantGrant(env, 'tenant-b', 'b@example.com', 'conn-b', ['mail.read']);
 
-  const cross = await callTool(env, tenantB, 'orbitdesk_search_drive', { connectionId: 'conn-a' }, mockWorkspaceFetch());
+  const cross = await callTool(env, tenantB, 'workenvoy_search_drive', { connectionId: 'conn-a' }, mockWorkspaceFetch());
   expect(cross.isError).toBe(true);
   expect(cross.text).toContain('NO_CONNECTION');
  });
@@ -420,7 +420,7 @@ describe('Remote MCP 6 new Google Workspace apps', () => {
   const plan = handleMcpMessage(ctx, {
    jsonrpc: '2.0', id: 1, method: 'tools/call',
    params: {
-    name: 'orbitdesk_plan_connection',
+    name: 'workenvoy_plan_connection',
     arguments: { email: 'student@uni.edu', accountType: 'education', drive: 'read', docs: 'read', slides: 'read' }
    }
   });
@@ -724,12 +724,12 @@ describe('Remote MCP live Workspace parity, vault & spend-cap enforcement', () =
   expect(list.data.tasks[0].allowCalendarWrite).toBe(false);
  });
 
- it('uses tenant encrypted BYOK vault, enforces weekly spend cap, records usage, and runs live read tools in orbitdesk_run_agent', async () => {
+ it('uses tenant encrypted BYOK vault, enforces weekly spend cap, records usage, and runs live read tools in workenvoy_run_agent', async () => {
   const vaultSecret = 'AIza_TENANT_VAULT_SECRET_99999';
-  const env = makeEnv({ ORBITDESK_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
+  const env = makeEnv({ WORKENVOY_MODE: 'beta_multi_tenant', OWNER_EMAIL: undefined });
   const tenant = await seedTenantGrant(env, 't-vault', 'alice@example.com', 'g-vault', ['mail.read']);
 
-  const vault = new EdgeSecretVault(env.DB, tenant.tenantId, env.ORBITDESK_MASTER_KEY);
+  const vault = new EdgeSecretVault(env.DB, tenant.tenantId, env.WORKENVOY_MASTER_KEY);
   await saveTenantAiKey(
    vault,
    {
@@ -742,7 +742,7 @@ describe('Remote MCP live Workspace parity, vault & spend-cap enforcement', () =
    },
    new Date().toISOString()
   );
-  await callTool(env, tenant, 'orbitdesk_update_settings', {
+  await callTool(env, tenant, 'workenvoy_update_settings', {
    aiEnabled: true,
    aiConsent: true,
    aiProvider: 'gemini',
@@ -778,7 +778,7 @@ describe('Remote MCP live Workspace parity, vault & spend-cap enforcement', () =
    return mockLiveFetch()(input, init);
   };
 
-  const agentRes = await callTool(env, tenant, 'orbitdesk_run_agent', { prompt: 'Check my latest mail' }, f);
+  const agentRes = await callTool(env, tenant, 'workenvoy_run_agent', { prompt: 'Check my latest mail' }, f);
   expect(agentRes.isError).toBe(false);
   expect(agentRes.data.text).toContain('Syllabus');
   expect(agentRes.data.toolTraces).toEqual([{ tool: 'gmail_list_live', status: 'ok' }]);
@@ -814,7 +814,7 @@ describe('Remote MCP live Workspace parity, vault & spend-cap enforcement', () =
   );
   await store.flush();
 
-  const capped = await callTool(env, tenant, 'orbitdesk_run_agent', { prompt: 'Should be blocked' }, f);
+  const capped = await callTool(env, tenant, 'workenvoy_run_agent', { prompt: 'Should be blocked' }, f);
   expect(capped.isError).toBe(true);
   expect(capped.text).toContain('AI_SPEND_CAP_REACHED');
  });

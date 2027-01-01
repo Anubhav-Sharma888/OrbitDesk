@@ -1,15 +1,15 @@
-// OrbitDesk MCP Server (stdio transport, JSON-RPC 2.0)
-// Exposes OrbitDesk's multi-account workspace (Gmail, Google Calendar,
+// WorkEnvoy MCP Server (stdio transport, JSON-RPC 2.0)
+// Exposes WorkEnvoy's multi-account workspace (Gmail, Google Calendar,
 // Google Classroom, tasks, routing, drafts, and selective permission planning)
 // to Antigravity, Gemini CLI, Claude Desktop, and other MCP stdio clients.
 //
 // Safety boundaries:
 // - Zero credentials or OAuth tokens are read, stored, or returned.
 // - Never exposes an email-send tool: replies require explicit human approval
-//   inside the OrbitDesk UI.
+//   inside the WorkEnvoy UI.
 // - Modes:
-//   * export (--export <file> or ORBITDESK_EXPORT_FILE): loads a credential-free
-//     OrbitDesk JSON export snapshot in read-only mode (mutations fail closed).
+//   * export (--export <file> or WORKENVOY_EXPORT_FILE): loads a credential-free
+//     WorkEnvoy JSON export snapshot in read-only mode (mutations fail closed).
 //   * demo   (--demo or default): runs the real AppService on clearly labeled
 //     "(sample)" data with simulated providers and zero network access.
 // - All protocol output goes to stdout; diagnostics go strictly to stderr.
@@ -56,7 +56,7 @@ export interface AppPermissionSelection {
   slides?: SlidesAccess;
 }
 
-export interface OrbitDeskMcpContext {
+export interface WorkEnvoyMcpContext {
   mode: McpMode;
   sourceLabel: string;
   getState(): UiState;
@@ -64,7 +64,7 @@ export interface OrbitDeskMcpContext {
 }
 
 const SUPPORTED_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
-const SERVER_INFO = { name: 'orbitdesk-mcp', version: '0.1.0' };
+const SERVER_INFO = { name: 'workenvoy-mcp', version: '0.1.0' };
 const MAX_LIMIT = 100;
 
 export function capabilitiesFromApps(sel: AppPermissionSelection): Capability[] {
@@ -165,12 +165,12 @@ const exportRecordSchema = z.object({
   data: z.record(z.string(), z.unknown()),
 });
 const exportBundleSchema = z.object({
-  format: z.literal('orbitdesk-export'),
+  format: z.literal('workenvoy-export'),
   version: z.number().int().positive(),
   records: z.array(exportRecordSchema),
 });
 
-export function createExportContext(exportFilePath: string): OrbitDeskMcpContext {
+export function createExportContext(exportFilePath: string): WorkEnvoyMcpContext {
   const raw = readFileSync(exportFilePath, 'utf8');
   const parsedJson = JSON.parse(raw) as unknown;
   const bundle = exportBundleSchema.parse(parsedJson);
@@ -196,7 +196,7 @@ export function createExportContext(exportFilePath: string): OrbitDeskMcpContext
       data: r.data,
     }));
   const store = new MemoryRecordStore(nodeClock, rows);
-  const owner = 'export-snapshot@orbitdesk.local';
+  const owner = 'export-snapshot@workenvoy.local';
   const service = createAppService({
     owner,
     store,
@@ -219,7 +219,7 @@ export function createExportContext(exportFilePath: string): OrbitDeskMcpContext
         error: {
           code: 'READ_ONLY_SNAPSHOT',
           message:
-            'This MCP server is running on a read-only OrbitDesk JSON export snapshot. Make edits in OrbitDesk directly, or launch with --demo for simulated sandbox writes.',
+            'This MCP server is running on a read-only WorkEnvoy JSON export snapshot. Make edits in WorkEnvoy directly, or launch with --demo for simulated sandbox writes.',
         },
       };
     }
@@ -241,7 +241,7 @@ export function createExportContext(exportFilePath: string): OrbitDeskMcpContext
   };
 }
 
-export function createDemoContext(): OrbitDeskMcpContext {
+export function createDemoContext(): WorkEnvoyMcpContext {
   const backend = createDemoBackend();
   return {
     mode: 'demo',
@@ -260,7 +260,7 @@ interface ToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  run(ctx: OrbitDeskMcpContext, args: Record<string, unknown>): unknown;
+  run(ctx: WorkEnvoyMcpContext, args: Record<string, unknown>): unknown;
 }
 
 const okJson = (data: unknown) => ({
@@ -272,7 +272,7 @@ const errText = (message: string) => ({
   content: [{ type: 'text', text: message }],
 });
 
-function buildSummary(ctx: OrbitDeskMcpContext) {
+function buildSummary(ctx: WorkEnvoyMcpContext) {
   const s = ctx.getState();
   const open = s.tasks.filter(t => t.status === 'open');
   const review = open.filter(isReviewTask);
@@ -283,7 +283,7 @@ function buildSummary(ctx: OrbitDeskMcpContext) {
     note:
       ctx.mode === 'demo'
         ? 'Sample data only. No live Google account is connected and no email can be sent.'
-        : 'Credential-free OrbitDesk export snapshot. Accounts and tokens are excluded from exports by design.',
+        : 'Credential-free WorkEnvoy export snapshot. Accounts and tokens are excluded from exports by design.',
     counts: {
       accounts: s.accounts.length,
       calendars: s.calendars.length,
@@ -307,14 +307,14 @@ function buildSummary(ctx: OrbitDeskMcpContext) {
 
 export const TOOLS: ToolDef[] = [
   {
-    name: 'orbitdesk_workspace_summary',
+    name: 'workenvoy_workspace_summary',
     description:
-      'Return a high-level summary of the OrbitDesk workspace (mode, account count, open/review task counts, Classroom/Gmail source counts, drafts, automation and AI safety flags).',
+      'Return a high-level summary of the WorkEnvoy workspace (mode, account count, open/review task counts, Classroom/Gmail source counts, drafts, automation and AI safety flags).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: ctx => buildSummary(ctx),
   },
   {
-    name: 'orbitdesk_list_accounts',
+    name: 'workenvoy_list_accounts',
     description:
       'List connected Google accounts (personal, work, education) with their selective per-app permissions (Gmail, Calendar, Classroom), background grant readiness, and sync health. Never returns credentials or tokens.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -324,14 +324,14 @@ export const TOOLS: ToolDef[] = [
         mode: ctx.mode,
         note:
           ctx.mode === 'export'
-            ? 'Connection metadata is excluded from JSON exports by design; connect accounts inside OrbitDesk.'
+            ? 'Connection metadata is excluded from JSON exports by design; connect accounts inside WorkEnvoy.'
             : 'Simulated sample accounts (no live Google grants).',
         accounts: s.accounts.map(summarizeAccount),
       };
     },
   },
   {
-    name: 'orbitdesk_plan_connection',
+    name: 'workenvoy_plan_connection',
     description:
       'Generate a least-privilege Google OAuth connection plan for adding a personal, work (Google Workspace), or education (Google Classroom) account with selective per-app permissions. Returns exact scopes and setup notes; never requests secrets.',
     inputSchema: {
@@ -395,7 +395,7 @@ export const TOOLS: ToolDef[] = [
       ];
       if (isSecondary) {
         notes.push(
-          'Secondary account: copy OrbitDesk’s "Continue to Google" URL into a single-account Incognito/private window signed ONLY into this account to avoid Google’s multi-login redirect bug.'
+          'Secondary account: copy WorkEnvoy’s "Continue to Google" URL into a single-account Incognito/private window signed ONLY into this account to avoid Google’s multi-login redirect bug.'
         );
       }
       if (role === 'education' || /\.(edu|edu\.[a-z]{2}|ac\.[a-z]{2})$/i.test(email)) {
@@ -405,7 +405,7 @@ export const TOOLS: ToolDef[] = [
       }
       if (apps.classroom === 'read') {
         notes.push(
-          'Google Classroom access is strictly read-only (personal task tracking). OrbitDesk never submits coursework or alters grades.'
+          'Google Classroom access is strictly read-only (personal task tracking). WorkEnvoy never submits coursework or alters grades.'
         );
       }
       if (workflow === 'agent') {
@@ -429,9 +429,9 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_list_tasks',
+    name: 'workenvoy_list_tasks',
     description:
-      'List OrbitDesk tasks with optional filtering by status, review queue, category, source kind (manual/gmail/classroom), or connected account ID.',
+      'List WorkEnvoy tasks with optional filtering by status, review queue, category, source kind (manual/gmail/classroom), or connected account ID.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -464,7 +464,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_get_task',
+    name: 'workenvoy_get_task',
     description: 'Fetch a single task by ID along with its linked Gmail/Classroom source previews.',
     inputSchema: {
       type: 'object',
@@ -483,7 +483,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_list_sources',
+    name: 'workenvoy_list_sources',
     description:
       'List imported Gmail messages and Google Classroom coursework across connected accounts. Read-only.',
     inputSchema: {
@@ -509,20 +509,20 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_list_calendars',
+    name: 'workenvoy_list_calendars',
     description: 'List authorized Google Calendar destinations across connected accounts with writable flags.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: ctx => ({ mode: ctx.mode, calendars: ctx.getState().calendars }),
   },
   {
-    name: 'orbitdesk_list_drafts',
+    name: 'workenvoy_list_drafts',
     description:
-      'List versioned Gmail reply drafts (including imported review lock status). OrbitDesk MCP never sends emails directly.',
+      'List versioned Gmail reply drafts (including imported review lock status). WorkEnvoy MCP never sends emails directly.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: ctx => ({ mode: ctx.mode, drafts: ctx.getState().drafts }),
   },
   {
-    name: 'orbitdesk_list_routes',
+    name: 'workenvoy_list_routes',
     description: 'List priority-ordered calendar routing rules and category phrase rules.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: ctx => {
@@ -531,7 +531,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_list_activity',
+    name: 'workenvoy_list_activity',
     description: 'List recent secret-free workspace activity log entries (newest first).',
     inputSchema: {
       type: 'object',
@@ -545,12 +545,12 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_preview_route',
+    name: 'workenvoy_preview_route',
     description: 'Dry-run evaluate a calendar routing rule without creating or modifying any calendar events.',
     inputSchema: {
       type: 'object',
       properties: {
-        rule: { type: 'object', description: 'OrbitDesk RoutingRule object.' },
+        rule: { type: 'object', description: 'WorkEnvoy RoutingRule object.' },
       },
       required: ['rule'],
       additionalProperties: false,
@@ -562,9 +562,9 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_create_task',
+    name: 'workenvoy_create_task',
     description:
-      'Create a manual task inside the OrbitDesk demo sandbox. Fails closed in read-only export snapshot mode.',
+      'Create a manual task inside the WorkEnvoy demo sandbox. Fails closed in read-only export snapshot mode.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -595,9 +595,9 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'orbitdesk_create_reply_draft',
+    name: 'workenvoy_create_reply_draft',
     description:
-      'Create a versioned Gmail reply draft from an imported Gmail source (demo sandbox only; read-only in export snapshot mode). Never sends email — owner must review and confirm in OrbitDesk UI.',
+      'Create a versioned Gmail reply draft from an imported Gmail source (demo sandbox only; read-only in export snapshot mode). Never sends email — owner must review and confirm in WorkEnvoy UI.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -618,7 +618,7 @@ export const TOOLS: ToolDef[] = [
       return {
         mode: ctx.mode,
         draft: res.value,
-        note: 'Draft saved only. Sending requires explicit exact-version owner confirmation in OrbitDesk UI.',
+        note: 'Draft saved only. Sending requires explicit exact-version owner confirmation in WorkEnvoy UI.',
       };
     },
   },
@@ -626,13 +626,13 @@ export const TOOLS: ToolDef[] = [
 
 const RESOURCES = [
   {
-    uri: 'orbitdesk://workspace/summary',
+    uri: 'workenvoy://workspace/summary',
     name: 'Workspace Summary',
-    description: 'High-level OrbitDesk counts, mode, and safety flags.',
+    description: 'High-level WorkEnvoy counts, mode, and safety flags.',
     mimeType: 'application/json',
   },
   {
-    uri: 'orbitdesk://workspace/accounts',
+    uri: 'workenvoy://workspace/accounts',
     name: 'Connected Accounts & App Permissions',
     description: 'Per-account selective Gmail, Calendar, and Classroom permissions (no credentials).',
     mimeType: 'application/json',
@@ -654,7 +654,7 @@ export interface JsonRpcResponse {
 }
 
 export function handleMcpMessage(
-  ctx: OrbitDeskMcpContext,
+  ctx: WorkEnvoyMcpContext,
   rawMessage: unknown
 ): JsonRpcResponse | null {
   if (!rawMessage || typeof rawMessage !== 'object' || Array.isArray(rawMessage)) {
@@ -720,7 +720,7 @@ export function handleMcpMessage(
       return { jsonrpc: '2.0', id, result: { resources: RESOURCES } };
     case 'resources/read': {
       const uri = typeof params.uri === 'string' ? params.uri : '';
-      if (uri === 'orbitdesk://workspace/summary') {
+      if (uri === 'workenvoy://workspace/summary') {
         return {
           jsonrpc: '2.0',
           id,
@@ -729,7 +729,7 @@ export function handleMcpMessage(
           },
         };
       }
-      if (uri === 'orbitdesk://workspace/accounts') {
+      if (uri === 'workenvoy://workspace/accounts') {
         const accounts = ctx.getState().accounts.map(summarizeAccount);
         return {
           jsonrpc: '2.0',
@@ -746,17 +746,17 @@ export function handleMcpMessage(
   }
 }
 
-export function resolveContextFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): OrbitDeskMcpContext {
+export function resolveContextFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): WorkEnvoyMcpContext {
   const expIdx = argv.indexOf('--export');
-  const exportFile = expIdx >= 0 && argv[expIdx + 1] ? argv[expIdx + 1] : env.ORBITDESK_EXPORT_FILE;
+  const exportFile = expIdx >= 0 && argv[expIdx + 1] ? argv[expIdx + 1] : env.WORKENVOY_EXPORT_FILE;
   if (exportFile && !argv.includes('--demo')) {
     return createExportContext(exportFile);
   }
   return createDemoContext();
 }
 
-export function startStdioServer(ctx: OrbitDeskMcpContext): void {
-  process.stderr.write(`[orbitdesk-mcp] started mode=${ctx.mode} source="${ctx.sourceLabel}"\n`);
+export function startStdioServer(ctx: WorkEnvoyMcpContext): void {
+  process.stderr.write(`[workenvoy-mcp] started mode=${ctx.mode} source="${ctx.sourceLabel}"\n`);
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', line => {
     const trimmed = line.trim();

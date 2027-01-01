@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 pure cryptographic, PKCE S256, CSRF, cookie, origin, and rate-limit helpers.
+// WorkEnvoy OAuth 2.1 pure cryptographic, PKCE S256, CSRF, cookie, origin, and rate-limit helpers.
 // Zero Node-only imports (pure Web Crypto + URL + D1 prepared statements).
 
 import { base64UrlEncode, randomToken, sha256Hex } from '../d1-store.js';
@@ -6,10 +6,10 @@ import type { EdgeEnv } from '../types.js';
 
 export { base64UrlEncode, randomToken, sha256Hex };
 
-export const SESSION_COOKIE_NAME = 'orbitdesk_session';
-export const CSRF_COOKIE_NAME = 'orbitdesk_csrf';
+export const SESSION_COOKIE_NAME = 'workenvoy_session';
+export const CSRF_COOKIE_NAME = 'workenvoy_csrf';
 export const CSRF_TTL_SECONDS = 15 * 60;
-export const ANDROID_REDIRECT_URI = 'orbitdesk://auth';
+export const ANDROID_REDIRECT_URI = 'workenvoy://auth';
 
 export const REGISTER_RATE_LIMIT_MAX = 20;
 export const LINK_RATE_LIMIT_MAX = 30;
@@ -20,7 +20,7 @@ export const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 const textEncoder = new TextEncoder();
 
 export function normalizedBaseUrl(env: EdgeEnv): string {
- return env.ORBITDESK_BASE_URL.replace(/\/+$/, '');
+ return env.WORKENVOY_BASE_URL.replace(/\/+$/, '');
 }
 
 export function isSameOriginPost(request: Request, env: EdgeEnv): boolean {

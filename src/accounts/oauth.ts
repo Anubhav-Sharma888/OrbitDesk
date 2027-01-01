@@ -65,7 +65,7 @@ export class OAuthBroker {
    }
    if(this.options.secrets.keys('pending:').length>=10)throw new AppError('LINK_LIMIT','Finish or wait for an existing connection request');
   });
-  const id=this.options.ids.next(),serviceName='orbitdesk_'+workflow+'_'+id;
+  const id=this.options.ids.next(),serviceName='workenvoy_'+workflow+'_'+id;
   const pending:Pending={id,serviceName,owner:normalize(actor),expires:now+10*60_000,capabilities,workflow,...(hint?{hint:normalize(hint)}:{})};
   if(callback)pending.secondary={redirectUri:callback.redirectUri,codeVerifier:callback.derive('verifier',id)};
   this.options.secrets.set('pending:'+id,JSON.stringify(pending));
@@ -129,7 +129,7 @@ export class OAuthBroker {
    // incremental carryover is disabled for the agent workflow, and ANY granted
    // scope that is neither an identity equivalent (openid/email/profile and
    // their userinfo URLs) nor part of the selection rejects the whole grant
-   // (nothing is stored) — this includes data scopes outside OrbitDesk's
+   // (nothing is stored) — this includes data scopes outside WorkEnvoy's
    // known capability map. Direct connections keep their documented
    // filter-to-granted behavior.
    if(pending.workflow==='agent'){

@@ -138,14 +138,14 @@ export function doGet(event?:{pathInfo?:string;parameter?:Record<string,string>;
     }
    }
    const result=productionBroker().completeSecondaryConnection(configuredOwner(),event?.parameter??{});
-   return ContentService.createTextOutput(result.status==='connected'?'Google account connected. Return to OrbitDesk and refresh account status.':'Access was not granted. Your other accounts were not changed.');
-  }catch{return ContentService.createTextOutput('Connection could not be completed. Return to OrbitDesk and start a new connection request.')}
+   return ContentService.createTextOutput(result.status==='connected'?'Google account connected. Return to WorkEnvoy and refresh account status.':'Access was not granted. Your other accounts were not changed.');
+  }catch{return ContentService.createTextOutput('Connection could not be completed. Return to WorkEnvoy and start a new connection request.')}
  }
- try {requireOwner();return HtmlService.createTemplateFromFile('Index').evaluate().setTitle('OrbitDesk').addMetaTag('viewport','width=device-width, initial-scale=1')}
- catch {return ContentService.createTextOutput('Owner access required. Open OrbitDesk while signed into its owner account.')}
+ try {requireOwner();return HtmlService.createTemplateFromFile('Index').evaluate().setTitle('WorkEnvoy').addMetaTag('viewport','width=device-width, initial-scale=1')}
+ catch {return ContentService.createTextOutput('Owner access required. Open WorkEnvoy while signed into its owner account.')}
 }
 
-// OrbitDesk storage property: the private Google Sheet holding every
+// WorkEnvoy storage property: the private Google Sheet holding every
 // app-owned record is configured through the Script Property
 // 'STORAGE_SPREADSHEET_ID' (spreadsheet ID only; credentials stay in their own
 // restricted properties). SheetRecordStore opens the first worksheet of that
@@ -154,7 +154,7 @@ export function doGet(event?:{pathInfo?:string;parameter?:Record<string,string>;
 const STORAGE_SPREADSHEET_ID='STORAGE_SPREADSHEET_ID';
 function openStore():RecordStore {
  const id=PropertiesService.getScriptProperties().getProperty(STORAGE_SPREADSHEET_ID);
- if(!id)throw new AppError('SETUP_REQUIRED','Set the STORAGE_SPREADSHEET_ID script property to the private OrbitDesk spreadsheet');
+ if(!id)throw new AppError('SETUP_REQUIRED','Set the STORAGE_SPREADSHEET_ID script property to the private WorkEnvoy spreadsheet');
  const sheet=SpreadsheetApp.openById(id).getSheets()[0];
  if(!sheet)throw new AppError('SETUP_REQUIRED','The storage spreadsheet needs at least one worksheet');
  return new SheetRecordStore(new AppsSheetPort(sheet),appsClock,scriptAtomic);
@@ -247,8 +247,8 @@ export function authCallback(e:{parameter:Record<string,string>}):GoogleAppsScri
   const owner=configuredOwner();
   if(Session.getEffectiveUser().getEmail().toLowerCase()!==owner)throw Error('Wrong callback execution identity');
   const result=productionBroker().completeConnection(owner,e.parameter);
-  return HtmlService.createHtmlOutput(result.status==='connected'?'<h1>Google account connected</h1><p>Return to OrbitDesk and refresh account status.</p>':'<h1>Access was not granted</h1><p>Your other accounts were not changed.</p>');
- } catch {return HtmlService.createHtmlOutput('<h1>Connection could not be completed</h1><p>Return to OrbitDesk and start a new connection request.</p>')}
+  return HtmlService.createHtmlOutput(result.status==='connected'?'<h1>Google account connected</h1><p>Return to WorkEnvoy and refresh account status.</p>':'<h1>Access was not granted</h1><p>Your other accounts were not changed.</p>');
+ } catch {return HtmlService.createHtmlOutput('<h1>Connection could not be completed</h1><p>Return to WorkEnvoy and start a new connection request.</p>')}
 }
 
 // Time-driven trigger entrypoint. It installs nothing itself and honors the

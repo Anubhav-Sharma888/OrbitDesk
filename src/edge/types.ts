@@ -28,10 +28,10 @@ export type EdgeMode = 'self_hosted' | 'beta_multi_tenant';
 
 export interface EdgeEnv {
  DB: D1Database;
- ORBITDESK_MODE?: EdgeMode;
- ORBITDESK_BASE_URL: string;
- ORBITDESK_MASTER_KEY: string;
- ORBITDESK_KEY_ID?: string;
+ WORKENVOY_MODE?: EdgeMode;
+ WORKENVOY_BASE_URL: string;
+ WORKENVOY_MASTER_KEY: string;
+ WORKENVOY_KEY_ID?: string;
  OWNER_EMAIL?: string;
  GOOGLE_CLIENT_ID: string;
  GOOGLE_CLIENT_SECRET: string;

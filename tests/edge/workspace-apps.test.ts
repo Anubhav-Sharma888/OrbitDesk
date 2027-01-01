@@ -333,7 +333,7 @@ describe('Google Sheets helpers and internal storage protection', () => {
    spreadsheetId: 'sheet-user-1',
    range: 'Sheet1!A:B',
    values: ['=1+1', 'safe'],
-   forbiddenSpreadsheetIds: ['orbitdesk-internal-db'],
+   forbiddenSpreadsheetIds: ['workenvoy-internal-db'],
    fetchImpl: mockFetch
   });
   expect(appended.updatedRows).toBe(1);
@@ -341,7 +341,7 @@ describe('Google Sheets helpers and internal storage protection', () => {
   expect(seen[1].url).toContain('insertDataOption=INSERT_ROWS');
  });
 
- it('blocks appending to OrbitDesk internal storage spreadsheet with FORBIDDEN_SPREADSHEET before network call', async () => {
+ it('blocks appending to WorkEnvoy internal storage spreadsheet with FORBIDDEN_SPREADSHEET before network call', async () => {
   let called = 0;
   const mockFetch = (async () => {
    called++;
@@ -351,10 +351,10 @@ describe('Google Sheets helpers and internal storage protection', () => {
   await expect(
    appendSheetRowAsync({
     accessToken: fixtureToken,
-    spreadsheetId: 'orbitdesk-internal-db',
+    spreadsheetId: 'workenvoy-internal-db',
     range: 'Records!A:E',
     values: ['tamper'],
-    forbiddenSpreadsheetIds: ['orbitdesk-internal-db'],
+    forbiddenSpreadsheetIds: ['workenvoy-internal-db'],
     fetchImpl: mockFetch
    })
   ).rejects.toMatchObject({ code: 'FORBIDDEN_SPREADSHEET' });
@@ -415,7 +415,7 @@ describe('Google Contacts and Slides read-only helpers', () => {
       {
        objectId: 's1',
        pageElements: [
-        { shape: { text: { textElements: [{ textRun: { content: 'OrbitDesk Pitch\n' } }] } } },
+        { shape: { text: { textElements: [{ textRun: { content: 'WorkEnvoy Pitch\n' } }] } } },
         {
          table: {
           tableRows: [
@@ -458,7 +458,7 @@ describe('Google Contacts and Slides read-only helpers', () => {
    {
     index: 1,
     objectId: 's1',
-    text: 'OrbitDesk Pitch\nMetric | Latency',
+    text: 'WorkEnvoy Pitch\nMetric | Latency',
     speakerNotes: 'Mention zero cost.'
    }
   ]);

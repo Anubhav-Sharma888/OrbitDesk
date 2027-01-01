@@ -11,7 +11,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.OrbitDesk"
+        android:theme="@style/Theme.WorkEnvoy"
         android:usesCleartextTraffic="false">
 
         <activity
@@ -27,13 +27,13 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="orbitdesk" android:host="auth" />
+                <data android:scheme="workenvoy" android:host="auth" />
             </intent-filter>
             <!--
               Verified HTTPS App Links (Android 6.0+):
-              When ORBITDESK_APP_LINK_HOST is configured at build time and
+              When WORKENVOY_APP_LINK_HOST is configured at build time and
               /.well-known/assetlinks.json is served via ANDROID_APP_CERT_SHA256,
-              Android verifies this host automatically. orbitdesk://auth remains active
+              Android verifies this host automatically. workenvoy://auth remains active
               as a safe fallback for custom self-hosted servers.
             -->
             <intent-filter android:autoVerify="true">

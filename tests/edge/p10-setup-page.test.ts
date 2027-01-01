@@ -11,10 +11,10 @@ function makeSnapshot(overrides: Partial<SetupStatusSnapshot> = {}): SetupStatus
     ready: false,
     version: '4.1.0',
     mode: 'self_hosted',
-    baseUrl: 'https://orbitdesk-edge.example.workers.dev',
+    baseUrl: 'https://workenvoy-edge.example.workers.dev',
     baseUrlInferred: true,
-    googleRedirectUri: 'https://orbitdesk-edge.example.workers.dev/oauth/google/callback',
-    zohoRedirectUri: 'https://orbitdesk-edge.example.workers.dev/oauth/zoho/callback',
+    googleRedirectUri: 'https://workenvoy-edge.example.workers.dev/oauth/google/callback',
+    zohoRedirectUri: 'https://workenvoy-edge.example.workers.dev/oauth/zoho/callback',
     checks: {
       d1: true,
       masterKey: 'bootstrapped',
@@ -139,7 +139,7 @@ describe('p10-setup-page: renderGuidedSetupHtml', () => {
     expect(html).toContain('Variables and Secrets');
     expect(html).toContain('wrangler secret put GOOGLE_CLIENT_ID');
     expect(html).toContain('wrangler secret put GOOGLE_CLIENT_SECRET');
-    expect(html).toContain('wrangler secret put ORBITDESK_MASTER_KEY');
+    expect(html).toContain('wrangler secret put WORKENVOY_MASTER_KEY');
   });
 
   it('renders both self_hosted and beta_multi_tenant mode guidance and highlights active mode', async () => {

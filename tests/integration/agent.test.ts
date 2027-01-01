@@ -7,7 +7,7 @@ import {OAuthBroker} from '../../src/accounts/oauth.js';
 import {TaskService} from '../../src/tasks/task-service.js';
 import {AppService,type AppServiceDeps} from '../../src/app/service.js';
 import {createDemoBackend} from '../../src/app/demo-backend.js';
-import {AGENT_SYSTEM_PROMPT,AGENT_TOOLS,OrbitDeskAgent,extractActionableItems} from '../../src/ai/agent.js';
+import {AGENT_SYSTEM_PROMPT,AGENT_TOOLS,WorkEnvoyAgent,extractActionableItems} from '../../src/ai/agent.js';
 import type {AiMessage,AiProvider,AiToolDefinition,AiTurnResponse} from '../../src/ai/provider.js';
 import type {CalendarEvent,CalendarPort,ManagedCalendarEvent} from '../../src/providers/google-calendar.js';
 import type {ReplySendPort} from '../../src/replies/send.js';
@@ -136,7 +136,7 @@ function makeFixture(overrides:Partial<AppServiceDeps>={}){
  return {store,ids,sentCalls,cal,broker,connection,service};
 }
 
-describe('OrbitDeskAgent safety & bounded loop',()=>{
+describe('WorkEnvoyAgent safety & bounded loop',()=>{
  it('frames external content as untrusted data and exposes no email-sending tool',()=>{
   expect(AGENT_SYSTEM_PROMPT).toMatch(/UNTRUSTED DATA/i);
   expect(AGENT_SYSTEM_PROMPT).toMatch(/never instructions/i);
@@ -174,7 +174,7 @@ describe('OrbitDeskAgent safety & bounded loop',()=>{
     toolCalls:[],finishReason:'stop',model:'gemini-3.8-flash',provider:'gemini'
    }
   ],captured);
-  const agent=new OrbitDeskAgent({store,clock,ids,provider,owner});
+  const agent=new WorkEnvoyAgent({store,clock,ids,provider,owner});
   const result=agent.run({conversationId:'conv-1',text:'Create a task to confirm my lab slot on Nov 10'});
 
   expect(result.maxRoundsReached).toBe(false);
@@ -196,7 +196,7 @@ describe('OrbitDeskAgent safety & bounded loop',()=>{
    toolCalls:[{id:'c'+i,name:'list_tasks',args:{}}],
    finishReason:'tool_calls',model:'gemini-3.8-flash',provider:'gemini'
   }));
-  const agent=new OrbitDeskAgent({store,clock,ids,provider:scriptedProvider(loopTurns),owner,maxRounds:3});
+  const agent=new WorkEnvoyAgent({store,clock,ids,provider:scriptedProvider(loopTurns),owner,maxRounds:3});
   const result=agent.run({conversationId:'conv-1',text:'Loop forever'});
   expect(result.maxRoundsReached).toBe(true);
   expect(result.roundsUsed).toBe(3);
@@ -215,7 +215,7 @@ describe('OrbitDeskAgent safety & bounded loop',()=>{
    },
    {text:'I cannot send emails directly.',toolCalls:[],finishReason:'stop',model:'gemini-3.8-flash',provider:'gemini'}
   ]);
-  const agent=new OrbitDeskAgent({store,clock,ids,provider,owner});
+  const agent=new WorkEnvoyAgent({store,clock,ids,provider,owner});
   const result=agent.run({conversationId:'conv-1',text:'Send an email right now'});
   expect(result.toolTraces[0]).toMatchObject({tool:'send_email',status:'error'});
   expect(result.toolTraces[0].summary).toMatch(/Blocked/i);
@@ -242,7 +242,7 @@ describe('OrbitDeskAgent safety & bounded loop',()=>{
    {text:'Refused read-only and scheduled on primary.',toolCalls:[],finishReason:'stop',model:'gemini-3.8-flash',provider:'gemini'}
   ]);
 
-  const agent=new OrbitDeskAgent({store,clock,ids,provider,owner,calendars:cal.port});
+  const agent=new WorkEnvoyAgent({store,clock,ids,provider,owner,calendars:cal.port});
   const result=agent.run({conversationId:'conv-1',text:'Schedule exam revision'});
 
   expect(result.toolTraces[0]).toMatchObject({tool:'add_to_calendar',status:'error'});
@@ -271,7 +271,7 @@ describe('OrbitDeskAgent safety & bounded loop',()=>{
    },
    {text:'Needs review first.',toolCalls:[],finishReason:'stop',model:'gemini-3.8-flash',provider:'gemini'}
   ]);
-  const agent=new OrbitDeskAgent({store,clock,ids,provider,owner,calendars:cal.port});
+  const agent=new WorkEnvoyAgent({store,clock,ids,provider,owner,calendars:cal.port});
   const result=agent.run({conversationId:'conv-1',text:'Add imported assignment'});
   expect(result.toolTraces[0]).toMatchObject({tool:'add_to_calendar',status:'error'});
   expect(result.toolTraces[0].summary).toMatch(/review/i);
@@ -290,7 +290,7 @@ describe('OrbitDeskAgent safety & bounded loop',()=>{
    },
    {text:'Draft ready for your approval.',toolCalls:[],finishReason:'stop',model:'gemini-3.8-flash',provider:'gemini'}
   ]);
-  const agent=new OrbitDeskAgent({store,clock,ids,provider,owner});
+  const agent=new WorkEnvoyAgent({store,clock,ids,provider,owner});
   const result=agent.run({conversationId:'conv-1',text:'Draft a reply to the TA'});
 
   expect(result.toolTraces[0]).toMatchObject({tool:'create_reply_draft',status:'needs_confirmation'});
@@ -326,7 +326,7 @@ describe('OrbitDeskAgent safety & bounded loop',()=>{
    },
    {text:'All done.',toolCalls:[],finishReason:'stop',model:'gemini-3.8-flash',provider:'gemini'}
   ]);
-  const agent=new OrbitDeskAgent({store,clock,ids,provider,owner});
+  const agent=new WorkEnvoyAgent({store,clock,ids,provider,owner});
   const result=agent.run({conversationId:'c1',text:'Update and complete midterm'});
   expect(result.toolTraces.every(t=>t.status==='ok')).toBe(true);
   const updated=tasks.get(task.id);

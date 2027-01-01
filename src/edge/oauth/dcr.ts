@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 RFC 7591 Dynamic Client Registration and client lookup.
+// WorkEnvoy OAuth 2.1 RFC 7591 Dynamic Client Registration and client lookup.
 
 import type { EdgeEnv } from '../types.js';
 import {
@@ -118,7 +118,7 @@ export async function getClient(env: EdgeEnv, clientId: string): Promise<{ row: 
   return {
    row: {
     client_id: ANDROID_CLIENT_ID,
-    client_name: 'OrbitDesk Android',
+    client_name: 'WorkEnvoy Android',
     redirect_uris_json: JSON.stringify(redirectUris),
     grant_types_json: JSON.stringify(['authorization_code', 'refresh_token']),
     response_types_json: JSON.stringify(['code']),

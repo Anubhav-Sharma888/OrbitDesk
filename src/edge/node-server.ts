@@ -8,17 +8,17 @@ import { InMemoryD1Database } from './in-memory-d1.js';
 import { handleEdgeRequest } from './worker.js';
 import type { EdgeEnv } from './types.js';
 
-const host = process.env.ORBITDESK_HOST || '127.0.0.1';
-const port = Number.parseInt(process.env.PORT || process.env.ORBITDESK_PORT || '8787', 10);
-const baseUrl = process.env.ORBITDESK_BASE_URL || `http://${host}:${port}`;
+const host = process.env.WORKENVOY_HOST || '127.0.0.1';
+const port = Number.parseInt(process.env.PORT || process.env.WORKENVOY_PORT || '8787', 10);
+const baseUrl = process.env.WORKENVOY_BASE_URL || `http://${host}:${port}`;
 
 const db = new InMemoryD1Database();
 
 const env: EdgeEnv = {
   DB: db,
-  ORBITDESK_MODE: process.env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted',
-  ORBITDESK_BASE_URL: baseUrl,
-  ORBITDESK_MASTER_KEY: process.env.ORBITDESK_MASTER_KEY || randomBytes(32).toString('base64'),
+  WORKENVOY_MODE: process.env.WORKENVOY_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted',
+  WORKENVOY_BASE_URL: baseUrl,
+  WORKENVOY_MASTER_KEY: process.env.WORKENVOY_MASTER_KEY || randomBytes(32).toString('base64'),
   OWNER_EMAIL: process.env.OWNER_EMAIL,
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || 'local-dev-client-id',
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || 'local-dev-client-secret',
@@ -190,9 +190,9 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`OrbitDesk Edge local dev server listening at ${baseUrl}`);
-  console.log(`Mode: ${env.ORBITDESK_MODE} | Health: ${baseUrl}/api/health | MCP: ${baseUrl}/mcp`);
-  if (env.ORBITDESK_MODE === 'self_hosted' && !env.OWNER_EMAIL?.trim()) {
+  console.log(`WorkEnvoy Edge local dev server listening at ${baseUrl}`);
+  console.log(`Mode: ${env.WORKENVOY_MODE} | Health: ${baseUrl}/api/health | MCP: ${baseUrl}/mcp`);
+  if (env.WORKENVOY_MODE === 'self_hosted' && !env.OWNER_EMAIL?.trim()) {
     console.warn('WARNING: OWNER_EMAIL is not set. self_hosted OAuth callbacks will fail closed (403) until OWNER_EMAIL is configured.');
   }
   console.log('In-memory D1 database initialized (ephemeral local dev session).');

@@ -95,8 +95,8 @@ import {
 
 export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
  {
-  name: 'orbitdesk_list_google_tasklists',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_google_tasklists',
+  scope: 'workenvoy:read',
   description: 'List Google Task lists for a connected account (requires tasks.read or tasks.write).',
   inputSchema: {
    type: 'object',
@@ -117,8 +117,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_list_google_tasks',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_google_tasks',
+  scope: 'workenvoy:read',
   description: 'List tasks inside a Google Task list (requires tasks.read or tasks.write).',
   inputSchema: {
    type: 'object',
@@ -143,8 +143,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_create_google_task',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_create_google_task',
+  scope: 'workenvoy:write',
   description: 'Create a task inside Google Tasks (requires tasks.write).',
   inputSchema: {
    type: 'object',
@@ -177,8 +177,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_complete_google_task',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_complete_google_task',
+  scope: 'workenvoy:write',
   description: 'Mark a task completed in Google Tasks (requires tasks.write).',
   inputSchema: {
    type: 'object',
@@ -208,8 +208,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  // --- Google Drive (strictly read-only) ---
  {
-  name: 'orbitdesk_search_drive',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_search_drive',
+  scope: 'workenvoy:read',
   description: 'Search Google Drive file metadata (strictly read-only; requires drive.read).',
   inputSchema: {
    type: 'object',
@@ -237,8 +237,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  // --- Google Docs ---
  {
-  name: 'orbitdesk_read_doc',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_read_doc',
+  scope: 'workenvoy:read',
   description: 'Read flattened text from a Google Doc (requires docs.read or docs.write).',
   inputSchema: {
    type: 'object',
@@ -262,8 +262,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_create_doc',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_create_doc',
+  scope: 'workenvoy:write',
   description: 'Create a new Google Doc with optional initial body text (requires docs.write).',
   inputSchema: {
    type: 'object',
@@ -293,8 +293,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  // --- Google Sheets ---
  {
-  name: 'orbitdesk_read_sheet',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_read_sheet',
+  scope: 'workenvoy:read',
   description: 'Read bounded values from a Google Sheet range (requires sheets.read or sheets.write).',
   inputSchema: {
    type: 'object',
@@ -322,8 +322,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_append_sheet_row',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_append_sheet_row',
+  scope: 'workenvoy:write',
   description:
    'Append a single RAW row to a Google Sheet (requires sheets.write; blocks internal STORAGE_SPREADSHEET_ID).',
   inputSchema: {
@@ -368,8 +368,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  // --- Google Contacts (strictly read-only) ---
  {
-  name: 'orbitdesk_search_contacts',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_search_contacts',
+  scope: 'workenvoy:read',
   description: 'Search Google Contacts via People API (strictly read-only; requires contacts.read).',
   inputSchema: {
    type: 'object',
@@ -393,8 +393,8 @@ export const WORKSPACE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  // --- Google Slides (strictly read-only) ---
  {
-  name: 'orbitdesk_read_slides',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_read_slides',
+  scope: 'workenvoy:read',
   description: 'Extract slide text, tables, and speaker notes from Google Slides (strictly read-only; requires slides.read).',
   inputSchema: {
    type: 'object',

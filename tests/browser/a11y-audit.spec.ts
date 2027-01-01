@@ -390,7 +390,7 @@ const VIEWS: ViewName[] = ['Today', 'Ask AI', 'Drafts', 'Schedule', 'Accounts', 
 
 for (const theme of ['light', 'dark'] as const) {
   test(`wcagAuditDesktop1440_${theme}_allViews`, async ({ page, context }) => {
-    test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic offline a11y fixture');
+    test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic offline a11y fixture');
     test.setTimeout(60_000);
     const state = makeA11yState();
     await attachMockApi(context, state);
@@ -416,7 +416,7 @@ for (const theme of ['light', 'dark'] as const) {
   });
 
   test(`wcagAuditMobile390_${theme}_allViews`, async ({ page, context }) => {
-    test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic offline a11y fixture');
+    test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic offline a11y fixture');
     test.setTimeout(60_000);
     const state = makeA11yState();
     await attachMockApi(context, state);
@@ -438,7 +438,7 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 test('keyboardNavigationCommandPaletteDialogsFocusRingAndAriaLive', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic offline a11y fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic offline a11y fixture');
 
   let releaseStream = () => {};
   let streamGate = new Promise<void>(resolve => {

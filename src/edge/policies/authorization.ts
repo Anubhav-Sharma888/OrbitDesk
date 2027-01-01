@@ -1,4 +1,4 @@
-// OrbitDesk v4.4.0 — Centralized authorization policy & hardened approval lifecycle.
+// WorkEnvoy v4.4.0 — Centralized authorization policy & hardened approval lifecycle.
 // Enforces tenant isolation, selected account scope, least-privilege capabilities,
 // immutable action snapshots with SHA-256 payload digests, server-side 15-min TTL,
 // approver identity tracking, and single-use duplicate/replay execution guards.
@@ -318,8 +318,8 @@ export function authorizeHumanWriteSession(
     throw new AppError(
       'FORBIDDEN',
       actionName === 'draft.send'
-        ? 'Email sending requires an authenticated browser session or the first-party OrbitDesk Android app with explicit confirmation.'
-        : `${actionName} requires an authenticated browser session or the first-party OrbitDesk Android app.`
+        ? 'Email sending requires an authenticated browser session or the first-party WorkEnvoy Android app with explicit confirmation.'
+        : `${actionName} requires an authenticated browser session or the first-party WorkEnvoy Android app.`
     );
   }
 }

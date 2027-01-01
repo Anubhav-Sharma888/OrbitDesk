@@ -1,4 +1,4 @@
-package com.orbitdesk.app;
+package com.workenvoy.app;
 
 import android.Manifest;
 import android.app.Activity;
@@ -27,7 +27,7 @@ final class VoicePermissionHelper {
             request.deny();
             return;
         }
-        String requestOrigin = OrbitDeskOriginUtils.normalizeHttpsOrigin(request.getOrigin());
+        String requestOrigin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(request.getOrigin());
         String expectedOrigin = host.expectedServerOrigin();
         if (requestOrigin.isEmpty() || !requestOrigin.equals(expectedOrigin)
                 || !requestOrigin.equals(host.lastCommittedOrigin())) {
@@ -91,7 +91,7 @@ final class VoicePermissionHelper {
             denyQuietly(pending);
             return;
         }
-        String requestOrigin = OrbitDeskOriginUtils.normalizeHttpsOrigin(pending.getOrigin());
+        String requestOrigin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(pending.getOrigin());
         String expectedOrigin = host.expectedServerOrigin();
         if (requestOrigin.isEmpty() || !requestOrigin.equals(expectedOrigin)
                 || !requestOrigin.equals(host.lastCommittedOrigin())) {

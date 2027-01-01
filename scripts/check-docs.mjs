@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency documentation validation gate for OrbitDesk.
+// Zero-dependency documentation validation gate for WorkEnvoy.
 // Checks:
 //  (a) No broken relative local file links in core documentation files.
 //  (b) No UTF-8 mojibake sequences or replacement characters.
@@ -82,7 +82,7 @@ function isSkippableTarget(rawTarget) {
   const target = rawTarget.trim();
   if (!target) return true;
   if (target.startsWith('#')) return true;
-  if (/^(https?:|mailto:|tel:|data:|javascript:|orbitdesk:|file:)/i.test(target)) return true;
+  if (/^(https?:|mailto:|tel:|data:|javascript:|workenvoy:|file:)/i.test(target)) return true;
   // Skip absolute site paths served at runtime (e.g. /setup, /api/rpc, /mcp)
   if (target.startsWith('/')) return true;
   return false;

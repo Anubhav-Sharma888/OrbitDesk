@@ -16,16 +16,16 @@ import { handleEdgeRequest, handleEdgeScheduled } from '../../src/edge/worker.js
 import type { EdgeEnv, GoogleGrantRecord } from '../../src/edge/types.js';
 import type { CalendarView, ConnectionView } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'worker-live-suite-master-key-32-bytes';
 const OWNER = 'owner@example.com';
 
 async function setupEnv(overrides: Partial<EdgeEnv> = {}) {
  const env: EdgeEnv = {
   DB: new InMemoryD1Database(),
-  ORBITDESK_MODE: 'self_hosted',
-  ORBITDESK_BASE_URL: BASE_URL,
-  ORBITDESK_MASTER_KEY: MASTER_KEY,
+  WORKENVOY_MODE: 'self_hosted',
+  WORKENVOY_BASE_URL: BASE_URL,
+  WORKENVOY_MASTER_KEY: MASTER_KEY,
   OWNER_EMAIL: OWNER,
   GOOGLE_CLIENT_ID: 'gcid',
   GOOGLE_CLIENT_SECRET: 'gsec',
@@ -41,7 +41,7 @@ async function setupEnv(overrides: Partial<EdgeEnv> = {}) {
 
 async function seedConnection(env: EdgeEnv, tenantId: string, connId: string, email: string, capabilities: ConnectionView['capabilities']) {
  const iso = new Date().toISOString();
- const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+ const vault = new EdgeSecretVault(env.DB, tenantId, env.WORKENVOY_MASTER_KEY);
  const grant: GoogleGrantRecord = {
   connectionId: connId,
   email,
@@ -185,11 +185,11 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(Number(tenants?.count)).toBe(1);
  });
 
- it('supports pre-registered orbitdesk-android client with exact orbitdesk://auth PKCE redirect only', async () => {
+ it('supports pre-registered workenvoy-android client with exact workenvoy://auth PKCE redirect only', async () => {
   expect(isValidRedirectUri(ANDROID_REDIRECT_URI)).toBe(true);
-  expect(isValidRedirectUri('orbitdesk://evil')).toBe(false);
-  expect(isValidRedirectUri('orbitdesk://auth/extra')).toBe(false);
-  expect(isValidRedirectUri('orbitdesk://auth#frag')).toBe(false);
+  expect(isValidRedirectUri('workenvoy://evil')).toBe(false);
+  expect(isValidRedirectUri('workenvoy://auth/extra')).toBe(false);
+  expect(isValidRedirectUri('workenvoy://auth#frag')).toBe(false);
 
   const { env } = await setupEnv();
   const verifier = randomToken(36);
@@ -201,7 +201,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(consent?.status).toBe(200);
   const androidCsrfCookie = (consent!.headers.get('set-cookie') ?? '').split(';')[0];
   const androidHtml = await consent!.text();
-  expect(androidHtml).toContain('OrbitDesk Android');
+  expect(androidHtml).toContain('WorkEnvoy Android');
   const androidCsrfToken = androidHtml.match(/name="csrf_token" value="([^"]+)"/)![1];
 
   const post = await handleOAuthRequest(
@@ -236,7 +236,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
    }
   );
   const appRedirect = new URL(cb!.headers.get('location')!);
-  expect(appRedirect.protocol).toBe('orbitdesk:');
+  expect(appRedirect.protocol).toBe('workenvoy:');
   expect(appRedirect.searchParams.get('state')).toBe('and1');
   const code = appRedirect.searchParams.get('code')!;
 
@@ -272,7 +272,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const sendCsrf = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/drafts/send`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://evil.example', 'X-OrbitDesk-Confirm': 'send' },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://evil.example', 'X-WorkEnvoy-Confirm': 'send' },
     body: JSON.stringify({ id: 'd1', version: 1, confirm: true, instruction: 'send' })
    }),
    env
@@ -366,7 +366,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const challenge = await computeS256Challenge('verifier_android_csrf_test_1234567890_abcdefghijkl');
   const getRes = await handleEdgeRequest(
    new Request(
-    `${BASE_URL}/oauth/authorize?client_id=orbitdesk-android&redirect_uri=${encodeURIComponent('orbitdesk://auth')}&response_type=code&scope=${encodeURIComponent('orbitdesk:read orbitdesk:write orbitdesk:sync')}&state=st-csrf&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`
+    `${BASE_URL}/oauth/authorize?client_id=workenvoy-android&redirect_uri=${encodeURIComponent('workenvoy://auth')}&response_type=code&scope=${encodeURIComponent('workenvoy:read workenvoy:write workenvoy:sync')}&state=st-csrf&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`
    ),
    env
   );
@@ -374,16 +374,16 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(getRes.headers.get('referrer-policy')).toBe('same-origin');
   const setCookie = getRes.headers.get('set-cookie') ?? '';
   const csrfCookiePair = setCookie.split(';')[0];
-  expect(csrfCookiePair).toMatch(/^orbitdesk_csrf=/);
+  expect(csrfCookiePair).toMatch(/^workenvoy_csrf=/);
   const html = await getRes.text();
   const match = html.match(/name="csrf_token" value="([^"]+)"/);
   expect(match?.[1]).toBeTruthy();
   const csrfToken = match![1];
 
   const baseForm = {
-   client_id: 'orbitdesk-android',
-   redirect_uri: 'orbitdesk://auth',
-   scope: 'orbitdesk:read orbitdesk:write orbitdesk:sync',
+   client_id: 'workenvoy-android',
+   redirect_uri: 'workenvoy://auth',
+   scope: 'workenvoy:read workenvoy:write workenvoy:sync',
    code_challenge: challenge,
    code_challenge_method: 'S256',
    state: 'st-csrf',
@@ -665,7 +665,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   await env.DB.prepare(
    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
-   .bind(bearerHash, 'access', 'fam_u', 'cli_u', tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString())
+   .bind(bearerHash, 'access', 'fam_u', 'cli_u', tenantId, 'workenvoy:read workenvoy:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString())
    .run();
   const bearerRes = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
@@ -725,10 +725,10 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   await env.DB.batch([
    env.DB.prepare(
     'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-   ).bind(await sha256Hex(accessToken), 'access', 'fam_rpc_lo', ANDROID_CLIENT_ID, tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString()),
+   ).bind(await sha256Hex(accessToken), 'access', 'fam_rpc_lo', ANDROID_CLIENT_ID, tenantId, 'workenvoy:read workenvoy:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString()),
    env.DB.prepare(
     'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-   ).bind(await sha256Hex(refreshToken), 'refresh', 'fam_rpc_lo', ANDROID_CLIENT_ID, tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 30 * 86400_000, null, new Date(fixedNow).toISOString())
+   ).bind(await sha256Hex(refreshToken), 'refresh', 'fam_rpc_lo', ANDROID_CLIENT_ID, tenantId, 'workenvoy:read workenvoy:write', fixedNow + 30 * 86400_000, null, new Date(fixedNow).toISOString())
   ]);
 
   const bearerLogout = await handleEdgeRequest(
@@ -901,7 +901,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const bearerToken = 'odat_spend_cap_bearer';
   await env.DB.prepare(
    'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(await sha256Hex(bearerToken), 'access', 'fam_sc', 'cli_sc', tenantId, 'orbitdesk:read orbitdesk:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString()).run();
+  ).bind(await sha256Hex(bearerToken), 'access', 'fam_sc', 'cli_sc', tenantId, 'workenvoy:read workenvoy:write', fixedNow + 3600_000, null, new Date(fixedNow).toISOString()).run();
 
   const bearerReset = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
@@ -1088,7 +1088,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(runBlockedJson.value.message.toolTraces[0].status).toBe('error');
   expect(runBlockedJson.value.message.toolTraces[0].summary).toContain('disabled during unattended scheduled runs');
 
-  // 3. Routine with allowCalendarWrite=true allows ONLY calendar_upsert_event_live in cron, still blocks orbitdesk_create_doc!
+  // 3. Routine with allowCalendarWrite=true allows ONLY calendar_upsert_event_live in cron, still blocks workenvoy_create_doc!
   const optInSave = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
     method: 'POST',
@@ -1138,7 +1138,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
          },
          {
           functionCall: {
-           name: 'orbitdesk_create_doc',
+           name: 'workenvoy_create_doc',
            args: { connectionId: 'g_work', title: 'Should Be Blocked' }
           }
          }
@@ -1170,7 +1170,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const latestCronMsg = assistantMsgs.find((m: any) => m.text.includes('Created calendar block'));
   expect(latestCronMsg).toBeDefined();
   expect(latestCronMsg.toolTraces.find((t: any) => t.tool === 'calendar_upsert_event_live')?.status).toBe('ok');
-  expect(latestCronMsg.toolTraces.find((t: any) => t.tool === 'orbitdesk_create_doc')?.status).toBe('error');
+  expect(latestCronMsg.toolTraces.find((t: any) => t.tool === 'workenvoy_create_doc')?.status).toBe('error');
  });
 
  it('resolves email addresses to connectionIds in resolveTargetConnections & single-account tools while failing closed on out-of-scope emails, and logs warning status on partial sync', async () => {
@@ -1284,7 +1284,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(syncActivity.status).not.toBe('unknown');
  });
 
- it('allows first-party orbitdesk-android Bearer to run draft.send & ai.usage.budget.save while blocking dynamic MCP Bearer with 403', async () => {
+ it('allows first-party workenvoy-android Bearer to run draft.send & ai.usage.budget.save while blocking dynamic MCP Bearer with 403', async () => {
   const fixedNow = Date.parse('2026-12-25T10:00:00Z');
   const { env, tenantId } = await setupEnv();
   await seedConnection(env, tenantId, 'g_send', OWNER, ['mail.read', 'mail.send']);
@@ -1295,10 +1295,10 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   await env.DB.batch([
    env.DB.prepare(
     'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-   ).bind(await sha256Hex(androidToken), 'access', 'fam_and', ANDROID_CLIENT_ID, tenantId, 'orbitdesk:read orbitdesk:write orbitdesk:sync', fixedNow + 3600_000, null, iso),
+   ).bind(await sha256Hex(androidToken), 'access', 'fam_and', ANDROID_CLIENT_ID, tenantId, 'workenvoy:read workenvoy:write workenvoy:sync', fixedNow + 3600_000, null, iso),
    env.DB.prepare(
     'INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, tenant_id, scope, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-   ).bind(await sha256Hex(mcpToken), 'access', 'fam_mcp', 'odc_third_party', tenantId, 'orbitdesk:read orbitdesk:write orbitdesk:sync', fixedNow + 3600_000, null, iso)
+   ).bind(await sha256Hex(mcpToken), 'access', 'fam_mcp', 'odc_third_party', tenantId, 'workenvoy:read workenvoy:write workenvoy:sync', fixedNow + 3600_000, null, iso)
   ]);
 
   // Seed a saved draft ready for explicit confirmed send.
@@ -1347,7 +1347,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   );
   expect(mcpSend.status).toBe(403);
 
-  // 2. First-party orbitdesk-android Bearer token succeeds for ai.usage.budget.save.
+  // 2. First-party workenvoy-android Bearer token succeeds for ai.usage.budget.save.
   const andBudget = await handleEdgeRequest(
    new Request(`${BASE_URL}/api/rpc`, {
     method: 'POST',
@@ -1361,7 +1361,7 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(andBudget.status).toBe(200);
   expect(((await andBudget.json()) as any).ok).toBe(true);
 
-  // 3. First-party orbitdesk-android Bearer token succeeds for draft.send with exact version + instruction: 'send' and logs recipient + subject.
+  // 3. First-party workenvoy-android Bearer token succeeds for draft.send with exact version + instruction: 'send' and logs recipient + subject.
   const gmailSendFetch: typeof fetch = async input => {
    if (String(input).includes('/gmail/v1/users/me/messages/send')) {
     return new Response(JSON.stringify({ id: 'sent_1', threadId: 'thr_1' }), { status: 200 });
@@ -1444,12 +1444,12 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(sysText).toMatch(/curate a polished email reply/i);
  });
 
- it('reports EDGE_VERSION 5.1.0, serves /boot.js and / with weak ETag, 304 Not Modified, and strict CSP without unsafe-inline', async () => {
+ it('reports EDGE_VERSION 6.0.0, serves /boot.js and / with weak ETag, 304 Not Modified, and strict CSP without unsafe-inline', async () => {
   const { env } = await setupEnv();
 
   const healthRes = await handleEdgeRequest(new Request(`${BASE_URL}/api/health`), env);
   expect(healthRes.status).toBe(200);
-  expect(((await healthRes.json()) as any).version).toBe('5.1.0');
+  expect(((await healthRes.json()) as any).version).toBe('6.0.0');
   const healthScriptSrc = (healthRes.headers.get('content-security-policy') ?? '').match(/script-src ([^;]+)/)?.[1] ?? '';
   expect(healthScriptSrc).toBe("'self'");
 
@@ -1462,8 +1462,8 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   const bootCsp = bootRes.headers.get('content-security-policy') ?? '';
   expect(bootCsp).toMatch(/script-src 'self'(?:;|$)/);
   const bootText = await bootRes.text();
-  expect(bootText).toContain('orbitdesk_theme');
-  expect(bootText).toContain('OrbitDeskNative.setThemeMode');
+  expect(bootText).toContain('workenvoy_theme');
+  expect(bootText).toContain('WorkEnvoyNative.setThemeMode');
 
   const boot304 = await handleEdgeRequest(
    new Request(`${BASE_URL}/boot.js`, { headers: { 'If-None-Match': bootEtag! } }),

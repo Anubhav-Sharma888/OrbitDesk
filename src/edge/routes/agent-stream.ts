@@ -85,7 +85,7 @@ export async function handleAgentStream(
         ok: false,
         error: {
           code: 'UNAUTHENTICATED',
-          message: 'Sign in with Google at /oauth/login to open your OrbitDesk workspace.',
+          message: 'Sign in with Google at /oauth/login to open your WorkEnvoy workspace.',
         },
       },
       401
@@ -150,7 +150,7 @@ export async function handleAgentStream(
   const pump = (async () => {
     const store = await EdgeD1Store.loadKinds(env.DB, auth.tenant.tenantId, AGENT_STREAM_KINDS, clock);
     let tenantAiKeys: TenantAiKeyMap = {};
-    if (env.ORBITDESK_MASTER_KEY?.trim()) {
+    if (env.WORKENVOY_MASTER_KEY?.trim()) {
       try {
         const vault = createEdgeSecretVault(env, auth.tenant.tenantId, clock);
         tenantAiKeys = await loadTenantAiKeyMap(vault);

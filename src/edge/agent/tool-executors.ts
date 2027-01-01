@@ -335,7 +335,7 @@ export async function executeAgentToolCalls(
             },
             effectiveArgs
           );
-          if (tc.name === 'orbitdesk_read_doc' && rawToolResult && typeof rawToolResult === 'object') {
+          if (tc.name === 'workenvoy_read_doc' && rawToolResult && typeof rawToolResult === 'object') {
             const r = rawToolResult as {
               connectionId?: string;
               doc?: { documentId?: string; title?: string; text?: string; truncated?: boolean };
@@ -366,7 +366,7 @@ export async function executeAgentToolCalls(
                 untrustedExternalData: true,
               };
             }
-          } else if (tc.name === 'orbitdesk_read_sheet' && rawToolResult && typeof rawToolResult === 'object') {
+          } else if (tc.name === 'workenvoy_read_sheet' && rawToolResult && typeof rawToolResult === 'object') {
             const r = rawToolResult as {
               connectionId?: string;
               spreadsheetId?: string;
@@ -400,7 +400,7 @@ export async function executeAgentToolCalls(
                 untrustedExternalData: true,
               };
             }
-          } else if (tc.name === 'orbitdesk_read_slides' && rawToolResult && typeof rawToolResult === 'object') {
+          } else if (tc.name === 'workenvoy_read_slides' && rawToolResult && typeof rawToolResult === 'object') {
             const r = rawToolResult as {
               connectionId?: string;
               readOnly?: boolean;
@@ -451,7 +451,7 @@ export async function executeAgentToolCalls(
                 untrustedExternalData: true,
               };
             }
-          } else if (tc.name === 'orbitdesk_search_drive' && rawToolResult && typeof rawToolResult === 'object') {
+          } else if (tc.name === 'workenvoy_search_drive' && rawToolResult && typeof rawToolResult === 'object') {
             const r = rawToolResult as {
               connectionId?: string;
               readOnly?: boolean;
@@ -1145,7 +1145,7 @@ export async function executeAgentToolCalls(
                 description: typeof args.description === 'string' ? args.description : '',
                 start,
                 end,
-                extendedProperties: { private: { orbitdesk: 'v1', taskId, routeKey } },
+                extendedProperties: { private: { workenvoy: 'v1', taskId, routeKey } },
               },
               fetchImpl: budgetedToolFetch,
             });

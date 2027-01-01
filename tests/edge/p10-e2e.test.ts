@@ -73,9 +73,9 @@ function createRealSqliteD1(): SqliteD1Adapter {
 function makeFreshDeployEnv(db: D1Database, overrides: Partial<EdgeEnv> = {}): EdgeEnv {
   return {
     DB: db,
-    ORBITDESK_MODE: 'self_hosted',
-    ORBITDESK_BASE_URL: '',
-    ORBITDESK_MASTER_KEY: '',
+    WORKENVOY_MODE: 'self_hosted',
+    WORKENVOY_BASE_URL: '',
+    WORKENVOY_MASTER_KEY: '',
     GOOGLE_CLIENT_ID: '',
     GOOGLE_CLIENT_SECRET: '',
     ...overrides,
@@ -127,10 +127,10 @@ describe('P10 Zero-Friction 1-Click Deploy End-to-End', () => {
 
     // 2. GET /?demo=1 still serves the app (200) so users can preview Demo Workspace
     const demoResp = await handleEdgeRequest(new Request(`${WORKER_ORIGIN}/?demo=1`), env, undefined, {
-      uiHtml: '<!doctype html><html><body>OrbitDesk Demo App</body></html>',
+      uiHtml: '<!doctype html><html><body>WorkEnvoy Demo App</body></html>',
     });
     expect(demoResp.status).toBe(200);
-    expect(await demoResp.text()).toContain('OrbitDesk Demo App');
+    expect(await demoResp.text()).toContain('WorkEnvoy Demo App');
 
     // 3. GET /setup returns 200 Haven HTML with inferred redirect URI and Publish App callout
     const setupResp = await handleEdgeRequest(new Request(`${WORKER_ORIGIN}/setup`), env);
@@ -193,12 +193,12 @@ describe('P10 Zero-Friction 1-Click Deploy End-to-End', () => {
     expect(statusBefore.checks.vapid).toBe('bootstrapped');
     expect(statusBefore.checks.owner).toBe('unclaimed');
 
-    // 2. GET / serves the OrbitDesk app (200, NOT redirected)
+    // 2. GET / serves the WorkEnvoy app (200, NOT redirected)
     const appResp = await handleEdgeRequest(new Request(`${WORKER_ORIGIN}/`), env, undefined, {
-      uiHtml: '<!doctype html><html><body>OrbitDesk Live App</body></html>',
+      uiHtml: '<!doctype html><html><body>WorkEnvoy Live App</body></html>',
     });
     expect(appResp.status).toBe(200);
-    expect(await appResp.text()).toContain('OrbitDesk Live App');
+    expect(await appResp.text()).toContain('WorkEnvoy Live App');
 
     // 3. First user signs in via Google OAuth web login -> claims owner in D1
     const loginStart = await handleEdgeRequest(
@@ -218,7 +218,7 @@ describe('P10 Zero-Friction 1-Click Deploy End-to-End', () => {
     );
     expect(firstCb.status).toBe(302);
     expect(firstCb.headers.get('location')).toBe('/');
-    expect(firstCb.headers.get('set-cookie')).toContain('orbitdesk_session=');
+    expect(firstCb.headers.get('set-cookie')).toContain('workenvoy_session=');
 
     // 4. /api/setup/status now reports owner: 'claimed' without leaking founder email
     const statusAfterResp = await handleEdgeRequest(new Request(`${WORKER_ORIGIN}/api/setup/status`), env);
@@ -261,7 +261,7 @@ describe('P10 Zero-Friction 1-Click Deploy End-to-End', () => {
   it('reports beta_multi_tenant mode and owner: multi_tenant in /api/setup/status', async () => {
     const db = createRealSqliteD1();
     const env = makeFreshDeployEnv(db, {
-      ORBITDESK_MODE: 'beta_multi_tenant',
+      WORKENVOY_MODE: 'beta_multi_tenant',
       GOOGLE_CLIENT_ID: 'beta-client-id',
       GOOGLE_CLIENT_SECRET: 'beta-client-secret',
     });

@@ -6,7 +6,7 @@ Welcome to **WorkEnvoy** — your private command center unifying **9 Google Wor
 
 ## Table of Contents
 
-1. [Choosing How to Run WorkEnvoy](#1-choosing-how-to-run-orbitdesk)
+1. [Choosing How to Run WorkEnvoy](#1-choosing-how-to-run-workenvoy)
 2. [Navigating the Interface & Dark Mode](#2-navigating-the-interface--dark-mode)
 3. [Connecting Accounts & the 9-App Permission Picker](#3-connecting-accounts--the-9-app-permission-picker)
 4. [Tasks, Routing Rules & Category Training](#4-tasks-routing-rules--category-training)
@@ -40,7 +40,7 @@ Welcome to **WorkEnvoy** — your private command center unifying **9 Google Wor
 - **This week's horizon (7-day strip):** click any day to focus deadlines on that date.
 - **Orbit Momentum & By Category:** tracks open vs. completed tasks, flagged reviews, and reply drafts.
 - **Connected Google Workspace · 9 apps:** quick status row across Gmail, Calendar, Classroom, Tasks, Drive, Docs, Sheets, Contacts, and Slides — click **Manage permissions →** to adjust access.
-- **Light / Dark mode toggle:** click **Dark mode** (bottom of the desktop sidebar) or the **moon / sun** icon (mobile top bar). Your choice is saved locally in your browser (`orbitdesk_theme`).
+- **Light / Dark mode toggle:** click **Dark mode** (bottom of the desktop sidebar) or the **moon / sun** icon (mobile top bar). Your choice is saved locally in your browser (`workenvoy_theme`).
 - **Sync now & + Quick task:** top-right controls available from every page.
 
 ---
@@ -161,9 +161,9 @@ For offline testing or Antigravity’s local plugin, see [multi-account-and-mcp.
 
 - **Why did my connected Google account stop syncing after 7 days?**
   Google automatically expires refresh tokens every 7 days while a GCP OAuth app is in **Testing** mode. Open **Accounts**, click **Reconnect**, and re-approve consent.
-- **Why does `orbitdesk_append_sheet_row` return `FORBIDDEN_SPREADSHEET`?**
+- **Why does `workenvoy_append_sheet_row` return `FORBIDDEN_SPREADSHEET`?**
   Safety guardrail: WorkEnvoy refuses to write to its own internal `STORAGE_SPREADSHEET_ID` database Sheet. Pick any separate user spreadsheet instead.
-- **Why does `orbitdesk_read_doc` / `orbitdesk_search_drive` return `CAPABILITY_REQUIRED`?**
+- **Why does `workenvoy_read_doc` / `workenvoy_search_drive` return `CAPABILITY_REQUIRED`?**
   Either the connected Google account wasn't granted that app's permission (update via **Accounts → Apps & access**), or the MCP token lacks that scope (reconnect MCP).
 - **Why does `self_hosted` return `403 Owner configuration required`?**
   In `self_hosted` mode, WorkEnvoy intentionally fails closed until `OWNER_EMAIL` is set in your Worker environment/secrets.

@@ -142,7 +142,7 @@ export async function executeApprovedAgentAction(
     .map(r => r.data)
     .filter(a => a.status !== 'disconnected' && !a.paused);
   const activeConnMap = new Map(activeConnections.map(a => [a.id, a]));
-  const baseUrl = env.ORBITDESK_BASE_URL.replace(/\/+$/, '');
+  const baseUrl = env.WORKENVOY_BASE_URL.replace(/\/+$/, '');
   const nowFn = options.now ?? Date.now;
 
   if (effectiveTool === 'schedule_task_create') {
@@ -242,7 +242,7 @@ export async function executeApprovedAgentAction(
         description: typeof args.description === 'string' ? args.description : '',
         start,
         end,
-        extendedProperties: { private: { orbitdesk: 'v1', taskId, routeKey } },
+        extendedProperties: { private: { workenvoy: 'v1', taskId, routeKey } },
       },
       fetchImpl: options.fetchImpl,
     });

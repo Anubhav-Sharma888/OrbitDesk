@@ -7,7 +7,7 @@ import type { Activity, ChatMessage, SourceItem, UiState } from '../../shared/co
 export const UI_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 export const UI_CACHE_MAX_BYTES = 262_144;
 export const UI_CACHE_SCHEMA_VERSION = 1;
-export const UI_CACHE_KEY_PREFIX = 'orbitdesk_swr_v1:';
+export const UI_CACHE_KEY_PREFIX = 'workenvoy_swr_v1:';
 export const UI_CACHE_MAX_MESSAGES_PER_CONVERSATION = 20;
 export const UI_CACHE_MAX_ACTIVITY_ENTRIES = 40;
 
@@ -154,7 +154,7 @@ function toStorageKey(scopeKey: string): string | null {
 }
 
 /**
- * Builds the canonical SWR cache key `orbitdesk_swr_v1:<origin>:<actorEmail-or-anon>`.
+ * Builds the canonical SWR cache key `workenvoy_swr_v1:<origin>:<actorEmail-or-anon>`.
  */
 export function buildUiCacheScopeKey(origin?: string, actorEmail?: string | null): string {
   const rawOrigin =
@@ -396,7 +396,7 @@ export function loadUiStateSnapshot(scopeKey: string, nowMs = Date.now()): UiSta
 }
 
 /**
- * Clears either a specific scopeKey snapshot or ALL `orbitdesk_swr_v1:*` keys when called with no argument.
+ * Clears either a specific scopeKey snapshot or ALL `workenvoy_swr_v1:*` keys when called with no argument.
  * Safe to invoke on Sign Out, Delete My Data, or Server Switch; never throws.
  */
 export function clearUiStateSnapshot(scopeKey?: string): void {

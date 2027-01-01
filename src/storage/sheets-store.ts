@@ -14,14 +14,14 @@ export class SheetRecordStore implements RecordStore {
   if(this.working)return work();
   return this.locker(()=>{
    const raw=this.port.readRows();this.previousLength=raw.length;this.dirty=false;
-   if(raw.length&&header.some((v,i)=>raw[0]?.[i]!==v))throw new AppError('STORAGE_CORRUPT','The OrbitDesk data sheet header needs repair');
+   if(raw.length&&header.some((v,i)=>raw[0]?.[i]!==v))throw new AppError('STORAGE_CORRUPT','The WorkEnvoy data sheet header needs repair');
    const rows:RecordRow[]=[];
    for(const r of raw.slice(1)) {
     if(r.every(v=>v===''||v===null))continue;
     try {
      if(typeof r[0]!=='string'||typeof r[1]!=='string'||typeof r[2]!=='number'||typeof r[3]!=='string'||typeof r[4]!=='string')throw Error('shape');
      rows.push({kind:r[0],id:r[1],version:r[2],updatedAt:r[3],data:JSON.parse(r[4])});
-    }catch{throw new AppError('STORAGE_CORRUPT','A stored OrbitDesk record needs repair')}
+    }catch{throw new AppError('STORAGE_CORRUPT','A stored WorkEnvoy record needs repair')}
    }
    this.working=new MemoryRecordStore(this.clock,rows);
    try {

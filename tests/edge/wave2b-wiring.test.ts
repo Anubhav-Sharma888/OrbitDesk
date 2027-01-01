@@ -10,7 +10,7 @@ import { handleEdgeRequest, handleEdgeScheduled } from '../../src/edge/worker.js
 import type { D1Database, D1PreparedStatement, D1Result, EdgeEnv } from '../../src/edge/types.js';
 import type { ChatMessage, ConnectionView, ReplyDraft } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'wave2b-wiring-suite-master-key-32-bytes';
 const OWNER = 'owner@example.com';
 const FIXED_NOW = Date.parse('2026-12-25T10:00:00.000Z');
@@ -67,9 +67,9 @@ async function setupEnv(overrides: Partial<EdgeEnv> = {}, useSqlite = false) {
     : new InMemoryD1Database();
   const env: EdgeEnv = {
     DB: db,
-    ORBITDESK_MODE: 'self_hosted',
-    ORBITDESK_BASE_URL: BASE_URL,
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MODE: 'self_hosted',
+    WORKENVOY_BASE_URL: BASE_URL,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     OWNER_EMAIL: OWNER,
     GOOGLE_CLIENT_ID: 'gcid',
     GOOGLE_CLIENT_SECRET: 'gsec',
@@ -157,8 +157,8 @@ describe('Wave 2B edge wiring', () => {
     expect(cursorStillThere).toBeTruthy();
   });
 
-  it('passes ORBITDESK_KEY_ID into EdgeSecretVault when saving tenant AI keys', async () => {
-    const { env, cookie, tenantId } = await setupEnv({ ORBITDESK_KEY_ID: 'rot-2026q4' });
+  it('passes WORKENVOY_KEY_ID into EdgeSecretVault when saving tenant AI keys', async () => {
+    const { env, cookie, tenantId } = await setupEnv({ WORKENVOY_KEY_ID: 'rot-2026q4' });
     const saveRes = await rpc(env, cookie, 'ai.key.save', {
       provider: 'gemini',
       apiKeys: 'AIza_ROTATED_VAULT_KEY_999',
@@ -178,7 +178,7 @@ describe('Wave 2B edge wiring', () => {
 
   it('gates all 6 write tools behind confirm_agent_action cards and enforces allowCalendarWrite opt-in', async () => {
     const { env, cookie, tenantId } = await setupEnv();
-    const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY, clock);
+    const vault = new EdgeSecretVault(env.DB, tenantId, env.WORKENVOY_MASTER_KEY, clock);
     await vault.setJson('grant:g_1', {
       connectionId: 'g_1',
       email: OWNER,
@@ -221,10 +221,10 @@ describe('Wave 2B edge wiring', () => {
                   parts: [
                     { functionCall: { name: 'schedule_task_create', args: { title: 'Morning Sync', prompt: 'Brief me', frequency: 'daily', timeOfDay: '08:00', allowCalendarWrite: true } } },
                     { functionCall: { name: 'calendar_upsert_event_live', args: { connectionId: 'g_1', calendarId: 'primary', summary: 'Focus', start: { dateTime: '2026-12-26T09:00:00Z' }, end: { dateTime: '2026-12-26T10:00:00Z' } } } },
-                    { functionCall: { name: 'orbitdesk_create_doc', args: { connectionId: 'g_1', title: 'Notes' } } },
-                    { functionCall: { name: 'orbitdesk_append_sheet_row', args: { connectionId: 'g_1', spreadsheetId: 'sheet1', range: 'A1', values: ['x'] } } },
-                    { functionCall: { name: 'orbitdesk_create_google_task', args: { connectionId: 'g_1', title: 'Buy milk' } } },
-                    { functionCall: { name: 'orbitdesk_complete_google_task', args: { connectionId: 'g_1', tasklistId: '@default', taskId: 't1' } } },
+                    { functionCall: { name: 'workenvoy_create_doc', args: { connectionId: 'g_1', title: 'Notes' } } },
+                    { functionCall: { name: 'workenvoy_append_sheet_row', args: { connectionId: 'g_1', spreadsheetId: 'sheet1', range: 'A1', values: ['x'] } } },
+                    { functionCall: { name: 'workenvoy_create_google_task', args: { connectionId: 'g_1', title: 'Buy milk' } } },
+                    { functionCall: { name: 'workenvoy_complete_google_task', args: { connectionId: 'g_1', tasklistId: '@default', taskId: 't1' } } },
                   ],
                 },
                 finishReason: 'STOP',
@@ -263,7 +263,7 @@ describe('Wave 2B edge wiring', () => {
     expect(replayRes.json.error.code).toBe('ACTION_ALREADY_RESOLVED');
 
     // Dismissing another pending card transitions it cleanly and updates the chat message card.
-    const docCard = cards.find(c => c.tool === 'orbitdesk_create_doc');
+    const docCard = cards.find(c => c.tool === 'workenvoy_create_doc');
     const dismissRes = await rpc(env, cookie, 'agent.action.confirm', { id: docCard.id, approve: false });
     expect(dismissRes.json.ok).toBe(true);
     expect(dismissRes.json.value.status).toBe('dismissed');
@@ -274,7 +274,7 @@ describe('Wave 2B edge wiring', () => {
 
   it('verifies canonical SHA-256 bodyHash on draft.send and rejects tampered hash with VERSION_CONFLICT', async () => {
     const { env, cookie, tenantId } = await setupEnv();
-    const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY, clock);
+    const vault = new EdgeSecretVault(env.DB, tenantId, env.WORKENVOY_MASTER_KEY, clock);
     await vault.setJson('grant:g_send', {
       connectionId: 'g_send',
       email: OWNER,
@@ -577,7 +577,7 @@ describe('Wave 2B edge wiring', () => {
     expect(zohoConn).toBeTruthy();
     expect(zohoConn!.capabilities).toEqual(['mail.read']);
 
-    const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY, clock);
+    const vault = new EdgeSecretVault(env.DB, tenantId, env.WORKENVOY_MASTER_KEY, clock);
     const storedGrant = await vault.getJson<ZohoGrantRecord>(`grant:${zohoConn!.id}`);
     expect(storedGrant?.region).toBe('in');
     expect(storedGrant?.accountId).toBe('zacc1');
@@ -600,7 +600,7 @@ describe('Wave 2B edge wiring', () => {
                         connectionId: zohoConn!.id,
                         toAddress: 'friend@example.com',
                         subject: 'Zoho Draft',
-                        content: 'Hello from OrbitDesk draft-only.',
+                        content: 'Hello from WorkEnvoy draft-only.',
                       },
                     },
                   }],

@@ -244,7 +244,7 @@ describe('pruneExpiredEdgeRows (src/edge/gc.ts)', () => {
   expect(pass4.total).toBe(0);
  });
 
- it('prunes stale public DCR oauth_clients (>30d with no active tokens/codes) while protecting orbitdesk-android', async () => {
+ it('prunes stale public DCR oauth_clients (>30d with no active tokens/codes) while protecting workenvoy-android', async () => {
   const db = createRealSqliteD1();
   const nowMs = fixedClock.now();
   const oldIso = new Date(nowMs - OAUTH_CLIENT_RETENTION_MS - 1000).toISOString();
@@ -255,10 +255,10 @@ describe('pruneExpiredEdgeRows (src/edge/gc.ts)', () => {
     .prepare(
      'INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, grant_types_json, response_types_json, token_endpoint_auth_method, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     )
-    .bind(clientId, clientId, '["https://example.com/cb"]', '["authorization_code"]', '["code"]', 'none', 'orbitdesk:read', createdAt)
+    .bind(clientId, clientId, '["https://example.com/cb"]', '["authorization_code"]', '["code"]', 'none', 'workenvoy:read', createdAt)
     .run();
 
-  await insertClient('orbitdesk-android', oldIso); // MUST survive
+  await insertClient('workenvoy-android', oldIso); // MUST survive
   await insertClient('dcr_stale_unused', oldIso); // MUST be pruned
   await insertClient('dcr_stale_only_dead', oldIso); // MUST be pruned (only revoked/consumed)
   await insertClient('dcr_stale_active_tok', oldIso); // MUST survive (active token)
@@ -308,7 +308,7 @@ describe('pruneExpiredEdgeRows (src/edge/gc.ts)', () => {
    'dcr_recent_unused',
    'dcr_stale_active_code',
    'dcr_stale_active_tok',
-   'orbitdesk-android'
+   'workenvoy-android'
   ]);
  });
 });

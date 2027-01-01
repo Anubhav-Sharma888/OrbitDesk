@@ -10,8 +10,8 @@ it('deployedAppsScriptBundleDefinesTheGlobalEntrypointsAndVendorLibrary',()=>{
  // The deployed Code.gs concatenates the vendored OAuth2 library, the bundled
  // server IIFE and the four global wrappers; verify those statically because
  // behavior is exercised against the ESM twin built from the same entrypoint.
- for(const name of ['doGet','rpc','authCallback','scheduledSync'])expect(code).toContain(`function ${name}(argument) { return OrbitDeskServer.${name}(argument); }`);
- expect(code).toContain('OrbitDeskServer');
+ for(const name of ['doGet','rpc','authCallback','scheduledSync'])expect(code).toContain(`function ${name}(argument) { return WorkEnvoyServer.${name}(argument); }`);
+ expect(code).toContain('WorkEnvoyServer');
  expect(code.toLowerCase()).toContain('oauth2');
 });
 it('serverEntryPointsFailClosedForAnEmptyActiveIdentity',async()=>{
@@ -39,7 +39,7 @@ it('the deployed secondary callback exchanges a PKCE code through the vendored O
  try{
   env.properties.STORAGE_SPREADSHEET_ID='sheet-1';
   env.properties.GOOGLE_SECONDARY_CALLBACK_URL=redirectUri;
-  env.properties.ORBITDESK_OAUTH_STATE_KEY='ab'.repeat(32);
+  env.properties.WORKENVOY_OAUTH_STATE_KEY='ab'.repeat(32);
   env.onRequest(call=>call.url==='https://oauth2.googleapis.com/token'
    ? {status:200,json:{access_token:'fixture-token',expires_in:3600,scope:'https://www.googleapis.com/auth/gmail.readonly'}}
    : {status:200,json:{sub:'secondary-id',email,email_verified:true}});

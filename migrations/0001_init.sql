@@ -1,4 +1,4 @@
--- OrbitDesk Edge D1 Schema (SQLite / Cloudflare D1)
+-- WorkEnvoy Edge D1 Schema (SQLite / Cloudflare D1)
 -- Tenant-scoped storage for self-hosted and multi-tenant beta modes.
 
 CREATE TABLE IF NOT EXISTS tenants (

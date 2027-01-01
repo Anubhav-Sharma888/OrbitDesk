@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "orbitdesk-mcp": {
+    "workenvoy-mcp": {
       "command": "node",
       "args": [
-        "${ORBITDESK_ROOT:-.}/dist/mcp/server.mjs"
+        "${WORKENVOY_ROOT:-.}/dist/mcp/server.mjs"
       ],
       "env": {}
     }

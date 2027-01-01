@@ -152,7 +152,7 @@ describe('P10 deployment templates & config hygiene', () => {
       },
     ]);
     expect(parsed.vars).toEqual({
-      ORBITDESK_MODE: 'self_hosted',
+      WORKENVOY_MODE: 'self_hosted',
       MAX_BETA_TENANTS: '100',
       GEMINI_MODEL: 'gemini-3.8-flash',
       GEMINI_FREE_PLAN_CONFIRMED: 'true',
@@ -179,7 +179,7 @@ describe('P10 deployment templates & config hygiene', () => {
       'GOOGLE_CLIENT_ID=',
       'GOOGLE_CLIENT_SECRET=',
       'GEMINI_API_KEY=',
-      'ORBITDESK_MASTER_KEY=',
+      'WORKENVOY_MASTER_KEY=',
     ]);
 
     for (const line of kvLines) {
@@ -187,7 +187,7 @@ describe('P10 deployment templates & config hygiene', () => {
       expect(val).toBe('');
     }
 
-    expect(raw).toMatch(/ORBITDESK_MASTER_KEY/);
+    expect(raw).toMatch(/WORKENVOY_MASTER_KEY/);
     expect(raw).toMatch(/VAPID_/);
     expect(raw).not.toMatch(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
     expect(raw).not.toMatch(/AIza[0-9A-Za-z_-]{10,}|GOCSPX-|sk-[A-Za-z0-9]{16,}/);
@@ -214,17 +214,17 @@ describe('isPlaceholderValue & resolveBaseUrl', () => {
     expect(isPlaceholderValue('00000000-dead-beef-cafe-123456789abc')).toBe(true);
     expect(isPlaceholderValue('owner@example.com')).toBe(true);
     expect(isPlaceholderValue('https://example.com')).toBe(true);
-    expect(isPlaceholderValue('https://orbitdesk.example.com/callback')).toBe(true);
+    expect(isPlaceholderValue('https://workenvoy.example.com/callback')).toBe(true);
 
-    expect(isPlaceholderValue('https://orbitdesk-edge.myteam.workers.dev')).toBe(false);
+    expect(isPlaceholderValue('https://workenvoy-edge.myteam.workers.dev')).toBe(false);
     expect(isPlaceholderValue('student@bmu.edu.in')).toBe(false);
     expect(isPlaceholderValue('real-32-byte-secret-value-abcdef')).toBe(false);
   });
 
-  it('resolves explicit HTTPS ORBITDESK_BASE_URL or infers safe origin from request.url', () => {
+  it('resolves explicit HTTPS WORKENVOY_BASE_URL or infers safe origin from request.url', () => {
     expect(
       resolveBaseUrl(
-        { ORBITDESK_BASE_URL: '  https://my-desk.workers.dev/  ' },
+        { WORKENVOY_BASE_URL: '  https://my-desk.workers.dev/  ' },
         new Request('https://other.workers.dev/api/health')
       )
     ).toBe('https://my-desk.workers.dev');
@@ -232,14 +232,14 @@ describe('isPlaceholderValue & resolveBaseUrl', () => {
     // Placeholder env falls back to request.url
     expect(
       resolveBaseUrl(
-        { ORBITDESK_BASE_URL: 'https://example.com' },
+        { WORKENVOY_BASE_URL: 'https://example.com' },
         new Request('https://auto-inferred.workers.dev/auth/login?next=/')
       )
     ).toBe('https://auto-inferred.workers.dev');
 
     expect(
       resolveBaseUrl(
-        { ORBITDESK_BASE_URL: 'REPLACE_WITH_BASE_URL' },
+        { WORKENVOY_BASE_URL: 'REPLACE_WITH_BASE_URL' },
         new Request('https://auto-inferred.workers.dev/api/state')
       )
     ).toBe('https://auto-inferred.workers.dev');
@@ -251,10 +251,10 @@ describe('isPlaceholderValue & resolveBaseUrl', () => {
     expect(resolveBaseUrl({}, new Request('http://localhost:8787/'))).toBe('http://localhost:8787');
 
     // Non-local http, credentials, and junk are rejected
-    expect(resolveBaseUrl({ ORBITDESK_BASE_URL: 'http://insecure.myhost.org' })).toBe('');
+    expect(resolveBaseUrl({ WORKENVOY_BASE_URL: 'http://insecure.myhost.org' })).toBe('');
     expect(resolveBaseUrl({}, new Request('http://insecure.myhost.org/api/health'))).toBe('');
-    expect(resolveBaseUrl({ ORBITDESK_BASE_URL: 'https://user:pass@my-desk.workers.dev' })).toBe('');
-    expect(resolveBaseUrl({ ORBITDESK_BASE_URL: 'not-a-url' })).toBe('');
+    expect(resolveBaseUrl({ WORKENVOY_BASE_URL: 'https://user:pass@my-desk.workers.dev' })).toBe('');
+    expect(resolveBaseUrl({ WORKENVOY_BASE_URL: 'not-a-url' })).toBe('');
   });
 });
 
@@ -274,9 +274,9 @@ describe('ensureBootstrapSchema & resolveEffectiveEnv (real node:sqlite + 0001_i
     const db = createRealSqliteD1();
     const baseEnv: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: '',
-      ORBITDESK_MASTER_KEY: '',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: '',
+      WORKENVOY_MASTER_KEY: '',
       GOOGLE_CLIENT_ID: 'real-google-client-id.apps.googleusercontent.com',
       GOOGLE_CLIENT_SECRET: 'real-google-client-secret',
       GEMINI_API_KEY: 'real-gemini-key-value',
@@ -298,7 +298,7 @@ describe('ensureBootstrapSchema & resolveEffectiveEnv (real node:sqlite + 0001_i
     });
 
     // Bootstrapped master key is a 32-byte base64url key
-    expect(base64UrlDecode(first.env.ORBITDESK_MASTER_KEY).byteLength).toBe(32);
+    expect(base64UrlDecode(first.env.WORKENVOY_MASTER_KEY).byteLength).toBe(32);
 
     // Bootstrapped VAPID pair is valid per getVapidConfig
     const vapid = getVapidConfig(first.env);
@@ -307,12 +307,12 @@ describe('ensureBootstrapSchema & resolveEffectiveEnv (real node:sqlite + 0001_i
 
     // Meta MUST NOT contain raw master_key or vapid_private_key
     const metaJson = JSON.stringify(first.meta);
-    expect(metaJson).not.toContain(first.env.ORBITDESK_MASTER_KEY);
+    expect(metaJson).not.toContain(first.env.WORKENVOY_MASTER_KEY);
     expect(metaJson).not.toContain(first.env.VAPID_PRIVATE_KEY!);
 
     // Second call returns the exact same persisted values (idempotent)
     const second = await resolveEffectiveEnv(baseEnv, req);
-    expect(second.env.ORBITDESK_MASTER_KEY).toBe(first.env.ORBITDESK_MASTER_KEY);
+    expect(second.env.WORKENVOY_MASTER_KEY).toBe(first.env.WORKENVOY_MASTER_KEY);
     expect(second.env.VAPID_PUBLIC_KEY).toBe(first.env.VAPID_PUBLIC_KEY);
     expect(second.env.VAPID_PRIVATE_KEY).toBe(first.env.VAPID_PRIVATE_KEY);
     expect(second.meta.masterKeySource).toBe('bootstrapped');
@@ -324,9 +324,9 @@ describe('ensureBootstrapSchema & resolveEffectiveEnv (real node:sqlite + 0001_i
     const explicitVapid = await generateVapidKeyPair();
     const explicitEnv: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: 'https://prod-desk.workers.dev',
-      ORBITDESK_MASTER_KEY: 'explicit-master-secret-32-bytes-long!!',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: 'https://prod-desk.workers.dev',
+      WORKENVOY_MASTER_KEY: 'explicit-master-secret-32-bytes-long!!',
       OWNER_EMAIL: 'owner@bmu.edu.in',
       GOOGLE_CLIENT_ID: 'real-google-client-id',
       GOOGLE_CLIENT_SECRET: 'real-google-client-secret',
@@ -336,8 +336,8 @@ describe('ensureBootstrapSchema & resolveEffectiveEnv (real node:sqlite + 0001_i
     };
 
     const res = await resolveEffectiveEnv(explicitEnv, new Request('https://other.workers.dev/'));
-    expect(res.env.ORBITDESK_BASE_URL).toBe('https://prod-desk.workers.dev');
-    expect(res.env.ORBITDESK_MASTER_KEY).toBe('explicit-master-secret-32-bytes-long!!');
+    expect(res.env.WORKENVOY_BASE_URL).toBe('https://prod-desk.workers.dev');
+    expect(res.env.WORKENVOY_MASTER_KEY).toBe('explicit-master-secret-32-bytes-long!!');
     expect(res.env.VAPID_PUBLIC_KEY).toBe(explicitVapid.publicKey);
     expect(res.env.VAPID_PRIVATE_KEY).toBe(explicitVapid.privateKey);
     expect(res.env.OWNER_EMAIL).toBe('owner@bmu.edu.in');
@@ -359,9 +359,9 @@ describe('ensureBootstrapSchema & resolveEffectiveEnv (real node:sqlite + 0001_i
     const memDb = new InMemoryD1Database();
     const env: EdgeEnv = {
       DB: memDb,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: '',
-      ORBITDESK_MASTER_KEY: '',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: '',
+      WORKENVOY_MASTER_KEY: '',
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
     };
@@ -369,9 +369,9 @@ describe('ensureBootstrapSchema & resolveEffectiveEnv (real node:sqlite + 0001_i
     const r2 = await resolveEffectiveEnv(env, new Request('http://127.0.0.1:8787/'));
     expect(r1.meta.masterKeySource).toBe('bootstrapped');
     expect(r1.meta.vapidSource).toBe('bootstrapped');
-    expect(r1.env.ORBITDESK_MASTER_KEY).toBe(r2.env.ORBITDESK_MASTER_KEY);
+    expect(r1.env.WORKENVOY_MASTER_KEY).toBe(r2.env.WORKENVOY_MASTER_KEY);
     expect(r1.env.VAPID_PUBLIC_KEY).toBe(r2.env.VAPID_PUBLIC_KEY);
-    expect(r1.env.VAPID_SUBJECT).toBe('https://orbitdesk.local');
+    expect(r1.env.VAPID_SUBJECT).toBe('https://workenvoy.local');
 
     // Broken DB mock (e.g. D1 outage) reports missing cleanly without throwing
     const brokenDb: D1Database = {
@@ -400,9 +400,9 @@ describe('claimFirstOwnerIfUnclaimed (atomic first-owner claim)', () => {
     const db = createRealSqliteD1();
     const env: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: 'https://my-desk.workers.dev',
-      ORBITDESK_MASTER_KEY: '',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: 'https://my-desk.workers.dev',
+      WORKENVOY_MASTER_KEY: '',
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
     };
@@ -426,9 +426,9 @@ describe('claimFirstOwnerIfUnclaimed (atomic first-owner claim)', () => {
     const db = createRealSqliteD1();
     const env: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: 'https://my-desk.workers.dev',
-      ORBITDESK_MASTER_KEY: '',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: 'https://my-desk.workers.dev',
+      WORKENVOY_MASTER_KEY: '',
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
     };
@@ -455,9 +455,9 @@ describe('claimFirstOwnerIfUnclaimed (atomic first-owner claim)', () => {
 
     const env: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: 'https://my-desk.workers.dev',
-      ORBITDESK_MASTER_KEY: '',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: 'https://my-desk.workers.dev',
+      WORKENVOY_MASTER_KEY: '',
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
     };
@@ -470,9 +470,9 @@ describe('claimFirstOwnerIfUnclaimed (atomic first-owner claim)', () => {
     const db = createRealSqliteD1();
     const explicitEnv: EdgeEnv = {
       DB: db,
-      ORBITDESK_MODE: 'self_hosted',
-      ORBITDESK_BASE_URL: 'https://my-desk.workers.dev',
-      ORBITDESK_MASTER_KEY: '',
+      WORKENVOY_MODE: 'self_hosted',
+      WORKENVOY_BASE_URL: 'https://my-desk.workers.dev',
+      WORKENVOY_MASTER_KEY: '',
       OWNER_EMAIL: 'Configured@BMU.edu.in',
       GOOGLE_CLIENT_ID: 'gcid',
       GOOGLE_CLIENT_SECRET: 'gsec',
@@ -485,7 +485,7 @@ describe('claimFirstOwnerIfUnclaimed (atomic first-owner claim)', () => {
 
     const betaEnv: EdgeEnv = {
       ...explicitEnv,
-      ORBITDESK_MODE: 'beta_multi_tenant',
+      WORKENVOY_MODE: 'beta_multi_tenant',
       OWNER_EMAIL: undefined,
     };
     expect(await claimFirstOwnerIfUnclaimed(db, betaEnv, 'beta-user@bmu.edu.in')).toEqual({

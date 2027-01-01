@@ -664,7 +664,7 @@ describe('Gemini schema sanitization and HTTP 400 classification', () => {
  it('strips unsupported JSON Schema keywords, omits empty object schemas, and flattens union types', () => {
   const decls = toGeminiFunctionDeclarations([
    {
-    name: 'orbitdesk_append_sheet_row',
+    name: 'workenvoy_append_sheet_row',
     description: 'Append a row',
     parameters: {
      type: 'object',

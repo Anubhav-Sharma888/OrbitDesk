@@ -202,9 +202,9 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
  async function makeEdgeEnvWithTenant(extraEnv: Partial<EdgeEnv> = {}) {
   const env: EdgeEnv = {
    DB: new InMemoryD1Database(),
-   ORBITDESK_MODE: 'self_hosted',
-   ORBITDESK_BASE_URL: 'https://orbitdesk.example.workers.dev',
-   ORBITDESK_MASTER_KEY: 'universal-wiring-master-key-32-bytes',
+   WORKENVOY_MODE: 'self_hosted',
+   WORKENVOY_BASE_URL: 'https://workenvoy.example.workers.dev',
+   WORKENVOY_MASTER_KEY: 'universal-wiring-master-key-32-bytes',
    OWNER_EMAIL: owner,
    GOOGLE_CLIENT_ID: 'gcid',
    GOOGLE_CLIENT_SECRET: 'gsec',
@@ -214,7 +214,7 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
    'INSERT INTO tenants (tenant_id, email, name, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
   ).bind('t-1', owner, 'Owner', clock.iso(), clock.iso(), clock.iso()).run();
   const session = await createSessionToken(env, 't-1');
-  const tenant: TenantContext = { tenantId: 't-1', email: owner, scopes: ['orbitdesk:read', 'orbitdesk:write', 'orbitdesk:sync'] };
+  const tenant: TenantContext = { tenantId: 't-1', email: owner, scopes: ['workenvoy:read', 'workenvoy:write', 'workenvoy:sync'] };
   return { env, cookie: `${SESSION_COOKIE_NAME}=${session.token}`, tenant };
  }
 
@@ -231,9 +231,9 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
 
   // Save settings for Anthropic
   const saveRes = await handleEdgeRequest(
-   new Request('https://orbitdesk.example.workers.dev/api/rpc', {
+   new Request('https://workenvoy.example.workers.dev/api/rpc', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://orbitdesk.example.workers.dev' },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://workenvoy.example.workers.dev' },
     body: JSON.stringify({
      type: 'settings.save', requestId: 's1',
      payload: { settings: { timeZone: 'Asia/Kolkata', automationEnabled: false, aiEnabled: true, aiConsent: true, accountDefaults: {}, retentionDays: 90, aiProvider: 'anthropic', aiBillingTier: 'byok_payg' } }
@@ -253,9 +253,9 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
 
   // Create conversation and run agent against mocked Anthropic
   const convRes = await handleEdgeRequest(
-   new Request('https://orbitdesk.example.workers.dev/api/rpc', {
+   new Request('https://workenvoy.example.workers.dev/api/rpc', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://orbitdesk.example.workers.dev' },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://workenvoy.example.workers.dev' },
     body: JSON.stringify({ type: 'conversation.create', requestId: 'c1', payload: { title: 'Edge Claude' } })
    }),
    env
@@ -271,9 +271,9 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
    );
   };
   const agentRes = await handleEdgeRequest(
-   new Request('https://orbitdesk.example.workers.dev/api/rpc', {
+   new Request('https://workenvoy.example.workers.dev/api/rpc', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://orbitdesk.example.workers.dev' },
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://workenvoy.example.workers.dev' },
     body: JSON.stringify({ type: 'agent.run', requestId: 'a1', payload: { conversationId: convId, text: 'Say hello' } })
    }),
    env,
@@ -286,18 +286,18 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
   expect(JSON.stringify(agentJson)).not.toContain(antKey);
  });
 
- it('routes remote MCP orbitdesk_update_settings and orbitdesk_run_agent across all 11 providers', async () => {
+ it('routes remote MCP workenvoy_update_settings and workenvoy_run_agent across all 11 providers', async () => {
   const orKey = 'sk-or-MCP_SECRET_KEY_111222';
   const { env, tenant } = await makeEdgeEnvWithTenant({ OPENROUTER_API_KEY: orKey, OPENROUTER_FREE_PLAN_CONFIRMED: 'true' });
 
   const upd = await handleRemoteMcp(
-   new Request('https://orbitdesk.example.workers.dev/mcp', {
+   new Request('https://workenvoy.example.workers.dev/mcp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
      jsonrpc: '2.0', id: 1, method: 'tools/call',
      params: {
-      name: 'orbitdesk_update_settings',
+      name: 'workenvoy_update_settings',
       arguments: { aiEnabled: true, aiConsent: true, aiProvider: 'openrouter', aiModel: 'meta-llama/llama-3.3-70b-instruct:free' }
      }
     })
@@ -318,12 +318,12 @@ describe('Cloudflare Worker & Remote MCP universal BYOK wiring', () => {
    );
   };
   const run = await handleRemoteMcp(
-   new Request('https://orbitdesk.example.workers.dev/mcp', {
+   new Request('https://workenvoy.example.workers.dev/mcp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
      jsonrpc: '2.0', id: 2, method: 'tools/call',
-     params: { name: 'orbitdesk_run_agent', arguments: { prompt: 'Ping OpenRouter' } }
+     params: { name: 'workenvoy_run_agent', arguments: { prompt: 'Ping OpenRouter' } }
     })
    }),
    env,

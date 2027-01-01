@@ -113,7 +113,7 @@ Requires `JAVA_HOME` (Java 17/21), `ANDROID_HOME` (Android API 36), and Gradle 8
 
 ```sh
 # Syntax-check Android Java sources against API 36
-javac --release 17 -cp "$ANDROID_HOME/platforms/android-36/android.jar" -d /tmp/od-javac android/app/src/main/java/com/orbitdesk/app/*.java
+javac --release 17 -cp "$ANDROID_HOME/platforms/android-36/android.jar" -d /tmp/od-javac android/app/src/main/java/com/workenvoy/app/*.java
 
 # Run Android JUnit 4 unit tests
 cd android
@@ -136,7 +136,7 @@ npm run build:edge
    - Add Authorized Redirect URI: `http://127.0.0.1:8787/oauth/google/callback`
    - Under **Google Auth Platform -> Audience**, add your test Google account(s) (or switch to **In production** unverified for personal use without 7-day token expiry).
    - Enable the Google APIs you intend to test (Gmail, Calendar, Classroom, Tasks, Drive, Docs, Sheets, People/Contacts, Slides).
-   - Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ORBITDESK_MASTER_KEY` (32-byte random base64url), and `OWNER_EMAIL` into `.dev.vars` (or environment variables when running `npm run edge:dev`).
+   - Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `WORKENVOY_MASTER_KEY` (32-byte random base64url), and `OWNER_EMAIL` into `.dev.vars` (or environment variables when running `npm run edge:dev`).
 2. **Zoho Mail (Optional):**
    - Create a Server-based Application in the Zoho API Console.
    - Add Redirect URI: `http://127.0.0.1:8787/oauth/zoho/callback`

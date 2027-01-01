@@ -32,20 +32,20 @@ Get-FileHash -Algorithm SHA256 dist\apps-script\Code.gs, dist\apps-script\Index.
 Isolated clean-install variant (never touches your main checkout's `node_modules`):
 
 ```powershell
-git archive --format=zip -o "$env:TEMP\orbitdesk-clean.zip" <commit>
-Expand-Archive "$env:TEMP\orbitdesk-clean.zip" "$env:TEMP\orbitdesk-clean"
-Set-Location "$env:TEMP\orbitdesk-clean"
+git archive --format=zip -o "$env:TEMP\workenvoy-clean.zip" <commit>
+Expand-Archive "$env:TEMP\workenvoy-clean.zip" "$env:TEMP\workenvoy-clean"
+Set-Location "$env:TEMP\workenvoy-clean"
 npm ci --ignore-scripts
 npm run typecheck; npm test; npm run build
 ```
 
-The local demo (`npm run preview`) runs the **real** application service and domain modules with simulated external providers. It binds 127.0.0.1 only, holds one shared in-memory store per process (open two browser windows: a task created in one is visible after refresh in the other — the phone/laptop continuity shape), labels every sample row "(sample)", and performs no network calls. Its reset/seed endpoints answer 404 unless the server was started with `ORBITDESK_DEMO_ALLOW_RESET=1`, and the demo code is never bundled into the Apps Script deployment.
+The local demo (`npm run preview`) runs the **real** application service and domain modules with simulated external providers. It binds 127.0.0.1 only, holds one shared in-memory store per process (open two browser windows: a task created in one is visible after refresh in the other — the phone/laptop continuity shape), labels every sample row "(sample)", and performs no network calls. Its reset/seed endpoints answer 404 unless the server was started with `WORKENVOY_DEMO_ALLOW_RESET=1`, and the demo code is never bundled into the Apps Script deployment.
 
 Browser acceptance against the integrated backend (not the in-page UI-contract fixture):
 
 ```sh
-ORBITDESK_DEMO_ALLOW_RESET=1 node tests/browser/demo-server.mjs   # window 1 (tests seed state through guarded /__test endpoints)
-ORBITDESK_BASE_URL=http://127.0.0.1:4174 npm run test:browser     # window 2
+WORKENVOY_DEMO_ALLOW_RESET=1 node tests/browser/demo-server.mjs   # window 1 (tests seed state through guarded /__test endpoints)
+WORKENVOY_BASE_URL=http://127.0.0.1:4174 npm run test:browser     # window 2
 ```
 
 ## Apps Script deployment (owner-only, after human authorization)
@@ -90,7 +90,7 @@ The Apps Script `/usercallback` can fail before WorkEnvoy runs when Google retur
 
 1. Keep automation off. Compare the generated `dist/apps-script/Code.gs` with the latest live source before saving the update. Use the same Apps Script project and preserve its existing owner-only deployment, properties, manifest scopes, and trigger.
 2. From the updated source, create a **separate Web app deployment** for the callback. Set **Execute as** to the deploying user and allow **Anyone** so the endpoint can receive consent from another session. Keep the main deployment's **Only myself** access. Copy the new callback deployment URL and append `/oauth/secondary` to its `/exec` path. From a signed-out window check that the callback with no state returns a generic failure and the root shows **Owner access required**.
-3. In Google Cloud Console, add the exact new callback URL to **Authorized redirect URIs** for both the direct and agent OAuth clients. Retain the existing `/usercallback` entries. In Apps Script **Script Properties**, set `GOOGLE_SECONDARY_CALLBACK_URL` to the new URL and set `ORBITDESK_OAUTH_STATE_KEY` to a private random 32-byte key represented by 64 hexadecimal characters. Set it directly in the editor. Keep it out of chat, logs, and source.
+3. In Google Cloud Console, add the exact new callback URL to **Authorized redirect URIs** for both the direct and agent OAuth clients. Retain the existing `/usercallback` entries. In Apps Script **Script Properties**, set `GOOGLE_SECONDARY_CALLBACK_URL` to the new URL and set `WORKENVOY_OAUTH_STATE_KEY` to a private random 32-byte key represented by 64 hexadecimal characters. Set it directly in the editor. Keep it out of chat, logs, and source.
 4. Update the existing owner-only web deployment to the tested version so it issues secondary authorization requests, preserving its URL and access. In **Accounts → Connect Google account**, enter the secondary email explicitly and select only **Gmail read**. To avoid Google Apps Script's multi-login `script.google.com/accounts?authuser=1` redirect bug ("Page not found"), copy the **Continue to Google** link and complete consent in an Incognito/private window or separate browser profile signed into only the secondary account (and ensure the granular Gmail read checkbox is ticked on Google's consent screen). After consent, reload the owner workspace and confirm both accounts are present. In the secondary account card, authorize background access with **Gmail read** only using the same single-account window. Leave existing owner permissions and Calendar settings in place.
 
 ## Storage layout

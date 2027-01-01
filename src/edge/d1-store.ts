@@ -549,20 +549,20 @@ function isSafeObjectKey(key: string): boolean {
 
 function assertMasterKeyStrength(masterKey: string): void {
  if (typeof masterKey !== 'string') {
-  throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is required');
+  throw new AppError('SETUP_REQUIRED', 'WORKENVOY_MASTER_KEY is required');
  }
  const trimmed = masterKey.trim();
  if (!trimmed) {
-  throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is required');
+  throw new AppError('SETUP_REQUIRED', 'WORKENVOY_MASTER_KEY is required');
  }
  if (trimmed.length < MIN_MASTER_KEY_LENGTH) {
   throw new AppError(
    'SETUP_REQUIRED',
-   `ORBITDESK_MASTER_KEY must be at least ${MIN_MASTER_KEY_LENGTH} characters`
+   `WORKENVOY_MASTER_KEY must be at least ${MIN_MASTER_KEY_LENGTH} characters`
   );
  }
  if (new Set(trimmed).size < MIN_MASTER_KEY_DISTINCT_CHARS) {
-  throw new AppError('SETUP_REQUIRED', 'ORBITDESK_MASTER_KEY is too weak; use a high-entropy secret');
+  throw new AppError('SETUP_REQUIRED', 'WORKENVOY_MASTER_KEY is too weak; use a high-entropy secret');
  }
 }
 

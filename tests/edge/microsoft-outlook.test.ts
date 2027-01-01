@@ -51,10 +51,10 @@ async function createTestContext(overrides: Partial<EdgeEnv> = {}) {
   const db = new InMemoryD1Database();
   const env = {
     DB: db,
-    ORBITDESK_MODE: 'self_hosted',
-    ORBITDESK_BASE_URL: 'https://workenvoy.example.workers.dev',
+    WORKENVOY_MODE: 'self_hosted',
+    WORKENVOY_BASE_URL: 'https://workenvoy.example.workers.dev',
     OWNER_EMAIL: 'owner@example.com',
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     GOOGLE_CLIENT_ID: 'g_cid',
     GOOGLE_CLIENT_SECRET: 'g_csec',
     MICROSOFT_CLIENT_ID: 'ms_cid_123',
@@ -538,7 +538,7 @@ describe('Microsoft Graph Mail/Calendar helpers, Sync, Confirmed Send, Disconnec
     const sent = await executeConfirmedDraftSend(
       env,
       store,
-      { tenantId, email: 'owner@example.com', name: 'Owner', scopes: ['orbitdesk:read', 'orbitdesk:write'] },
+      { tenantId, email: 'owner@example.com', name: 'Owner', scopes: ['workenvoy:read', 'workenvoy:write'] },
       { id: draft.id, version: 1, instruction: 'send', bodyHash },
       fixedClock,
       testIds,
@@ -585,7 +585,7 @@ describe('Microsoft Graph Mail/Calendar helpers, Sync, Confirmed Send, Disconnec
         'fam_ms',
         'mcp_client_ms',
         tenantId,
-        'orbitdesk:read orbitdesk:write',
+        'workenvoy:read workenvoy:write',
         FIXED_NOW + 3_600_000,
         fixedClock.iso()
       )

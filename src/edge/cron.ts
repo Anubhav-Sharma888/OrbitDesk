@@ -149,7 +149,7 @@ export async function runEdgeScheduled(
       if (!settings.automationEnabled) continue;
 
       // Load tenant encrypted BYOK AI keys (zero cost when no ai_keys:* rows exist).
-      if (env.ORBITDESK_MASTER_KEY?.trim()) {
+      if (env.WORKENVOY_MASTER_KEY?.trim()) {
         try {
           const vault = createEdgeSecretVault(env, row.tenant_id, clock);
           tenantAiKeys = await loadTenantAiKeyMap(vault);
@@ -160,7 +160,7 @@ export async function runEdgeScheduled(
 
       const tenantEmail =
         row.email?.trim() ||
-        (env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'unknown@local' : env.OWNER_EMAIL || 'owner@local');
+        (env.WORKENVOY_MODE === 'beta_multi_tenant' ? 'unknown@local' : env.OWNER_EMAIL || 'owner@local');
 
       // Run at most 1 due scheduled routine FIRST (skipping full syncTenantAsync on that tick)
       // to protect the shared per-invocation subrequest budget. Unattended runs forbid external writes
@@ -288,8 +288,8 @@ export async function runEdgeScheduled(
                 clock,
                 env,
                 {
-                  title: 'OrbitDesk Daily Heads-Up',
-                  body: `${parts.join(' · ')}. Open OrbitDesk to review.`,
+                  title: 'WorkEnvoy Daily Heads-Up',
+                  body: `${parts.join(' · ')}. Open WorkEnvoy to review.`,
                   url: '/',
                   tag: `daily-digest-${todayKey}`,
                 },

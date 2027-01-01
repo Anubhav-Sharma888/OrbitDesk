@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 Haven v3.0 HTML templates (consent, web login, account link, Android callback).
+// WorkEnvoy OAuth 2.1 Haven v3.0 HTML templates (consent, web login, account link, Android callback).
 
 import type { Capability } from '../../shared/contracts.js';
 import type { EdgeMode } from '../types.js';
@@ -380,9 +380,9 @@ export function renderConsentPage(params: {
  const scopeItems = parseScopes(params.scope)
   .map(s => {
    const desc =
-    s === 'orbitdesk:read'
+    s === 'workenvoy:read'
      ? 'Read tasks, sources, calendars, drafts, routes, and activity'
-     : s === 'orbitdesk:write'
+     : s === 'workenvoy:write'
        ? 'Create/update tasks, schedule on writable calendars, and save reply drafts (never sends email)'
        : 'Sync connected Gmail, Classroom (read-only), and Calendar sources';
    return `<li><span class="scope-pill">${escapeHtml(s)}</span><span>${escapeHtml(desc)}</span></li>`;
@@ -398,7 +398,7 @@ export function renderConsentPage(params: {
         </label>
         <label class="app-row">
           <input type="checkbox" name="cap_gmail_send" value="1"${isChecked('mail.send')} />
-          <span><strong>Gmail (allow approved replies later)</strong><small>Optional: enables sending ONLY after explicit human approval inside OrbitDesk UI.</small></span>
+          <span><strong>Gmail (allow approved replies later)</strong><small>Optional: enables sending ONLY after explicit human approval inside WorkEnvoy UI.</small></span>
         </label>
         <label class="app-row">
           <input type="checkbox" name="cap_calendar_read" value="1"${isChecked('calendar.read')} />
@@ -410,7 +410,7 @@ export function renderConsentPage(params: {
         </label>
         <label class="app-row">
           <input type="checkbox" name="cap_classroom_read" value="1"${isChecked('classroom.read')} />
-          <span><strong>Google Classroom (strictly read-only)</strong><small>Import active courses and coursework. OrbitDesk never submits coursework.</small></span>
+          <span><strong>Google Classroom (strictly read-only)</strong><small>Import active courses and coursework. WorkEnvoy never submits coursework.</small></span>
         </label>
         <label class="app-row">
           <input type="checkbox" name="cap_tasks_read" value="1"${isChecked('tasks.read')} />
@@ -438,7 +438,7 @@ export function renderConsentPage(params: {
         </label>
         <label class="app-row">
           <input type="checkbox" name="cap_sheets_write" value="1"${isChecked('sheets.write')} />
-          <span><strong>Google Sheets (read &amp; append)</strong><small>Append rows to Sheets (never OrbitDesk’s internal storage Sheet).</small></span>
+          <span><strong>Google Sheets (read &amp; append)</strong><small>Append rows to Sheets (never WorkEnvoy’s internal storage Sheet).</small></span>
         </label>
         <label class="app-row">
           <input type="checkbox" name="cap_contacts_read" value="1"${isChecked('contacts.read')} />
@@ -450,18 +450,18 @@ export function renderConsentPage(params: {
         </label>`;
 
  const pageTitle = isAndroid
-  ? 'Sign in to OrbitDesk Android — OrbitDesk'
-  : `Authorize ${escapeHtml(params.clientName)} — OrbitDesk`;
+  ? 'Sign in to WorkEnvoy Android — WorkEnvoy'
+  : `Authorize ${escapeHtml(params.clientName)} — WorkEnvoy`;
  const headingText = isAndroid
-  ? 'Sign in to OrbitDesk Android'
+  ? 'Sign in to WorkEnvoy Android'
   : `Authorize ${escapeHtml(params.clientName)}`;
  const subtitleHtml = isAndroid
   ? params.mode === 'self_hosted'
     ? '<p>Sign in with your workspace owner account first; link additional Gmail/Work/Edu accounts anytime inside <strong>Accounts</strong>. Connected using OAuth 2.1 + PKCE.</p>'
-    : '<p>Connect your Google account to the OrbitDesk Android app using OAuth 2.1 + PKCE. You can add more accounts or adjust permissions anytime in <strong>Accounts</strong>.</p>'
+    : '<p>Connect your Google account to the WorkEnvoy Android app using OAuth 2.1 + PKCE. You can add more accounts or adjust permissions anytime in <strong>Accounts</strong>.</p>'
   : params.mode === 'self_hosted'
-    ? '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace. Sign in with your workspace owner account first; link additional Gmail/Work/Edu accounts anytime inside <strong>Accounts</strong>.</p>'
-    : '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your OrbitDesk workspace.</p>';
+    ? '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your WorkEnvoy workspace. Sign in with your workspace owner account first; link additional Gmail/Work/Edu accounts anytime inside <strong>Accounts</strong>.</p>'
+    : '<p>This MCP client is requesting scoped OAuth 2.1 + PKCE access to your WorkEnvoy workspace.</p>';
  const redirectLabel = isAndroid ? 'Returns to mobile app' : 'Authorization code will be sent to';
  const permissionsSection = isAndroid
   ? `<div class="summary-box">
@@ -483,8 +483,8 @@ export function renderConsentPage(params: {
         </div>
       </fieldset>`;
  const safetyHtml = isAndroid
-  ? '<strong>Human-approval boundary:</strong> OrbitDesk can create reply drafts, but <strong>never</strong> sends email directly. Sending always requires explicit confirmation inside OrbitDesk.'
-  : '<strong>Human-approval boundary:</strong> MCP clients can create reply drafts, but <strong>never</strong> send email directly. Sending always requires explicit confirmation in OrbitDesk.';
+  ? '<strong>Human-approval boundary:</strong> WorkEnvoy can create reply drafts, but <strong>never</strong> sends email directly. Sending always requires explicit confirmation inside WorkEnvoy.'
+  : '<strong>Human-approval boundary:</strong> MCP clients can create reply drafts, but <strong>never</strong> send email directly. Sending always requires explicit confirmation in WorkEnvoy.';
  const denyLabel = isAndroid ? 'Cancel' : 'Deny';
  const approveLabel = isAndroid ? 'Continue with Google' : 'Approve &amp; continue with Google';
 
@@ -500,7 +500,7 @@ ${HAVEN_FONTS_HTML}
 <body>
   <main class="card">
     <div class="eyebrow-row">
-      <span class="brand-label">OrbitDesk</span>
+      <span class="brand-label">WorkEnvoy</span>
       <span class="badge">${escapeHtml(modeLabel)}</span>
     </div>
     <h1>${headingText}</h1>
@@ -546,13 +546,13 @@ export function renderSimplePage(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(title)} — OrbitDesk</title>
+<title>${escapeHtml(title)} — WorkEnvoy</title>
 ${HAVEN_FONTS_HTML}
 <style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card" style="max-width:460px">
-    <div class="eyebrow-row"><span class="brand-label">OrbitDesk</span></div>
+    <div class="eyebrow-row"><span class="brand-label">WorkEnvoy</span></div>
     <h1>${escapeHtml(title)}</h1>
     <p style="margin-bottom:0">${escapeHtml(message)}</p>
   </main>
@@ -580,17 +580,17 @@ export function renderWebLoginPage(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Sign in — OrbitDesk</title>
+<title>Sign in — WorkEnvoy</title>
 ${HAVEN_FONTS_HTML}
 <style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
     <div class="eyebrow-row">
-      <span class="brand-label">OrbitDesk</span>
+      <span class="brand-label">WorkEnvoy</span>
       <span class="badge">OAuth 2.1 + PKCE</span>
     </div>
-    <h1>Sign in to OrbitDesk</h1>
+    <h1>Sign in to WorkEnvoy</h1>
     ${introHtml}
     ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
     <form method="post" action="/oauth/login">
@@ -613,7 +613,7 @@ ${HAVEN_FONTS_HTML}
           <label class="app-row"><input type="checkbox" name="cap_slides_read" value="1"${isChecked('slides.read')} /><span><strong>Slides (RO)</strong><small>Optional: read-only deck text</small></span></label>
         </div>
       </details>
-      <div class="safety">Classroom, Drive, Contacts, and Slides are strictly read-only. Email sending always requires explicit human approval inside OrbitDesk.</div>
+      <div class="safety">Classroom, Drive, Contacts, and Slides are strictly read-only. Email sending always requires explicit human approval inside WorkEnvoy.</div>
       <button class="approve full-cta" type="submit">${GOOGLE_G_MARK_SVG}<span>Continue with Google</span></button>
     </form>
   </main>
@@ -638,14 +638,14 @@ export function renderLinkConfirmPage(params: {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Link Google account — OrbitDesk</title>
+<title>Link Google account — WorkEnvoy</title>
 ${HAVEN_FONTS_HTML}
 <style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
     <div class="eyebrow-row">
-      <span class="brand-label">OrbitDesk</span>
+      <span class="brand-label">WorkEnvoy</span>
       <span class="badge">Account Link</span>
     </div>
     <h1>Link another Google account</h1>
@@ -678,14 +678,14 @@ export function renderAdminPolicyPage(domainHint?: string): Response {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Workspace Admin Approval Required — OrbitDesk</title>
+<title>Workspace Admin Approval Required — WorkEnvoy</title>
 ${HAVEN_FONTS_HTML}
 <style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card" style="max-width:560px">
     <div class="eyebrow-row">
-      <span class="brand-label">OrbitDesk</span>
+      <span class="brand-label">WorkEnvoy</span>
       <span class="badge">admin_policy_enforced</span>
     </div>
     <h1>Access blocked by Workspace policy</h1>
@@ -710,27 +710,27 @@ export function handleAndroidAppLinkFallback(url: URL): Response {
  const query = params.toString();
  const deepLink = query ? `${ANDROID_REDIRECT_URI}?${query}` : ANDROID_REDIRECT_URI;
  const hasCode = params.has('code');
- const heading = hasCode ? 'Return to OrbitDesk Android' : 'OrbitDesk Android Sign-In';
+ const heading = hasCode ? 'Return to WorkEnvoy Android' : 'WorkEnvoy Android Sign-In';
  const bodyText = hasCode
-  ? 'Your sign-in succeeded. Tap below to finish opening OrbitDesk if Android did not switch back automatically.'
-  : 'Open this link from the OrbitDesk Android app to complete sign-in.';
+  ? 'Your sign-in succeeded. Tap below to finish opening WorkEnvoy if Android did not switch back automatically.'
+  : 'Open this link from the WorkEnvoy Android app to complete sign-in.';
  const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="no-referrer" />
-<title>${escapeHtml(heading)} — OrbitDesk</title>
+<title>${escapeHtml(heading)} — WorkEnvoy</title>
 ${HAVEN_FONTS_HTML}
 <style>${HAVEN_BASE_CSS}</style>
 </head>
 <body>
   <main class="card">
-    <div class="eyebrow-row"><span class="brand-label">OrbitDesk</span><span class="badge">Android App Link</span></div>
+    <div class="eyebrow-row"><span class="brand-label">WorkEnvoy</span><span class="badge">Android App Link</span></div>
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(bodyText)}</p>
     <div class="actions">
-      <a class="allow" href="${escapeHtml(deepLink)}" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Open in OrbitDesk App</a>
+      <a class="allow" href="${escapeHtml(deepLink)}" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">Open in WorkEnvoy App</a>
     </div>
   </main>
 </body>

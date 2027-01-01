@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 
 const root = process.cwd();
 const outDir = resolve(root, 'android/app/src/main/assets');
-const outFile = resolve(outDir, 'orbitdesk.html');
+const outFile = resolve(outDir, 'workenvoy.html');
 
 await mkdir(outDir, { recursive: true });
 
@@ -15,7 +15,7 @@ const demoBuild = await build({
   bundle: true,
   minify: true,
   format: 'iife',
-  globalName: 'OrbitDeskDemo',
+  globalName: 'WorkEnvoyDemo',
   platform: 'browser',
   target: 'es2020',
   alias: {
@@ -65,7 +65,7 @@ const shim = `<script>${demoJs}</script>
       return 'demo-'+Date.now().toString(16)+'-'+Math.random().toString(16).slice(2,12);
     };
   }
-  var backend = window.OrbitDeskDemo.createDemoBackend();
+  var backend = window.WorkEnvoyDemo.createDemoBackend();
   function invoke(cmd, ok, fail) {
     try {
       var res = backend.handle(cmd);
@@ -88,7 +88,7 @@ const shim = `<script>${demoJs}</script>
 html = html
   .replace(/<link\b[^>]*rel=["']manifest["'][^>]*>/i, '')
   .replace(/<link\b[^>]*href=["']\/styles\.css["'][^>]*>/i, () => `<style>${css}</style>`)
-  .replace(/<script\b[^>]*src=["']\/client\.js["'][^>]*>\s*<\/script>/i, () => `${shim}\n<script data-orbitdesk-app>${uiJs}</script>`);
+  .replace(/<script\b[^>]*src=["']\/client\.js["'][^>]*>\s*<\/script>/i, () => `${shim}\n<script data-workenvoy-app>${uiJs}</script>`);
 
 await writeFile(outFile, html, 'utf8');
-console.log(`Built android/app/src/main/assets/orbitdesk.html (${(Buffer.byteLength(html, 'utf8') / 1024).toFixed(1)} KiB).`);
+console.log(`Built android/app/src/main/assets/workenvoy.html (${(Buffer.byteLength(html, 'utf8') / 1024).toFixed(1)} KiB).`);

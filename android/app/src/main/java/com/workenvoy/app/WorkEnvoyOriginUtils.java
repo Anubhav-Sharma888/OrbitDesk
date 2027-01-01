@@ -1,4 +1,4 @@
-package com.orbitdesk.app;
+package com.workenvoy.app;
 
 import android.net.Uri;
 
@@ -12,11 +12,11 @@ import java.util.Locale;
  * <p>Static constants and string-based methods avoid Android runtime classes so
  * JVM unit tests can exercise them without Robolectric.
  */
-final class OrbitDeskOriginUtils {
-    static final String LOCAL_DEMO_URL = "file:///android_asset/orbitdesk.html";
-    static final String LOCAL_DEMO_PATH = "/android_asset/orbitdesk.html";
+final class WorkEnvoyOriginUtils {
+    static final String LOCAL_DEMO_URL = "file:///android_asset/workenvoy.html";
+    static final String LOCAL_DEMO_PATH = "/android_asset/workenvoy.html";
 
-    private OrbitDeskOriginUtils() {}
+    private WorkEnvoyOriginUtils() {}
 
     static String stripTrailingSlash(String raw) {
         String s = raw == null ? "" : raw.trim();

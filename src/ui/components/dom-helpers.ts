@@ -54,7 +54,7 @@ export function getDeviceTimeZone(): string {
 }
 
 export function ensureTimezoneDatalist(): string {
-  const id = 'orbitdesk-tz-list';
+  const id = 'workenvoy-tz-list';
   if (document.getElementById(id)) return id;
   const list = document.createElement('datalist');
   list.id = id;

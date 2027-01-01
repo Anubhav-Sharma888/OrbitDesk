@@ -92,7 +92,7 @@ class ChatFirstMockRpc {
 }
 
 test('opensDirectlyToChatFirstScreen', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Chat-First mock fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Chat-First mock fixture');
   const rpc = new ChatFirstMockRpc();
   await rpc.attach(context);
 
@@ -145,7 +145,7 @@ async function openChatByTitle(page: Page, title = 'Weekly planning') {
 }
 
 test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic multi-account mock fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic multi-account mock fixture');
   const rpc = new ChatFirstMockRpc(s => {
     s.accounts = [
       {
@@ -240,7 +240,7 @@ test('togglesAccountChipsAndPassesAllowedConnectionIds', async ({ page, context 
 });
 
 test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic AI activation mock fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic AI activation mock fixture');
   const rpc = new ChatFirstMockRpc(s => {
     s.settings = {
       ...s.settings,
@@ -272,7 +272,7 @@ test('showsOneTapAiActivationBannerWhenKeyReady', async ({ page, context }) => {
 });
 
 test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic action card & XSS fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic action card & XSS fixture');
   const xssImg = '<img src=x onerror="window.xssHit=true">';
   const xssScript = '<script>window.xssHit=true</script>';
 
@@ -482,7 +482,7 @@ test('rendersActionCardsAndAttachmentsXssSafely', async ({ page, context }) => {
 });
 
 test('drawerListsPrimaryLinksAndCollapsedLegacyViews', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic drawer navigation fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic drawer navigation fixture');
   const rpc = new ChatFirstMockRpc();
   await rpc.attach(context);
 
@@ -524,7 +524,7 @@ test('drawerListsPrimaryLinksAndCollapsedLegacyViews', async ({ page, context })
 });
 
 test('confirmCardShowsPendingUnknownBadgesDisablesButtonAndGuardsDemoBanner', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic confirm card status fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic confirm card status fixture');
   const rpc = new ChatFirstMockRpc(s => {
     s.app.mode = 'demo';
     s.settings = { ...s.settings, aiEnabled: false, aiConsent: false };
@@ -653,7 +653,7 @@ test('confirmCardShowsPendingUnknownBadgesDisablesButtonAndGuardsDemoBanner', as
 });
 
 test('freshLoadOpensNewChatAndListsRecentChatsNewestFirst', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic 10-thread ordering fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic 10-thread ordering fixture');
   const rpc = new ChatFirstMockRpc(s => {
     s.conversations = Array.from({ length: 10 }, (_, idx) => {
       const n = idx + 1;

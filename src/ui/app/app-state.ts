@@ -58,7 +58,7 @@ export function parseHashView(rawHash: string): UiView {
   return UI_VIEWS.includes(clean as UiView) ? (clean as UiView) : 'Chat';
 }
 
-export const LAST_ACTOR_STORAGE_KEY = 'orbitdesk_last_actor';
+export const LAST_ACTOR_STORAGE_KEY = 'workenvoy_last_actor';
 
 export function getLastActorHint(): string | null {
   try {
@@ -241,8 +241,8 @@ export interface AppStateSnapshot {
 export type AppStoreListener = (slice: keyof AppStateSnapshot) => void;
 
 export const PENDING_NEW_CHAT_KEY = '__new_chat__';
-export const PUSH_ENABLED_STORAGE_KEY = 'orbitdesk_push_enabled';
-const CHAT_META_STORAGE_KEY_PREFIX = 'orbitdesk_chat_meta_v1:';
+export const PUSH_ENABLED_STORAGE_KEY = 'workenvoy_push_enabled';
+const CHAT_META_STORAGE_KEY_PREFIX = 'workenvoy_chat_meta_v1:';
 
 function readInitialPushEnabled(): boolean {
   try {

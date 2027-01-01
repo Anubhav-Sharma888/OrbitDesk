@@ -12,8 +12,8 @@ function hash(value:string,ids:Ids):string {
 }
 export function managedEventId(taskId:string,destination:Destination,ids:Ids):string {return 'od'+hash(JSON.stringify([taskId,destination.connectionId,destination.calendarId]),ids)}
 export function managedReminderEventId(taskId:string,atMs:number,destination:Destination,ids:Ids):string {return 'od'+hash(JSON.stringify([taskId,'reminder',atMs,destination.connectionId,destination.calendarId]),ids)}
-function ownership(taskId:string,destination:Destination,ids:Ids):CalendarOwnership {return {orbitdesk:'v1',taskId,routeKey:hash(JSON.stringify([destination.connectionId,destination.calendarId]),ids)}}
-function reminderOwnership(taskId:string,destination:Destination,ids:Ids):CalendarOwnership {return {orbitdesk:'v1',taskId,routeKey:hash(JSON.stringify([destination.connectionId,destination.calendarId,'reminder']),ids)}}
+function ownership(taskId:string,destination:Destination,ids:Ids):CalendarOwnership {return {workenvoy:'v1',taskId,routeKey:hash(JSON.stringify([destination.connectionId,destination.calendarId]),ids)}}
+function reminderOwnership(taskId:string,destination:Destination,ids:Ids):CalendarOwnership {return {workenvoy:'v1',taskId,routeKey:hash(JSON.stringify([destination.connectionId,destination.calendarId,'reminder']),ids)}}
 const CATEGORY_LABELS:Record<string,string>={assignment:'Assignment',book_return:'Book return',exam:'Exam',interview:'Interview',meeting:'Meeting'};
 function timeKey(time:CalendarTime):string {return typeof time.date==='string'?'date:'+time.date:typeof time.dateTime==='string'&&Number.isFinite(Date.parse(time.dateTime))?'instant:'+Date.parse(time.dateTime):'invalid'}
 function sameTiming(a:{start:CalendarTime;end:CalendarTime},b:{start:CalendarTime;end:CalendarTime}):boolean{return timeKey(a.start)===timeKey(b.start)&&timeKey(a.end)===timeKey(b.end)}
@@ -199,7 +199,7 @@ export class CalendarReconciler {
      const body:ManagedCalendarEvent={
       id:item.id,
       summary:(`Reminder (${label}): ${task.title}`).slice(0,300),
-      description:(`OrbitDesk reminder for ${task.title}${item.adjusted?' (adjusted to 1 hour before event)':''}`).slice(0,12000),
+      description:(`WorkEnvoy reminder for ${task.title}${item.adjusted?' (adjusted to 1 hour before event)':''}`).slice(0,12000),
       start:{dateTime:item.atIso,timeZone:'Asia/Kolkata'},
       end:{dateTime:new Date(item.atMs+900_000).toISOString(),timeZone:'Asia/Kolkata'},
       extendedProperties:{private:{...owner}}

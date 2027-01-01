@@ -7,7 +7,7 @@ WorkEnvoy provides a bounded, multi-provider Bring-Your-Own-Key (BYOK) AI Agent 
 ```mermaid
 flowchart LR
   UI["Chat & Settings UI"] -->|"agent.run / settings.save"| RPC["AppService RPC"]
-  RPC --> Agent["OrbitDeskAgent (maxRounds=6)"]
+  RPC --> Agent["WorkEnvoyAgent (maxRounds=6)"]
   Agent --> Provider["AiProvider"]
   Provider --> Gemini["GeminiClient (generativelanguage.googleapis.com)"]
   Provider --> Groq["GroqClient (api.groq.com)"]
@@ -23,7 +23,7 @@ Core modules:
 - `src/ai/gemini.ts`: `GeminiClient` implementing `AiProvider` against `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`.
 - `src/ai/groq.ts`: `GroqClient` implementing `AiProvider` (backwards-compatible with `GroqConfiguration` and `AiProposalService`) against `https://api.groq.com/openai/v1/chat/completions`.
 - `src/ai/proposals.ts`: `AiProposalService` accepting `Pick<AiProvider, 'complete'>` for bounded JSON proposals (`draft.rephrase`).
-- `src/ai/agent.ts`: `OrbitDeskAgent` bounded tool-calling loop, tool registry, and `extractActionableItems` helper.
+- `src/ai/agent.ts`: `WorkEnvoyAgent` bounded tool-calling loop, tool registry, and `extractActionableItems` helper.
 - `src/app/runtime.ts`: outbound host allowlist restricting AI requests strictly to portless HTTPS `generativelanguage.googleapis.com` and `api.groq.com` with `followRedirects: false`.
 
 ## Multi-Provider BYOK Layer
@@ -52,7 +52,7 @@ Rate-limit responses (`429`) fail closed with `AI_RATE_LIMITED` and a clamped `r
 
 ## Bounded Agent Loop & Tool Registry
 
-`OrbitDeskAgent` caps execution at `maxRounds = 6` and records every invocation as a structured `AgentToolTrace` (`ok`, `error`, or `needs_confirmation`). There is **no `send_email` or `draft.send` tool** in the registry.
+`WorkEnvoyAgent` caps execution at `maxRounds = 6` and records every invocation as a structured `AgentToolTrace` (`ok`, `error`, or `needs_confirmation`). There is **no `send_email` or `draft.send` tool** in the registry.
 
 | Tool | Access | Safety Rule |
 | --- | --- | --- |
@@ -83,4 +83,4 @@ Rate-limit responses (`429`) fail closed with `AI_RATE_LIMITED` and a clamped `r
 
 `UiState.app.ai.managedPaygAvailable` is currently fixed to `false`, and there is no hosted billing checkout or UPI flow in this release.
 
-Because `OrbitDeskAgent` and `AiProposalService` depend only on the `AiProvider` interface, a future managed pay-as-you-go offering can be introduced as a separate provider implementation behind `createAiProvider()` (for example, a metered gateway with server-side budget caps and explicit user top-ups/UPI receipts) without changing the agent loop, tool safety checks, or chat message contract.
+Because `WorkEnvoyAgent` and `AiProposalService` depend only on the `AiProvider` interface, a future managed pay-as-you-go offering can be introduced as a separate provider implementation behind `createAiProvider()` (for example, a metered gateway with server-side budget caps and explicit user top-ups/UPI receipts) without changing the agent loop, tool safety checks, or chat message contract.

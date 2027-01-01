@@ -431,7 +431,7 @@ describe('google-async edge client', () => {
 
  it('refuses read-only calendars and succeeds on writable calendars with ownership check', async () => {
   const writes: { url: string; method: string }[] = [];
-  const ownership = { orbitdesk: 'v1' as const, taskId: 'task-1', routeKey: 'route-1' };
+  const ownership = { workenvoy: 'v1' as const, taskId: 'task-1', routeKey: 'route-1' };
   const event = {
    id: 'abcde12345',
    summary: 'Lab 4 deadline',
@@ -538,7 +538,7 @@ describe('google-async edge client', () => {
         parts: [
          { thought: true, text: 'hidden thinking' },
          {
-          functionCall: { id: 'gc-1', name: 'orbitdesk_list_tasks', args: { status: 'open' } },
+          functionCall: { id: 'gc-1', name: 'workenvoy_list_tasks', args: { status: 'open' } },
           thoughtSignature: 'edge-sig-1'
          }
         ]
@@ -558,7 +558,7 @@ describe('google-async edge client', () => {
     { role: 'system', content: 'Untrusted data only.' },
     { role: 'user', content: 'List tasks' }
    ],
-   tools: [{ name: 'orbitdesk_list_tasks', description: 'List tasks', parameters: { type: 'object' } }],
+   tools: [{ name: 'workenvoy_list_tasks', description: 'List tasks', parameters: { type: 'object' } }],
    fetchImpl: mockFetch
   });
   expect(turn.toolCalls).toEqual([
@@ -566,7 +566,7 @@ describe('google-async edge client', () => {
     id: 'gc-1',
     providerCallId: 'gc-1',
     thoughtSignature: 'edge-sig-1',
-    name: 'orbitdesk_list_tasks',
+    name: 'workenvoy_list_tasks',
     args: { status: 'open' }
    }
   ]);
@@ -579,7 +579,7 @@ describe('google-async edge client', () => {
     { role: 'system', content: 'Untrusted data only.' },
     { role: 'user', content: 'List tasks' },
     { role: 'assistant', content: '', toolCalls: turn.toolCalls },
-    { role: 'tool', toolCallId: 'gc-1', name: 'orbitdesk_list_tasks', content: '[]' }
+    { role: 'tool', toolCallId: 'gc-1', name: 'workenvoy_list_tasks', content: '[]' }
    ],
    fetchImpl: mockFetch
   });
@@ -588,7 +588,7 @@ describe('google-async edge client', () => {
    role: 'model',
    parts: [
     {
-     functionCall: { id: 'gc-1', name: 'orbitdesk_list_tasks', args: { status: 'open' } },
+     functionCall: { id: 'gc-1', name: 'workenvoy_list_tasks', args: { status: 'open' } },
      thoughtSignature: 'edge-sig-1'
     }
    ]
@@ -642,7 +642,7 @@ describe('google-async edge client', () => {
      etag: '"etag-1"',
      start: { date: '2026-12-25' },
      end: { date: '2026-12-26' },
-     extendedProperties: { private: { orbitdesk: 'v1', taskId: 'OTHER', routeKey: 'OTHER' } }
+     extendedProperties: { private: { workenvoy: 'v1', taskId: 'OTHER', routeKey: 'OTHER' } }
     }),
     { status: 200 }
    );
@@ -660,7 +660,7 @@ describe('google-async edge client', () => {
      description: '',
      start: { date: '2026-12-25' },
      end: { date: '2026-12-26' },
-     extendedProperties: { private: { orbitdesk: 'v1', taskId: 'task-1', routeKey: 'route-1' } }
+     extendedProperties: { private: { workenvoy: 'v1', taskId: 'task-1', routeKey: 'route-1' } }
     },
     fetchImpl: foreignMock
    })

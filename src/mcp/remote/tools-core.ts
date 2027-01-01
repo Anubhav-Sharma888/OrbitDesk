@@ -106,16 +106,16 @@ import {
 
 export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
  {
-  name: 'orbitdesk_workspace_summary',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_workspace_summary',
+  scope: 'workenvoy:read',
   description:
    'Return a high-level summary of the authenticated tenant workspace (counts, settings, and safety flags).',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   run: ctx => buildSummary(ctx)
  },
  {
-  name: 'orbitdesk_list_accounts',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_accounts',
+  scope: 'workenvoy:read',
   description:
    'List connected Google accounts for this tenant with selective per-app permissions and sync health. Never returns credentials or tokens.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -139,8 +139,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_plan_connection',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_plan_connection',
+  scope: 'workenvoy:read',
   description:
    'Generate a least-privilege Google OAuth connection plan for adding a personal, work, or education account.',
   inputSchema: {
@@ -204,9 +204,9 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_list_tasks',
-  scope: 'orbitdesk:read',
-  description: 'List OrbitDesk tasks with optional filtering by status, review queue, category, or kind.',
+  name: 'workenvoy_list_tasks',
+  scope: 'workenvoy:read',
+  description: 'List WorkEnvoy tasks with optional filtering by status, review queue, category, or kind.',
   inputSchema: {
    type: 'object',
    properties: {
@@ -235,8 +235,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_get_task',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_get_task',
+  scope: 'workenvoy:read',
   description: 'Fetch a single task by ID along with its linked Gmail/Classroom source previews.',
   inputSchema: {
    type: 'object',
@@ -254,8 +254,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_create_task',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_create_task',
+  scope: 'workenvoy:write',
   description: 'Create a new manual task in this tenant workspace.',
   inputSchema: {
    type: 'object',
@@ -263,7 +263,7 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
     title: { type: 'string' },
     notes: { type: 'string' },
     dueDate: { type: 'string', description: 'Optional YYYY-MM-DD official date-only due date.' },
-    due: { type: 'object', description: 'Optional OrbitDesk Due object.' },
+    due: { type: 'object', description: 'Optional WorkEnvoy Due object.' },
     plannedDue: { type: 'object', description: 'Optional personal planned Due object.' },
     category: { type: 'string', enum: [...CATEGORIES] }
    },
@@ -294,8 +294,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_update_task',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_update_task',
+  scope: 'workenvoy:write',
   description:
    'Update an existing task title, notes, category, plannedDue, or officialDue (manual tasks only).',
   inputSchema: {
@@ -341,10 +341,10 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_complete_task',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_complete_task',
+  scope: 'workenvoy:write',
   description:
-   'Mark a task complete in OrbitDesk. Note: Google Classroom is read-only; this never submits coursework.',
+   'Mark a task complete in WorkEnvoy. Note: Google Classroom is read-only; this never submits coursework.',
   inputSchema: {
    type: 'object',
    properties: {
@@ -369,9 +369,9 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_categorize_task',
-  scope: 'orbitdesk:write',
-  description: 'Assign a category to an existing OrbitDesk task.',
+  name: 'workenvoy_categorize_task',
+  scope: 'workenvoy:write',
+  description: 'Assign a category to an existing WorkEnvoy task.',
   inputSchema: {
    type: 'object',
    properties: {
@@ -394,8 +394,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_list_sources',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_sources',
+  scope: 'workenvoy:read',
   description: 'List imported Gmail messages and strictly read-only Google Classroom coursework items.',
   inputSchema: {
    type: 'object',
@@ -421,8 +421,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_list_calendars',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_calendars',
+  scope: 'workenvoy:read',
   description: 'List authorized Google Calendars for this tenant with explicit writable:boolean flags.',
   inputSchema: {
    type: 'object',
@@ -440,8 +440,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_add_to_calendar',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_add_to_calendar',
+  scope: 'workenvoy:write',
   description:
    'Schedule a reviewed task onto an explicitly verified WRITABLE Google Calendar. Refuses read-only calendars and importedUnreviewed tasks.',
   inputSchema: {
@@ -508,7 +508,7 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
      end: times.end,
      extendedProperties: {
       private: {
-       orbitdesk: 'v1',
+       workenvoy: 'v1',
        taskId: task.id,
        routeKey,
        ...(times.isPlaceholder ? { sourceTimeUnspecified: 'true' } : {})
@@ -531,8 +531,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_list_drafts',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_drafts',
+  scope: 'workenvoy:read',
   description:
    'List versioned Gmail reply drafts for this tenant. Sending email is never available over MCP.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -541,10 +541,10 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   })
  },
  {
-  name: 'orbitdesk_create_reply_draft',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_create_reply_draft',
+  scope: 'workenvoy:write',
   description:
-   'Create a Gmail reply draft linked to an imported Gmail source. NEVER sends email — returns a reviewUrl requiring explicit human confirmation in OrbitDesk UI.',
+   'Create a Gmail reply draft linked to an imported Gmail source. NEVER sends email — returns a reviewUrl requiring explicit human confirmation in WorkEnvoy UI.',
   inputSchema: {
    type: 'object',
    properties: {
@@ -583,8 +583,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_list_routes',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_routes',
+  scope: 'workenvoy:read',
   description: 'List priority-ordered calendar routing rules and category rules for this tenant.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   run: ctx => ({
@@ -593,8 +593,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   })
  },
  {
-  name: 'orbitdesk_preview_route',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_preview_route',
+  scope: 'workenvoy:read',
   description: 'Dry-run preview a routing rule or task override without writing any calendar events.',
   inputSchema: {
    type: 'object',
@@ -631,8 +631,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_save_route',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_save_route',
+  scope: 'workenvoy:write',
   description: 'Create or update a priority-ordered calendar routing rule for this tenant.',
   inputSchema: {
    type: 'object',
@@ -656,8 +656,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_list_activity',
-  scope: 'orbitdesk:read',
+  name: 'workenvoy_list_activity',
+  scope: 'workenvoy:read',
   description: 'List recent secret-free workspace activity entries (newest first).',
   inputSchema: {
    type: 'object',
@@ -675,8 +675,8 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_sync_now',
-  scope: 'orbitdesk:sync',
+  name: 'workenvoy_sync_now',
+  scope: 'workenvoy:sync',
   description:
    'Run a fast parallel async sync across this tenant’s active Google accounts (Gmail, strictly read-only Classroom, and Calendar list).',
   inputSchema: {
@@ -773,10 +773,10 @@ export const CORE_REMOTE_TOOLS: RemoteToolDef[] = [
   }
  },
  {
-  name: 'orbitdesk_update_settings',
-  scope: 'orbitdesk:write',
+  name: 'workenvoy_update_settings',
+  scope: 'workenvoy:write',
   description:
-   'Update safe OrbitDesk workspace settings. Never accepts raw API keys and refuses aiEnabled:true without aiConsent:true.',
+   'Update safe WorkEnvoy workspace settings. Never accepts raw API keys and refuses aiEnabled:true without aiConsent:true.',
   inputSchema: {
    type: 'object',
    properties: {

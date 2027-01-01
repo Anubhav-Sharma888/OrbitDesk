@@ -234,7 +234,7 @@ export async function executeConfirmedDraftSend(
     if (!remoteDraft || !isGmailDraftMatchingLocal(draft, remoteDraft)) {
       throw new AppError(
         'DRAFT_DIVERGED',
-        'This Gmail draft was edited or deleted outside OrbitDesk. Reload the draft, review the latest changes, and confirm again before sending.'
+        'This Gmail draft was edited or deleted outside WorkEnvoy. Reload the draft, review the latest changes, and confirm again before sending.'
       );
     }
   }
@@ -336,7 +336,7 @@ export async function handleConfirmedDraftSendRoute(
         error: {
           code: hasBearer ? 'MCP_TOKEN_FORBIDDEN' : 'UNAUTHENTICATED',
           message: hasBearer
-            ? 'MCP/Bearer tokens cannot send email. Open the draft in your OrbitDesk browser session to review and send.'
+            ? 'MCP/Bearer tokens cannot send email. Open the draft in your WorkEnvoy browser session to review and send.'
             : 'Browser session required to send an approved reply.',
         },
       },
@@ -360,7 +360,7 @@ export async function handleConfirmedDraftSendRoute(
     );
   }
 
-  const headerConfirmed = request.headers.get('x-orbitdesk-confirm') === 'send';
+  const headerConfirmed = request.headers.get('x-workenvoy-confirm') === 'send';
   const bodyConfirmed = body.confirm === true && body.instruction === 'send';
   if (!headerConfirmed && !bodyConfirmed) {
     return jsonResp(
@@ -368,7 +368,7 @@ export async function handleConfirmedDraftSendRoute(
         ok: false,
         error: {
           code: 'CONFIRMATION_REQUIRED',
-          message: 'Explicit human confirmation (X-OrbitDesk-Confirm: send or confirm:true + instruction:"send") is required.',
+          message: 'Explicit human confirmation (X-WorkEnvoy-Confirm: send or confirm:true + instruction:"send") is required.',
         },
       },
       400
@@ -423,7 +423,7 @@ export async function handleConfirmedDraftSendRoute(
           ],
           clock
         );
-        const tenantAiKeys = env.ORBITDESK_MASTER_KEY?.trim()
+        const tenantAiKeys = env.WORKENVOY_MASTER_KEY?.trim()
           ? await loadTenantAiKeyMap(createEdgeSecretVault(env, cookieTenant.tenantId, clock)).catch(() => ({}))
           : {};
         await extractAndPersistDraftStyleMemory({

@@ -102,7 +102,7 @@ function planUpdates({ semver, explicitVersionCode }) {
   );
 
   // 3. src/mcp/remote.ts
-  const remoteMcpRe = /(export const REMOTE_SERVER_INFO\s*=\s*\{\s*name:\s*'orbitdesk-remote-mcp',\s*version:\s*')([^']+)('(?:\s*\}))/;
+  const remoteMcpRe = /(export const REMOTE_SERVER_INFO\s*=\s*\{\s*name:\s*'workenvoy-remote-mcp',\s*version:\s*')([^']+)('(?:\s*\}))/;
   const remoteMcpMatch = remoteMcpRe.exec(remoteMcpRaw);
   if (!remoteMcpMatch) {
     fail('Could not find REMOTE_SERVER_INFO.version in src/mcp/remote.ts.');

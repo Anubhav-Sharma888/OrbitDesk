@@ -139,7 +139,7 @@ Expired OAuth codes, revoked/expired tokens, pending states, and stale MCP sessi
 - **Hosting Modes:**
   - `self_hosted`: Locks sign-in to `OWNER_EMAIL` (or atomically claims the first Google account into `bootstrap_config` via `claimFirstOwnerIfUnclaimed()` when `tenants` is empty). All other accounts fail closed.
   - `beta_multi_tenant`: Allows up to `MAX_BETA_TENANTS` (default `100`) isolated tenants; only `OWNER_EMAIL` may use Worker-level default AI keys while beta tenants supply their own BYOK vault keys.
-- **Session vs. Dynamic MCP Client Distinction:** Browser sessions use `HttpOnly; Secure; SameSite=Lax` cookies (`__Host-` / `orbitdesk_session`) paired with same-origin CSRF checks on `POST`/`DELETE`. First-party Android uses the pre-registered `orbitdesk-android` PKCE client. Dynamic MCP Bearer tokens are strictly barred from `SESSION_ONLY_RPC_COMMANDS`, `/api/drafts/send`, `/api/account`, and `/api/push/*`.
+- **Session vs. Dynamic MCP Client Distinction:** Browser sessions use `HttpOnly; Secure; SameSite=Lax` cookies (`__Host-` / `workenvoy_session`) paired with same-origin CSRF checks on `POST`/`DELETE`. First-party Android uses the pre-registered `workenvoy-android` PKCE client. Dynamic MCP Bearer tokens are strictly barred from `SESSION_ONLY_RPC_COMMANDS`, `/api/drafts/send`, `/api/account`, and `/api/push/*`.
 
 ### 6. Google & Zoho Provider Integrations
 
@@ -162,10 +162,10 @@ Expired OAuth codes, revoked/expired tokens, pending states, and stale MCP sessi
 
 ### 8. Local & Remote MCP (`src/mcp/server.ts`, `src/mcp/remote.ts`)
 
-- **Local Stdio MCP (`src/mcp/server.ts`):** JSON-RPC 2.0 over stdin/stdout (logs strictly to stderr) with two offline modes: `--demo` (simulated sample workspace) and `--export <file>` (strictly read-only credential-free JSON export snapshot). Exposes 13 tools and 2 resources (`orbitdesk://workspace/summary`, `orbitdesk://workspace/accounts`).
+- **Local Stdio MCP (`src/mcp/server.ts`):** JSON-RPC 2.0 over stdin/stdout (logs strictly to stderr) with two offline modes: `--demo` (simulated sample workspace) and `--export <file>` (strictly read-only credential-free JSON export snapshot). Exposes 13 tools and 2 resources (`workenvoy://workspace/summary`, `workenvoy://workspace/accounts`).
 - **Remote Streamable HTTP MCP (`src/mcp/remote.ts`, `src/mcp/remote/tool-schemas.ts`):**
   - Supports MCP protocol revisions `2025-03-26` and `2024-11-05` at `POST /mcp` (JSON-RPC single or max-20 batch) and `DELETE /mcp` (session cleanup); `GET /mcp` returns `405`.
-  - Authenticated by OAuth 2.1 Bearer token (`401` + `WWW-Authenticate`), rate-limited to `120 req / 60s` per tenant, and enforces per-tool scopes (`orbitdesk:read`, `orbitdesk:write`, `orbitdesk:sync`).
+  - Authenticated by OAuth 2.1 Bearer token (`401` + `WWW-Authenticate`), rate-limited to `120 req / 60s` per tenant, and enforces per-tool scopes (`workenvoy:read`, `workenvoy:write`, `workenvoy:sync`).
   - Exposes **43 live tools**: 21 core workspace tools, 11 Google Workspace tools, 8 Google live/schedule tools, and 3 Zoho Mail read/draft tools. Intentionally omits `send_email` / `draft.send`.
 
 ### 9. SSE Streaming (`src/edge/ai-stream.ts`, `src/edge/routes/agent-stream.ts`)
@@ -194,11 +194,11 @@ Expired OAuth codes, revoked/expired tokens, pending states, and stale MCP sessi
 ### 11. Android / PWA + App Links (`android/`, `src/edge/routes/static.ts`, `src/edge/routes/compliance.ts`)
 
 - **Android 16 Native Shell (`compileSdk 36`, `targetSdk 36`, `minSdk 24`):**
-  - Modular Java sources in `android/app/src/main/java/com/orbitdesk/app/`: `MainActivity.java`, `OAuthPkceHelper.java`, `TokenVault.java`, `OrbitDeskOriginUtils.java`, `ServerDialog.java`, `VoicePermissionHelper.java`.
-  - **Hardened WebView:** `setAllowFileAccess(false)`, `usesCleartextTraffic="false"`, origin-locked `OrbitDeskNative` JS bridge (`isNative`, `getSessionToken`, `refreshSession`, `openAuth`, `signOut`, `setThemeMode`), strict `https://` allowlist rejecting userinfo URLs.
+  - Modular Java sources in `android/app/src/main/java/com/workenvoy/app/`: `MainActivity.java`, `OAuthPkceHelper.java`, `TokenVault.java`, `WorkEnvoyOriginUtils.java`, `ServerDialog.java`, `VoicePermissionHelper.java`.
+  - **Hardened WebView:** `setAllowFileAccess(false)`, `usesCleartextTraffic="false"`, origin-locked `WorkEnvoyNative` JS bridge (`isNative`, `getSessionToken`, `refreshSession`, `openAuth`, `signOut`, `setThemeMode`), strict `https://` allowlist rejecting userinfo URLs.
   - **Keystore Token Vault (`TokenVault.java`):** Encrypts OAuth access/refresh tokens at rest using Android Keystore AES-256-GCM.
-  - **Verified HTTPS App Links:** Configured at build time via `ORBITDESK_APP_LINK_HOST`, backed by `/.well-known/assetlinks.json` (from `ANDROID_APP_CERT_SHA256`) and `/oauth/android-callback` (`Cache-Control: no-store`, `Referrer-Policy: no-referrer`), with `orbitdesk://auth` custom-scheme fallback.
-- **Installable PWA:** Served with `/manifest.webmanifest`, `/icon.svg`, and offline-safe Service Worker `/sw.js` (`orbitdesk-shell-v5`, caching static app shell only and strictly bypassing `/api/*`, `/oauth/*`, and `/mcp`), plus pure-WebCrypto RFC 8292 ES256 + RFC 8291/8188 `aes128gcm` Web Push (`src/edge/push-send.ts`).
+  - **Verified HTTPS App Links:** Configured at build time via `WORKENVOY_APP_LINK_HOST`, backed by `/.well-known/assetlinks.json` (from `ANDROID_APP_CERT_SHA256`) and `/oauth/android-callback` (`Cache-Control: no-store`, `Referrer-Policy: no-referrer`), with `workenvoy://auth` custom-scheme fallback.
+- **Installable PWA:** Served with `/manifest.webmanifest`, `/icon.svg`, and offline-safe Service Worker `/sw.js` (`workenvoy-shell-v6`, caching static app shell only and strictly bypassing `/api/*`, `/oauth/*`, and `/mcp`), plus pure-WebCrypto RFC 8292 ES256 + RFC 8291/8188 `aes128gcm` Web Push (`src/edge/push-send.ts`).
 
 ### 12. Security Boundaries
 
@@ -322,9 +322,9 @@ sequenceDiagram
 ### ADR-006: Per-Tenant AES-256-GCM Vault Encryption with AAD Binding
 - **Context:** OAuth refresh tokens and BYOK AI keys must be encrypted at rest in D1 and protected against cross-tenant or cross-key ciphertext swapping.
 - **Decision:** Encrypt every secret in `tenant_secrets` via `EdgeSecretVault` using Web Crypto AES-256-GCM, a fresh 96-bit random IV per write, and Additional Authenticated Data set to `${tenantId}\0${key}` (plus optional `v1:<keyId>:` key-version framing).
-- **Consequences:** Compromising a D1 SQL snapshot without `ORBITDESK_MASTER_KEY` yields no plaintext credentials, and ciphertexts cannot be transplanted between tenants or keys. Operators deploying to production should configure `ORBITDESK_MASTER_KEY` as a Cloudflare Worker Secret rather than relying on D1 auto-bootstrap.
+- **Consequences:** Compromising a D1 SQL snapshot without `WORKENVOY_MASTER_KEY` yields no plaintext credentials, and ciphertexts cannot be transplanted between tenants or keys. Operators deploying to production should configure `WORKENVOY_MASTER_KEY` as a Cloudflare Worker Secret rather than relying on D1 auto-bootstrap.
 
 ### ADR-007: Hardened Android WebView + Installable PWA Dual Mobile Shell
 - **Context:** Mobile users need native Android Keystore token persistence and verified OAuth App Links, while iOS and desktop users benefit from zero-install PWA updates and Web Push VAPID alerts.
-- **Decision:** Ship both an installable PWA (`/manifest.webmanifest`, offline-safe `orbitdesk-shell-v5` `/sw.js`, Web Push) and a minimal hardened Android 16 WebView shell (`targetSdk 36`, Keystore `TokenVault`, origin-locked `OrbitDeskNative` bridge, verified HTTPS App Links via `/.well-known/assetlinks.json`).
+- **Decision:** Ship both an installable PWA (`/manifest.webmanifest`, offline-safe `workenvoy-shell-v6` `/sw.js`, Web Push) and a minimal hardened Android 16 WebView shell (`targetSdk 36`, Keystore `TokenVault`, origin-locked `WorkEnvoyNative` bridge, verified HTTPS App Links via `/.well-known/assetlinks.json`).
 - **Consequences:** Single Haven v4.0 UI codebase across desktop, PWA, and Android with strong native token security; Android WebView cannot receive browser Web Push notifications, so push alerts remain a PWA/desktop feature.

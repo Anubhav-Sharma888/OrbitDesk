@@ -50,9 +50,9 @@ export {
 };
 export type { EdgeWorkerOptions, ExecutionContextLike, ScheduledEventLike };
 
-declare const __ORBITDESK_UI_HTML__: string | undefined;
+declare const __WORKENVOY_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '5.1.0';
+const EDGE_VERSION = '6.0.0';
 
 async function buildSetupStatusSnapshot(
   effectiveEnv: EdgeEnv,
@@ -128,7 +128,7 @@ async function dispatchEdgeRequest(
 
   const embeddedUiHtml =
     options.uiHtml ??
-    (typeof __ORBITDESK_UI_HTML__ === 'string' && __ORBITDESK_UI_HTML__ ? __ORBITDESK_UI_HTML__ : undefined);
+    (typeof __WORKENVOY_UI_HTML__ === 'string' && __WORKENVOY_UI_HTML__ ? __WORKENVOY_UI_HTML__ : undefined);
   const staticResp = await handleStaticRoute(request, effectiveEnv, {
     version: EDGE_VERSION,
     uiHtml: embeddedUiHtml,

@@ -196,7 +196,7 @@ export class OpenAiCompatClient implements AiProvider {
     response_format: {
      type: 'json_schema',
      json_schema: {
-      name: 'orbitdesk_proposal',
+      name: 'workenvoy_proposal',
       strict: true,
       schema: proposalJsonSchema
      }

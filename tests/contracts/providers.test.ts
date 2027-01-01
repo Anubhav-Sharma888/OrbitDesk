@@ -30,7 +30,7 @@ it('cancelledEventParseKeepsOwnershipMetadataSoRestoreCanVerifyIt',()=>{
  // Live incident 2026-11-15: parseEvent stripped extendedProperties from
  // cancelled events, so the restore arm's ownership assertion could never
  // pass against the real provider (FOREIGN_EVENT on our own trashed event).
- const ownership={orbitdesk:'v1',taskId:'task-1',routeKey:'route-1'} as const satisfies CalendarOwnership;
+ const ownership={workenvoy:'v1',taskId:'task-1',routeKey:'route-1'} as const satisfies CalendarOwnership;
  const calls:HttpRequest[]=[];
  const transport=new GoogleTransport({access:()=>'token-a'} as never,{fetch:(r:HttpRequest):HttpResponse=>{calls.push(r);
   if(r.method==='PATCH')return {status:200,json:{id:'odtest',etag:'"3"',summary:'Gate 3',start:{date:'2026-11-02'},end:{date:'2026-11-03'},extendedProperties:{private:ownership}}};
@@ -51,9 +51,9 @@ it('cancelledEventParseKeepsOwnershipMetadataSoRestoreCanVerifyIt',()=>{
  expect(patch!.body).toBeTruthy();
  expect(JSON.parse(String(patch!.body)).status).toBe('confirmed'); // restore requests the active state explicitly
  expect(patch!.headers['If-Match']).toBe('"2"');
- expect(()=>calendar.restore(destination,{id:'odtest',summary:'x',description:'',start:{date:'2026-11-02'},end:{date:'2026-11-03'},extendedProperties:{private:{orbitdesk:'v1',taskId:'other',routeKey:'other'}}},'"2"')).toThrow(/ownership/); // foreign cancelled event stays refused
+ expect(()=>calendar.restore(destination,{id:'odtest',summary:'x',description:'',start:{date:'2026-11-02'},end:{date:'2026-11-03'},extendedProperties:{private:{workenvoy:'v1',taskId:'other',routeKey:'other'}}},'"2"')).toThrow(/ownership/); // foreign cancelled event stays refused
  // Delete strictness: an already-cancelled event and a missing event can
- // never be recorded as confirmed OrbitDesk deletions.
+ // never be recorded as confirmed WorkEnvoy deletions.
  expect(()=>calendar.delete(destination,'odtest','"2"',ownership)).toThrow(/already deleted elsewhere/);
  expect(()=>calendar.delete(destination,'odabsent','"2"',ownership)).toThrow(/not found on the calendar/);
 });

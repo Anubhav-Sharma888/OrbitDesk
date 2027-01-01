@@ -127,13 +127,13 @@ export function getVapidConfig(env: Partial<EdgeEnv>): VapidConfig | null {
   }
   if (!subject) {
     const owner = typeof env.OWNER_EMAIL === 'string' ? env.OWNER_EMAIL.trim() : '';
-    const base = typeof env.ORBITDESK_BASE_URL === 'string' ? env.ORBITDESK_BASE_URL.trim() : '';
+    const base = typeof env.WORKENVOY_BASE_URL === 'string' ? env.WORKENVOY_BASE_URL.trim() : '';
     if (owner && isValidVapidSubject(`mailto:${owner}`)) {
       subject = `mailto:${owner}`;
     } else if (base && isValidVapidSubject(base)) {
       subject = base;
     } else {
-      subject = 'https://orbitdesk.local';
+      subject = 'https://workenvoy.local';
     }
   }
   if (!isValidVapidSubject(subject)) return null;
@@ -336,14 +336,14 @@ export async function encryptWebPushPayload(
 }
 
 function sanitizeNotificationPayload(payload: WebPushNotificationPayload): string {
-  const title = String(payload.title ?? 'OrbitDesk').trim().slice(0, 120) || 'OrbitDesk';
+  const title = String(payload.title ?? 'WorkEnvoy').trim().slice(0, 120) || 'WorkEnvoy';
   const body = String(payload.body ?? '').trim().slice(0, 400);
   const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : '/';
   const safeUrl = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? rawUrl.slice(0, 200) : '/';
   const tag =
     typeof payload.tag === 'string' && payload.tag.trim()
       ? payload.tag.trim().slice(0, 80)
-      : 'orbitdesk-alert';
+      : 'workenvoy-alert';
   return JSON.stringify({ title, body, url: safeUrl, tag });
 }
 

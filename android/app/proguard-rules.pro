@@ -3,6 +3,6 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class com.orbitdesk.app.MainActivity$NativeBridge {
+-keep class com.workenvoy.app.MainActivity$NativeBridge {
     @android.webkit.JavascriptInterface <methods>;
 }

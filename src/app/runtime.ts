@@ -130,7 +130,7 @@ export class AppsOAuthFactory {
    authorizationUrl:(params:Record<string,string>)=>{
     if(redirectUri){
      // The OAuth2 library applies custom params after its default state.
-     // This path validates an OrbitDesk-signed state at /exec/oauth/secondary.
+     // This path validates an WorkEnvoy-signed state at /exec/oauth/secondary.
      service.setCodeVerififer(params.codeVerifier_).setParam('state',params.state);
     }else service.generateCodeVerifier();
     service.setCodeChallengeMethod('S256');
@@ -156,13 +156,13 @@ export class AppsOAuthFactory {
 function secondaryCallback(){
  const properties=PropertiesService.getScriptProperties();
  const redirectUri=properties.getProperty('GOOGLE_SECONDARY_CALLBACK_URL');
- const key=properties.getProperty('ORBITDESK_OAUTH_STATE_KEY');
+ const key=properties.getProperty('WORKENVOY_OAUTH_STATE_KEY');
  if(!redirectUri&&!key)return undefined;
  if(!redirectUri||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec\/oauth\/secondary$/.test(redirectUri)||!key||!/^[a-f0-9]{64}$/i.test(key)){
   throw new AppError('SETUP_REQUIRED','The secondary Google callback needs configuration');
  }
  return {redirectUri,derive:(purpose:'state'|'verifier',id:string)=>
-  Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature('orbitdesk-secondary-oauth:'+purpose+':'+id,key)).replace(/=+$/,'')
+  Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature('workenvoy-secondary-oauth:'+purpose+':'+id,key)).replace(/=+$/,'')
  };
 }
 export function productionBroker():OAuthBroker {return new OAuthBroker({owner:configuredOwner(),secrets:new ScriptSecrets(),factory:new AppsOAuthFactory(),clock:appsClock,ids:appsIds,secondaryCallback})}

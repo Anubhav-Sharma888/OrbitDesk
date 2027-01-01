@@ -225,7 +225,7 @@ async function openSeededChat(page: Page, title = 'Weekly planning') {
 }
 
 test('collapsedTraceGroupExpandsCleanlyAndShowsAgentTokenMeta', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic AI usage & trace fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic AI usage & trace fixture');
   const rpc = new UsageMockRpc({ allOkTraces: true });
   await rpc.attach(context);
 
@@ -259,7 +259,7 @@ test('collapsedTraceGroupExpandsCleanlyAndShowsAgentTokenMeta', async ({ page, c
 });
 
 test('usageRingChatSettingsCardBudgetSaveAndScreenshots', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic AI usage fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic AI usage fixture');
   mkdirSync(ARTIFACT_DIR, { recursive: true });
   const rpc = new UsageMockRpc({ warn: false, allOkTraces: false });
   await rpc.attach(context);
@@ -337,7 +337,7 @@ test('usageRingChatSettingsCardBudgetSaveAndScreenshots', async ({ page, context
 });
 
 test('highUsageTriggersVermilionWarningInLightAndDarkWithoutOverflow', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic high-usage warning fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic high-usage warning fixture');
   const rpc = new UsageMockRpc({ warn: true });
   await rpc.attach(context);
 
@@ -371,7 +371,7 @@ test('highUsageTriggersVermilionWarningInLightAndDarkWithoutOverflow', async ({ 
 });
 
 test('demoModeWithoutAiUsageRendersCleanly', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic demo mode fixture without aiUsage');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic demo mode fixture without aiUsage');
   const rpc = new UsageMockRpc({ includeUsage: false });
   await rpc.attach(context);
 

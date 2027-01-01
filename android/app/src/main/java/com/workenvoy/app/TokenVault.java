@@ -1,4 +1,4 @@
-package com.orbitdesk.app;
+package com.workenvoy.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -19,12 +19,12 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 /**
- * Manages OrbitDesk Android Keystore AES-256-GCM encrypted token storage,
+ * Manages WorkEnvoy Android Keystore AES-256-GCM encrypted token storage,
  * volatile generation-guarded in-memory access token caching, and
  * SharedPreferences persistence for server configuration and PKCE state.
  */
 final class TokenVault {
-    static final String PREFS = "orbitdesk_prefs";
+    static final String PREFS = "workenvoy_prefs";
     static final String KEY_SERVER_URL = "server_url";
     static final String KEY_SAVED_SERVERS = "saved_servers_json";
     static final String KEY_THEME_MODE = "theme_mode";
@@ -54,7 +54,7 @@ final class TokenVault {
             KEY_PKCE_REDIRECT_URI
     };
 
-    private static final String KEYSTORE_ALIAS = "orbitdesk_token_key_v1";
+    private static final String KEYSTORE_ALIAS = "workenvoy_token_key_v1";
     static final long DEFAULT_ACCESS_TTL_SECONDS = 3600L;
     static final long REFRESH_LEAD_MS = 5L * 60L * 1000L;
 

@@ -13,7 +13,7 @@ import { handleEdgeRequest, kindsForRpcCommand } from '../../src/edge/worker.js'
 import type { D1Database, D1PreparedStatement, D1Result, EdgeEnv } from '../../src/edge/types.js';
 import type { ConnectionView } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'v31-features-suite-master-key-32-bytes!!';
 const OWNER = 'v31owner@example.com';
 const FIXED_NOW = Date.parse('2026-12-27T10:00:00.000Z');
@@ -85,9 +85,9 @@ async function setupEnv(overrides: Partial<EdgeEnv> = {}, useSpySqlite = false) 
   const db: D1Database = spyDb ?? new InMemoryD1Database();
   const env: EdgeEnv = {
     DB: db,
-    ORBITDESK_MODE: 'self_hosted',
-    ORBITDESK_BASE_URL: BASE_URL,
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MODE: 'self_hosted',
+    WORKENVOY_BASE_URL: BASE_URL,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     OWNER_EMAIL: OWNER,
     GOOGLE_CLIENT_ID: 'gcid',
     GOOGLE_CLIENT_SECRET: 'gsec',
@@ -920,7 +920,7 @@ describe('v3.1.0 features (P1 true upstream streaming, P3 selective D1 loading, 
                 {
                   content: {
                     parts: [
-                      { functionCall: { name: 'orbitdesk_read_doc', args: { connectionId: 'g_ws_p5', documentId: 'doc_123' } } },
+                      { functionCall: { name: 'workenvoy_read_doc', args: { connectionId: 'g_ws_p5', documentId: 'doc_123' } } },
                       { functionCall: { name: 'calendar_list_events_live', args: { connectionId: 'g_ws_p5', calendarId: 'primary' } } },
                     ],
                   },
@@ -1005,7 +1005,7 @@ describe('v3.1.0 features (P1 true upstream streaming, P3 selective D1 loading, 
         if (lowBudgetLlm === 1) {
           // Emit 32 parallel doc/calendar calls so usedSubrequests reaches 33 (remaining = 2 <= 3)!
           const calls = Array.from({ length: 32 }, (_, idx) => ({
-            functionCall: { name: 'orbitdesk_read_doc', args: { connectionId: 'g_ws_p5', documentId: `doc_b_${idx}` } },
+            functionCall: { name: 'workenvoy_read_doc', args: { connectionId: 'g_ws_p5', documentId: `doc_b_${idx}` } },
           }));
           return new Response(
             JSON.stringify({ candidates: [{ content: { parts: calls }, finishReason: 'STOP' }] }),
@@ -1078,7 +1078,7 @@ describe('v3.1.0 features (P1 true upstream streaming, P3 selective D1 loading, 
     const { env } = await setupEnv();
     const health = await handleEdgeRequest(new Request(`${BASE_URL}/api/health`), env);
     expect(health.status).toBe(200);
-    expect(((await health.json()) as { version: string }).version).toBe('5.1.0');
+    expect(((await health.json()) as { version: string }).version).toBe('6.0.0');
     expect(health.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
 
     const root = await handleEdgeRequest(new Request(`${BASE_URL}/`), env);

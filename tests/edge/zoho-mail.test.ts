@@ -104,7 +104,7 @@ describe('Zoho Mail async OAuth helpers', () => {
   const urlStr = buildZohoAuthorizeUrl({
    region: 'in',
    clientId: '1000.TESTCLIENT',
-   redirectUri: 'https://orbitdesk.example.com/oauth/zoho/callback',
+   redirectUri: 'https://workenvoy.example.com/oauth/zoho/callback',
    state: 'state_abc_123'
   });
   const url = new URL(urlStr);
@@ -547,10 +547,10 @@ describe('P7 Zoho Mail Full Parity (background sync, confirmed send, Remote MCP)
   const db = new InMemoryD1Database();
   const env = {
    DB: db,
-   ORBITDESK_MODE: 'self_hosted',
-   ORBITDESK_BASE_URL: 'https://orbitdesk.example.workers.dev',
+   WORKENVOY_MODE: 'self_hosted',
+   WORKENVOY_BASE_URL: 'https://workenvoy.example.workers.dev',
    OWNER_EMAIL: 'owner@example.com',
-   ORBITDESK_MASTER_KEY: MASTER_KEY,
+   WORKENVOY_MASTER_KEY: MASTER_KEY,
    GOOGLE_CLIENT_ID: 'cid',
    GOOGLE_CLIENT_SECRET: 'csec',
    ZOHO_CLIENT_ID: 'zoho_cid',
@@ -688,7 +688,7 @@ describe('P7 Zoho Mail Full Parity (background sync, confirmed send, Remote MCP)
   const sent = await executeConfirmedDraftSend(
    env,
    store,
-   { tenantId, email: 'owner@example.com', name: 'Owner', scopes: ['orbitdesk:read', 'orbitdesk:write'] },
+   { tenantId, email: 'owner@example.com', name: 'Owner', scopes: ['workenvoy:read', 'workenvoy:write'] },
    { id: draft.id, version: 1, instruction: 'send', bodyHash },
    fixedClock,
    testIds,
@@ -719,7 +719,7 @@ describe('P7 Zoho Mail Full Parity (background sync, confirmed send, Remote MCP)
     'fam_zoho',
     'mcp_client_1',
     tenantId,
-    'orbitdesk:read orbitdesk:write',
+    'workenvoy:read workenvoy:write',
     fixedClock.now() + 3_600_000,
     fixedClock.iso()
    )
@@ -759,7 +759,7 @@ describe('P7 Zoho Mail Full Parity (background sync, confirmed send, Remote MCP)
 
   const callTool = async (name: string, args: Record<string, unknown>) => {
    const resp = await handleRemoteMcp(
-    new Request('https://orbitdesk.example.workers.dev/mcp', {
+    new Request('https://workenvoy.example.workers.dev/mcp', {
      method: 'POST',
      headers: {
       authorization: `Bearer ${token}`,

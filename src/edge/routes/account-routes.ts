@@ -59,7 +59,7 @@ export async function handleAccountDeleteRoute(
         ok: false,
         error: {
           code: 'UNAUTHENTICATED',
-          message: 'Sign in with OrbitDesk to delete your account.',
+          message: 'Sign in with WorkEnvoy to delete your account.',
         },
       },
       401
@@ -71,7 +71,7 @@ export async function handleAccountDeleteRoute(
         ok: false,
         error: {
           code: 'MCP_TOKEN_FORBIDDEN',
-          message: 'Dynamic MCP/Bearer tokens cannot delete accounts. Open OrbitDesk directly to manage your account.',
+          message: 'Dynamic MCP/Bearer tokens cannot delete accounts. Open WorkEnvoy directly to manage your account.',
         },
       },
       403
@@ -84,7 +84,7 @@ export async function handleAccountDeleteRoute(
     );
   }
 
-  const headerConfirm = request.headers.get('x-orbitdesk-confirm')?.trim();
+  const headerConfirm = request.headers.get('x-workenvoy-confirm')?.trim();
   let confirmed = headerConfirm === 'DELETE';
   if (!confirmed) {
     const rawText = await request.text();
@@ -106,7 +106,7 @@ export async function handleAccountDeleteRoute(
         ok: false,
         error: {
           code: 'CONFIRMATION_REQUIRED',
-          message: 'Explicit confirmation (X-OrbitDesk-Confirm: DELETE or JSON { "confirm": "DELETE" }) is required.',
+          message: 'Explicit confirmation (X-WorkEnvoy-Confirm: DELETE or JSON { "confirm": "DELETE" }) is required.',
         },
       },
       400

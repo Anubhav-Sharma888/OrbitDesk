@@ -1,4 +1,4 @@
-package com.orbitdesk.app;
+package com.workenvoy.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
@@ -46,16 +46,16 @@ import java.util.concurrent.Executors;
  * WorkEnvoy Android WebView wrapper with:
  * - Android 15/16 (API 35-36) edge-to-edge WindowInsets padding + WebView-synced system bar polarity.
  * - Slim non-overlapping native top strip shown ONLY in offline demo mode.
- * - Real Chrome Custom Tabs + orbitdesk://auth OAuth 2.1 + mandatory PKCE (delegated to OAuthPkceHelper).
+ * - Real Chrome Custom Tabs + workenvoy://auth OAuth 2.1 + mandatory PKCE (delegated to OAuthPkceHelper).
  * - 30-day silent refresh token exchange (single-flight, delegated to TokenVault AES-256-GCM).
  * - Haven v3.0 Saved Servers picker (delegated to ServerDialog).
  * - Origin-scoped voice capture permissions (delegated to VoicePermissionHelper).
- * - window.OrbitDeskNative JS bridge with strict committed-origin trust checks.
+ * - window.WorkEnvoyNative JS bridge with strict committed-origin trust checks.
  */
 public class MainActivity extends Activity {
     static final String OAUTH_REDIRECT_URI = OAuthPkceHelper.OAUTH_REDIRECT_URI;
     static final String OAUTH_APP_LINK_PATH = OAuthPkceHelper.OAUTH_APP_LINK_PATH;
-    static final String LOCAL_DEMO_PATH = OrbitDeskOriginUtils.LOCAL_DEMO_PATH;
+    static final String LOCAL_DEMO_PATH = WorkEnvoyOriginUtils.LOCAL_DEMO_PATH;
 
     // Demo strip colors (main palette lives in ServerDialog) — hex literals keep <clinit> pure Java for JVM tests
     private static final int COLOR_DEMO_BG_LIGHT = 0xFFE0F2EF;
@@ -188,7 +188,7 @@ public class MainActivity extends Activity {
 
         applyThemeColors();
 
-        webView.addJavascriptInterface(new NativeBridge(), "OrbitDeskNative");
+        webView.addJavascriptInterface(new NativeBridge(), "WorkEnvoyNative");
         webView.setWebChromeClient(createWebChromeClient());
         webView.setWebViewClient(createWebViewClient());
 
@@ -332,7 +332,7 @@ public class MainActivity extends Activity {
                     oauthHelper.handleAuthCallback(MainActivity.this, uri, MainActivity.this::loadCurrentTarget);
                     return true;
                 }
-                String targetOrigin = OrbitDeskOriginUtils.normalizeHttpsOrigin(uri);
+                String targetOrigin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(uri);
                 if (targetOrigin.isEmpty()) {
                     return true;
                 }
@@ -405,7 +405,7 @@ public class MainActivity extends Activity {
                 webView.stopLoading();
                 webView.setWebChromeClient(null);
                 webView.setWebViewClient(new WebViewClient());
-                webView.removeJavascriptInterface("OrbitDeskNative");
+                webView.removeJavascriptInterface("WorkEnvoyNative");
                 ViewGroup parent = (ViewGroup) webView.getParent();
                 if (parent != null) {
                     parent.removeView(webView);
@@ -517,7 +517,7 @@ public class MainActivity extends Activity {
             webView.loadUrl(saved);
         } else {
             demoBar.setVisibility(View.VISIBLE);
-            webView.loadUrl(OrbitDeskOriginUtils.LOCAL_DEMO_URL);
+            webView.loadUrl(WorkEnvoyOriginUtils.LOCAL_DEMO_URL);
         }
     }
 
@@ -630,14 +630,14 @@ public class MainActivity extends Activity {
         return OAuthPkceHelper.isAuthCallbackUrl(rawUrl, configuredAppLinkHost);
     }
     static boolean constantTimeEquals(String a, String b) { return OAuthPkceHelper.constantTimeEquals(a, b); }
-    static String stripTrailingSlash(String raw) { return OrbitDeskOriginUtils.stripTrailingSlash(raw); }
-    static boolean isValidHttpsUrl(String raw) { return OrbitDeskOriginUtils.isValidHttpsUrl(raw); }
-    static boolean isExactLocalDemoUrl(String raw) { return OrbitDeskOriginUtils.isExactLocalDemoUrl(raw); }
-    static boolean hasRawAuthorityUserInfo(String raw) { return OrbitDeskOriginUtils.hasRawAuthorityUserInfo(raw); }
-    static String normalizeHttpsOrigin(String raw) { return OrbitDeskOriginUtils.normalizeHttpsOrigin(raw); }
+    static String stripTrailingSlash(String raw) { return WorkEnvoyOriginUtils.stripTrailingSlash(raw); }
+    static boolean isValidHttpsUrl(String raw) { return WorkEnvoyOriginUtils.isValidHttpsUrl(raw); }
+    static boolean isExactLocalDemoUrl(String raw) { return WorkEnvoyOriginUtils.isExactLocalDemoUrl(raw); }
+    static boolean hasRawAuthorityUserInfo(String raw) { return WorkEnvoyOriginUtils.hasRawAuthorityUserInfo(raw); }
+    static String normalizeHttpsOrigin(String raw) { return WorkEnvoyOriginUtils.normalizeHttpsOrigin(raw); }
 
     // -------------------------------------------------------------------------
-    // window.OrbitDeskNative JS Bridge
+    // window.WorkEnvoyNative JS Bridge
     // -------------------------------------------------------------------------
 
     private final class NativeBridge {
@@ -688,7 +688,7 @@ public class MainActivity extends Activity {
                         String currentOrigin = normalizeHttpsOrigin(tokenVault.getServerUrl());
                         if (!expectedOrigin.equals(currentOrigin) || !isTrustedServerOrigin()) return;
                         webView.evaluateJavascript(
-                                "window.dispatchEvent(new CustomEvent('orbitdesk:session-refreshed',{detail:{ok:" + ok + "}}));",
+                                "window.dispatchEvent(new CustomEvent('workenvoy:session-refreshed',{detail:{ok:" + ok + "}}));",
                                 null
                         );
                     });
@@ -769,7 +769,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 Uri parsed = Uri.parse(rawUrl);
-                String targetOrigin = OrbitDeskOriginUtils.normalizeHttpsOrigin(parsed);
+                String targetOrigin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(parsed);
                 String path = parsed.getPath() != null ? parsed.getPath() : "";
                 if (savedOrigin.equals(targetOrigin) && path.startsWith("/oauth/login")) {
                     String loginHint = sanitizeLoginHint(parsed.getQueryParameter("login_hint"));

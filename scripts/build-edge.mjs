@@ -44,9 +44,9 @@ async function buildFreshEdgeUiHtml() {
   let html = indexHtml;
 
   // Replace the inline theme boot script with /boot.js for edge only (src/ui/index.html stays intact for Apps Script).
-  const inlineBootPattern = /<script>((?:(?!<\/script>)[\s\S])*?orbitdesk_theme(?:(?!<\/script>)[\s\S])*?)<\/script>/i;
+  const inlineBootPattern = /<script>((?:(?!<\/script>)[\s\S])*?workenvoy_theme(?:(?!<\/script>)[\s\S])*?)<\/script>/i;
   if (!inlineBootPattern.test(html)) {
-    throw new Error('Expected inline orbitdesk_theme boot script in src/ui/index.html');
+    throw new Error('Expected inline workenvoy_theme boot script in src/ui/index.html');
   }
   html = html.replace(inlineBootPattern, () => '<script src="/boot.js"></script>');
 
@@ -55,8 +55,8 @@ async function buildFreshEdgeUiHtml() {
   html = html.replace(/<link\b[^>]*href=["']\/styles\.css["'][^>]*>/i, () => `<style>${css}</style>`);
 
   // Deterministic injection immediately before the app script marker.
-  const shimTag = `<script data-orbitdesk-shim>${shimJs}</script>`;
-  const appTag = `<script data-orbitdesk-app>${js}</script>`;
+  const shimTag = `<script data-workenvoy-shim>${shimJs}</script>`;
+  const appTag = `<script data-workenvoy-app>${js}</script>`;
   const appScriptPattern = /<script\b[^>]*src=["']\/client\.js["'][^>]*>\s*<\/script>/i;
   if (appScriptPattern.test(html)) {
     html = html.replace(appScriptPattern, () => `${shimTag}\n${appTag}`);
@@ -83,7 +83,7 @@ const workerResult = await build({
   conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
   outfile: 'dist/edge/worker.mjs',
   define: {
-    __ORBITDESK_UI_HTML__: JSON.stringify(edgeHtml),
+    __WORKENVOY_UI_HTML__: JSON.stringify(edgeHtml),
   },
   minify: true,
   logLevel: 'info',
@@ -97,7 +97,7 @@ const nodeResult = await build({
   platform: 'node',
   outfile: 'dist/edge/node-server.mjs',
   define: {
-    __ORBITDESK_UI_HTML__: JSON.stringify(edgeHtml),
+    __WORKENVOY_UI_HTML__: JSON.stringify(edgeHtml),
   },
   logLevel: 'info',
 });

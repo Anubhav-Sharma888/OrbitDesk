@@ -147,7 +147,7 @@ async function openDrawerNav(page: import('@playwright/test').Page, label: strin
 }
 
 test('desktopSettingsEncryptedApiKeyVaultSaveAndRemoveNeverShowsPlaintext', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for vault UI contract');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock state for vault UI contract');
   const rpc = new VaultRoutinesMockRpc();
   await rpc.attach(context);
 
@@ -192,7 +192,7 @@ test('desktopSettingsEncryptedApiKeyVaultSaveAndRemoveNeverShowsPlaintext', asyn
 });
 
 test('desktopAndMobileRoutinesCreateToggleRunDeleteWithoutOverflow', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for routines UI contract');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock state for routines UI contract');
   const rpc = new VaultRoutinesMockRpc();
   await rpc.attach(context);
 

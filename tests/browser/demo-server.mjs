@@ -1,4 +1,4 @@
-// OrbitDesk local demo server (also used by `npm run preview`).
+// WorkEnvoy local demo server (also used by `npm run preview`).
 //
 // What it serves:
 // - The real UI bundle: GET /client.js (esbuild bundles src/ui/main.ts on the
@@ -10,18 +10,18 @@
 //   failures as {ok:false,...} JSON with HTTP 200; HTTP 400 is a malformed
 //   request body; HTTP 500 is reserved for truly unexpected server errors.
 // - POST /api/demo/reset: recreates the sample workspace ONLY when this
-//   process was started with ORBITDESK_DEMO_ALLOW_RESET=1; without the flag
+//   process was started with WORKENVOY_DEMO_ALLOW_RESET=1; without the flag
 //   the endpoint answers 404, keeping test/reset hooks out of anything that
 //   resembles a deployment surface (docs/spec.md). The server always binds
 //   127.0.0.1 only, so the flag can never expose a reset on a LAN address.
 // - POST /__test/reset and POST /__test/state: browser-acceptance hooks for
 //   the real-backend test mode (tests/browser/acceptance.spec.ts DemoRpc with
-//   ORBITDESK_BASE_URL set). /__test/reset takes a full UiState body and
+//   WORKENVOY_BASE_URL set). /__test/reset takes a full UiState body and
 //   rebuilds the demo backend from it (same kind/key scheme as the seeder,
 //   row versions taken from the posted records); /__test/state takes a
 //   Partial<UiState> patch and applies it to the CURRENT shared store (array
 //   sections replace the whole kind). Both answer 404 unless
-//   ORBITDESK_DEMO_ALLOW_RESET=1, exactly like /api/demo/reset.
+//   WORKENVOY_DEMO_ALLOW_RESET=1, exactly like /api/demo/reset.
 //
 // Continuity: ONE demo backend (one MemoryRecordStore) is created per server
 // process and shared by every browser connection — the phone/laptop
@@ -44,7 +44,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=join(dirname(fileURLToPath(import.meta.url)),'..','..');
 const host='127.0.0.1';
 const port=4174;
-const allowReset=process.env.ORBITDESK_DEMO_ALLOW_RESET==='1';
+const allowReset=process.env.WORKENVOY_DEMO_ALLOW_RESET==='1';
 const maxBodyBytes=10*1024*1024;
 
 // The demo backend is TypeScript, so bundle it to a temp ESM file once per
@@ -53,7 +53,7 @@ const maxBodyBytes=10*1024*1024;
 // a fresh mkdtemp directory (random name, owner-only by platform defaults) so
 // a predictable path cannot be raced or symlinked by another local user; the
 // directory is removed on exit.
-const backendDir=mkdtempSync(join(tmpdir(),'orbitdesk-demo-'));
+const backendDir=mkdtempSync(join(tmpdir(),'workenvoy-demo-'));
 const backendFile=join(backendDir,'demo-backend.mjs');
 await build({entryPoints:[resolve(root,'src/app/demo-backend.ts')],bundle:true,format:'esm',platform:'node',outfile:backendFile,logLevel:'silent'});
 const backendModule=await import(pathToFileURL(backendFile).href);
@@ -111,7 +111,7 @@ const server=createServer(async(req,res)=>{
   }
   if(req.method==='POST'&&(url.pathname==='/api/demo/reset'||url.pathname==='/__test/reset'||url.pathname==='/__test/state')){
    // One guard for every state-replacing hook: 404 unless the process was
-   // started with ORBITDESK_DEMO_ALLOW_RESET=1 (and the server only ever
+   // started with WORKENVOY_DEMO_ALLOW_RESET=1 (and the server only ever
    // binds 127.0.0.1). Default deployments expose none of these.
    if(!allowReset)return json(res,404,{ok:false,error:{code:'NOT_FOUND',message:'Not found'}});
    if(!sameOrigin(req))return json(res,403,{ok:false,error:{code:'FORBIDDEN_ORIGIN',message:'Cross-origin requests are not accepted by the local demo'}});
@@ -150,7 +150,7 @@ const server=createServer(async(req,res)=>{
   }
   if(url.pathname==='/manifest.webmanifest'){
    res.writeHead(200,{'content-type':'application/manifest+json; charset=utf-8','cache-control':'no-store'});
-   res.end(JSON.stringify({name:'OrbitDesk',short_name:'OrbitDesk',start_url:'/',display:'standalone',background_color:'#F7F9FF',theme_color:'#006194',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any maskable'}]}));return;
+   res.end(JSON.stringify({name:'WorkEnvoy',short_name:'WorkEnvoy',start_url:'/',display:'standalone',background_color:'#F7F9FF',theme_color:'#006194',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any maskable'}]}));return;
   }
   if(url.pathname==='/icon.svg'){
    res.writeHead(200,{'content-type':'image/svg+xml; charset=utf-8','cache-control':'public, max-age=86400'});
@@ -161,7 +161,7 @@ const server=createServer(async(req,res)=>{
    res.end('self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));');return;
   }
   res.writeHead(404,{'content-type':'text/html; charset=utf-8'});
-  res.end('<!doctype html><title>OrbitDesk demo</title><h1>404</h1><p>OrbitDesk local demo serves the UI at /.</p>');
+  res.end('<!doctype html><title>WorkEnvoy demo</title><h1>404</h1><p>WorkEnvoy local demo serves the UI at /.</p>');
  }catch(error){
   console.error('Demo server request failed:',error);
   if(!res.headersSent)res.writeHead(500,{'content-type':'application/json; charset=utf-8'});
@@ -169,12 +169,12 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.on('error',error=>{
- console.error('The OrbitDesk demo server could not start:',error.message);
+ console.error('The WorkEnvoy demo server could not start:',error.message);
  process.exit(1);
 });
 server.listen(port,host,()=>{
- console.log('OrbitDesk local demo listening on http://'+host+':'+port+' (bound to '+host+' only)');
+ console.log('WorkEnvoy local demo listening on http://'+host+':'+port+' (bound to '+host+' only)');
  console.log('Sample data only. No Google account, live send, calendar write or AI call is possible.');
- console.log('Reset endpoints POST /api/demo/reset, /__test/reset, /__test/state: '+(allowReset?'ENABLED (ORBITDESK_DEMO_ALLOW_RESET=1)':'disabled (404); start with ORBITDESK_DEMO_ALLOW_RESET=1 to enable'));
+ console.log('Reset endpoints POST /api/demo/reset, /__test/reset, /__test/state: '+(allowReset?'ENABLED (WORKENVOY_DEMO_ALLOW_RESET=1)':'disabled (404); start with WORKENVOY_DEMO_ALLOW_RESET=1 to enable'));
  console.log('One shared workspace per server process: every browser connection sees the same data.');
 });

@@ -121,7 +121,7 @@ async function openAccountsView(page: import('@playwright/test').Page) {
 }
 
 test('confirmAgentActionCardsApproveDismissAndCalendarOptIn', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Wave 2B mock fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Wave 2B mock fixture');
   const commands: Command[] = [];
   const state = makeLiveState(s => {
     s.messages = [
@@ -216,7 +216,7 @@ test('confirmAgentActionCardsApproveDismissAndCalendarOptIn', async ({ page, con
 });
 
 test('confirmReplyIncludesCanonicalSha256BodyHash', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Wave 2B SHA-256 fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Wave 2B SHA-256 fixture');
   const commands: Command[] = [];
   const state = makeLiveState(s => {
     s.drafts[0] = {
@@ -276,7 +276,7 @@ test('confirmReplyIncludesCanonicalSha256BodyHash', async ({ page, context }) =>
 });
 
 test('progressiveSseStreamingRendersTraceAndDeltas', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic SSE streaming fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic SSE streaming fixture');
   const commands: Command[] = [];
   const state = makeLiveState();
   await attachMockRpc(context, state, commands);
@@ -355,7 +355,7 @@ test('progressiveSseStreamingRendersTraceAndDeltas', async ({ page, context }) =
 });
 
 test('zohoConnectCardRegionsAndChipBadgeAcrossViewports', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Zoho Mail fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Zoho Mail fixture');
   const commands: Command[] = [];
   const state = makeLiveState(s => {
     s.accounts.push({

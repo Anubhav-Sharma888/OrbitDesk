@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 + PKCE Authorization Server (Cloudflare Workers + D1)
+// WorkEnvoy OAuth 2.1 + PKCE Authorization Server (Cloudflare Workers + D1)
 // Supports:
 // - RFC 9728 Protected Resource Metadata (/.well-known/oauth-protected-resource)
 // - RFC 8414 Authorization Server Metadata (/.well-known/oauth-authorization-server)
@@ -52,7 +52,7 @@ import {
  getAndroidAppLinkRedirectUri,
  jsonResponse,
  type OAuthHandlerOptions,
- type OrbitDeskScope,
+ type WorkEnvoyScope,
  type ZohoGrantRecord,
  type MicrosoftGrantRecord
 } from './oauth/shared.js';
@@ -111,7 +111,7 @@ export {
  timingSafeEqual,
  unauthorizedMcpResponse,
  type OAuthHandlerOptions,
- type OrbitDeskScope,
+ type WorkEnvoyScope,
  type ZohoGrantRecord,
  type MicrosoftGrantRecord
 };
@@ -133,7 +133,7 @@ export async function handleOAuthRequest(
    authorization_servers: [baseUrl],
    scopes_supported: [...SUPPORTED_SCOPES],
    bearer_methods_supported: ['header'],
-   resource_name: 'OrbitDesk Remote MCP'
+   resource_name: 'WorkEnvoy Remote MCP'
   });
  }
 

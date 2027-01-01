@@ -452,7 +452,7 @@ export async function appendSheetRowAsync(options: {
  if (forbidden.includes(spreadsheetId)) {
   throw new AppError(
    'FORBIDDEN_SPREADSHEET',
-   'Modifying OrbitDesk internal storage spreadsheet is not allowed'
+   'Modifying WorkEnvoy internal storage spreadsheet is not allowed'
   );
  }
  const range = validateSheetRange(options.range);

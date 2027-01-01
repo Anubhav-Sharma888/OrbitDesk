@@ -98,8 +98,8 @@ const isBusy = () => store.notifications.busy;
 const isBrowserOnline = () => !(typeof navigator !== 'undefined' && navigator.onLine === false) && !store.notifications.isOffline;
 const isEdgeMode = () => {
   if (typeof window === 'undefined') return false;
-  const w = window as unknown as { __orbitdeskEdge?: boolean; google?: { script?: { run?: unknown } } };
-  return Boolean(w.__orbitdeskEdge) || (!w.google?.script?.run && store.workspace?.app.mode === 'live');
+  const w = window as unknown as { __workenvoyEdge?: boolean; google?: { script?: { run?: unknown } } };
+  return Boolean(w.__workenvoyEdge) || (!w.google?.script?.run && store.workspace?.app.mode === 'live');
 };
 
 const voice = createVoiceController({ isBrowserOnline, showToast });
@@ -111,7 +111,7 @@ const iconBtn = (name: IconName, action: () => unknown, aria: string, cls = 'ico
 const getTheme = (): ThemeMode => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 function applyTheme(mode: ThemeMode) {
   document.documentElement.dataset.theme = mode;
-  try { localStorage.setItem('orbitdesk_theme', mode); } catch { /* ignore */ }
+  try { localStorage.setItem('workenvoy_theme', mode); } catch { /* ignore */ }
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'dark' ? '#111110' : '#FAF9F7');
   try { getNativeBridge()?.setThemeMode?.(mode); } catch { /* ignore */ }
 }
@@ -950,7 +950,7 @@ bootWorkspace();
 try {
   const isAppsScriptFrame =
     Boolean((window as unknown as { google?: { script?: { run?: unknown } } }).google?.script?.run) &&
-    !(window as unknown as { __orbitdeskEdge?: boolean }).__orbitdeskEdge;
+    !(window as unknown as { __workenvoyEdge?: boolean }).__workenvoyEdge;
   const secureOrigin = location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost';
   if (!isAppsScriptFrame && secureOrigin && 'serviceWorker' in navigator) {
     window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });

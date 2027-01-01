@@ -15,16 +15,16 @@ import {
 import type { EdgeEnv } from '../../src/edge/types.js';
 import { AppError, type ScheduledRoutine, type Settings } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'routines-test-master-key-32-bytes!!!!';
 
 async function setupEnv(overrides: Partial<EdgeEnv> = {}) {
   const db = new InMemoryD1Database();
   const env: EdgeEnv = {
     DB: db,
-    ORBITDESK_MODE: 'self_hosted',
-    ORBITDESK_BASE_URL: BASE_URL,
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MODE: 'self_hosted',
+    WORKENVOY_BASE_URL: BASE_URL,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     OWNER_EMAIL: 'owner@example.com',
     GOOGLE_CLIENT_ID: 'gcid',
     GOOGLE_CLIENT_SECRET: 'gsec',

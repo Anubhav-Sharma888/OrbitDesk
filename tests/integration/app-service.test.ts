@@ -269,10 +269,10 @@ it('setupChecksGateStorageReadyAndSetupRequired',()=>{
  // The workspace itself still serves saved data while setup is pending.
  expect(state.settings.automationEnabled).toBe(false);
  // A setup probe that fails (e.g. storage not configured) is reported, not crashed.
- const failing=fixture({setupChecks:()=>{throw new AppError('SETUP_REQUIRED','Set the STORAGE_SPREADSHEET_ID script property to the private OrbitDesk spreadsheet')}});
+ const failing=fixture({setupChecks:()=>{throw new AppError('SETUP_REQUIRED','Set the STORAGE_SPREADSHEET_ID script property to the private WorkEnvoy spreadsheet')}});
  const reported=okState(failing.service.handle(actor,{type:'state.get',requestId:'s2',payload:{}}));
  expect(reported.app.storageReady).toBe(false);
- expect(reported.app.setupRequired).toEqual(['Set the STORAGE_SPREADSHEET_ID script property to the private OrbitDesk spreadsheet']);
+ expect(reported.app.setupRequired).toEqual(['Set the STORAGE_SPREADSHEET_ID script property to the private WorkEnvoy spreadsheet']);
 });
 
 it('clearOverrideUnsetsTheOverrideAndFallsBackToRuleRouting',()=>{

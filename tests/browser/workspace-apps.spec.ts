@@ -73,7 +73,7 @@ async function openView(page: Page, view: string) {
 }
 
 test('desktopWorkspacePickerRendersAll9AppsPresetsAndWriteWarning', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for 15-capability account.connect contract');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock state for 15-capability account.connect contract');
   const rpc = new WorkspaceAppsMockRpc([
     'classroom.read',
     'tasks.read',
@@ -165,7 +165,7 @@ test('desktopWorkspacePickerRendersAll9AppsPresetsAndWriteWarning', async ({ pag
 });
 
 test('mobileWorkspacePickerRendersCleanlyWithoutOverflow', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for mobile 9-app picker check');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock state for mobile 9-app picker check');
   const rpc = new WorkspaceAppsMockRpc(['tasks.read', 'drive.read', 'docs.read']);
   await rpc.attach(context);
 

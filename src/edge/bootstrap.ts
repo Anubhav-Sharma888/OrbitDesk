@@ -103,13 +103,13 @@ function parseSafeOrigin(raw: string | undefined, allowLocalHttp: boolean): stri
 }
 
 /**
- * Resolves the canonical public origin for this OrbitDesk Edge deployment.
- * Uses `env.ORBITDESK_BASE_URL` when it is a valid non-placeholder HTTPS URL,
+ * Resolves the canonical public origin for this WorkEnvoy Edge deployment.
+ * Uses `env.WORKENVOY_BASE_URL` when it is a valid non-placeholder HTTPS URL,
  * otherwise infers `new URL(request.url).origin` (strictly `https:` or local dev
  * `http://127.0.0.1` / `http://localhost`, rejecting credentials and malformed URLs).
  */
 export function resolveBaseUrl(env: Partial<EdgeEnv>, request?: Request): string {
-  const fromEnv = parseSafeOrigin(env.ORBITDESK_BASE_URL, false);
+  const fromEnv = parseSafeOrigin(env.WORKENVOY_BASE_URL, false);
   if (fromEnv) return fromEnv;
 
   if (request && typeof request.url === 'string') {
@@ -327,30 +327,30 @@ function hasAnyAiKeyConfigured(env: Partial<EdgeEnv>): boolean {
 
 /**
  * Resolves the effective `EdgeEnv` and safe `BootstrapMeta` for a request:
- * - Infers `ORBITDESK_BASE_URL` from `request.url` when absent or placeholder.
- * - Auto-bootstraps `ORBITDESK_MASTER_KEY` and ES256 VAPID keys into D1 `bootstrap_config`
+ * - Infers `WORKENVOY_BASE_URL` from `request.url` when absent or placeholder.
+ * - Auto-bootstraps `WORKENVOY_MASTER_KEY` and ES256 VAPID keys into D1 `bootstrap_config`
  *   if not explicitly supplied as Workers secrets (never overriding explicit secrets).
  * - Resolves `OWNER_EMAIL` in `self_hosted` mode from env or `claimed_owner_email`.
  * - Never returns or logs raw secrets in `BootstrapMeta`.
  */
 export async function resolveEffectiveEnv(env: EdgeEnv, request?: Request): Promise<EffectiveEnvResult> {
   const nowIso = new Date().toISOString();
-  const mode: EdgeMode = env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
+  const mode: EdgeMode = env.WORKENVOY_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
 
-  const explicitBaseUrl = parseSafeOrigin(env.ORBITDESK_BASE_URL, false);
+  const explicitBaseUrl = parseSafeOrigin(env.WORKENVOY_BASE_URL, false);
   const resolvedBaseUrl = explicitBaseUrl ?? resolveBaseUrl(env, request);
   const baseUrlInferred = !explicitBaseUrl && Boolean(resolvedBaseUrl);
 
   const effectiveEnv: EdgeEnv = {
     ...env,
-    ORBITDESK_MODE: mode,
-    ...(resolvedBaseUrl ? { ORBITDESK_BASE_URL: resolvedBaseUrl } : {}),
+    WORKENVOY_MODE: mode,
+    ...(resolvedBaseUrl ? { WORKENVOY_BASE_URL: resolvedBaseUrl } : {}),
   };
 
   // 1. Master key resolution (explicit secret wins; otherwise auto-bootstrap into D1)
   let masterKeySource: BootstrapMeta['masterKeySource'] = 'missing';
-  if (!isPlaceholderValue(env.ORBITDESK_MASTER_KEY)) {
-    effectiveEnv.ORBITDESK_MASTER_KEY = env.ORBITDESK_MASTER_KEY.trim();
+  if (!isPlaceholderValue(env.WORKENVOY_MASTER_KEY)) {
+    effectiveEnv.WORKENVOY_MASTER_KEY = env.WORKENVOY_MASTER_KEY.trim();
     masterKeySource = 'secret';
   } else if (env.DB) {
     const bootstrappedKey = await getOrCreateBootstrapValue(
@@ -360,7 +360,7 @@ export async function resolveEffectiveEnv(env: EdgeEnv, request?: Request): Prom
       nowIso
     );
     if (bootstrappedKey) {
-      effectiveEnv.ORBITDESK_MASTER_KEY = bootstrappedKey;
+      effectiveEnv.WORKENVOY_MASTER_KEY = bootstrappedKey;
       masterKeySource = 'bootstrapped';
     }
   }
@@ -392,7 +392,7 @@ export async function resolveEffectiveEnv(env: EdgeEnv, request?: Request): Prom
           ? `mailto:${ownerForSubject}`
           : resolvedBaseUrl.startsWith('https://')
             ? resolvedBaseUrl
-            : 'https://orbitdesk.local';
+            : 'https://workenvoy.local';
 
       const candidateEnv: EdgeEnv = {
         ...effectiveEnv,
@@ -441,7 +441,7 @@ export async function claimFirstOwnerIfUnclaimed(
   env: EdgeEnv,
   email: string
 ): Promise<OwnerClaimResult> {
-  const mode: EdgeMode = env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
+  const mode: EdgeMode = env.WORKENVOY_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
   if (!isPlaceholderValue(env.OWNER_EMAIL)) {
     return { claimed: false, ownerEmail: env.OWNER_EMAIL!.trim().toLowerCase() };
   }

@@ -21,7 +21,7 @@
     }
   ],
   "vars": {
-    "ORBITDESK_MODE": "self_hosted",
+    "WORKENVOY_MODE": "self_hosted",
     "MAX_BETA_TENANTS": "100",
     "GEMINI_MODEL": "gemini-3.8-flash",
     "GEMINI_FREE_PLAN_CONFIRMED": "true"

@@ -72,11 +72,11 @@ describe('wrangler.template.toml', () => {
     expect(toml).toContain('database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"');
     expect(toml).toContain('crons = ["*/10 * * * *"]');
     expect(toml).toContain('[vars]');
-    expect(toml).toContain('ORBITDESK_MODE = "self_hosted"');
-    expect(toml).toContain('wrangler secret put ORBITDESK_MASTER_KEY');
+    expect(toml).toContain('WORKENVOY_MODE = "self_hosted"');
+    expect(toml).toContain('wrangler secret put WORKENVOY_MASTER_KEY');
     expect(toml).toContain('wrangler secret put GOOGLE_CLIENT_ID');
     expect(toml).toContain('wrangler secret put GOOGLE_CLIENT_SECRET');
-    expect(toml).toContain('# ANDROID_PACKAGE_NAME = "com.orbitdesk.app"');
+    expect(toml).toContain('# ANDROID_PACKAGE_NAME = "com.workenvoy.app"');
     expect(toml).toContain('# ANDROID_APP_CERT_SHA256 =');
     expect(toml).toContain('wrangler secret put ZOHO_CLIENT_ID');
     expect(toml).toContain('wrangler secret put ZOHO_CLIENT_SECRET');
@@ -91,7 +91,7 @@ describe('wrangler.template.toml', () => {
     expect(toml).not.toMatch(/\bg[s]k_[0-9A-Za-z_-]{10,}/);
     expect(toml).not.toMatch(/\.apps\.googleusercontent\.com/);
     // No assigned secrets in [vars]
-    expect(toml).not.toMatch(/^\s*(ORBITDESK_MASTER_KEY|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|ZOHO_CLIENT_SECRET|GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GROQ_API_KEY)\s*=/m);
+    expect(toml).not.toMatch(/^\s*(WORKENVOY_MASTER_KEY|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|ZOHO_CLIENT_SECRET|GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GROQ_API_KEY)\s*=/m);
   });
 });
 

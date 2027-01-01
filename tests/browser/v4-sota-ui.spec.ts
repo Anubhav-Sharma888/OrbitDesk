@@ -494,7 +494,7 @@ async function assertNoHorizontalOverflow(page: Page, label: string) {
 }
 
 test('v4Desktop1440LightAndDarkProgrammaticChecksAndAuditScreenshots', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Haven v4.0 audit fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Haven v4.0 audit fixture');
   const state = makeRichV4State();
   await addMockSpeech(page);
   await attachMockApi(context, state, { failConfirmActionId: 'act-fail-1' });
@@ -660,7 +660,7 @@ test('v4Desktop1440LightAndDarkProgrammaticChecksAndAuditScreenshots', async ({ 
 });
 
 test('v4Mobile390And375LightAndDarkErgonomicsTouchTargetsAndAuditScreenshots', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic Haven v4.0 mobile audit fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic Haven v4.0 mobile audit fixture');
   const state = makeRichV4State();
   await addMockSpeech(page);
   await attachMockApi(context, state, { failConfirmActionId: 'act-fail-1' });

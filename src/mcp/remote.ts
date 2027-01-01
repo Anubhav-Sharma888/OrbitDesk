@@ -1,4 +1,4 @@
-// OrbitDesk Live Remote Streamable HTTP MCP Server (Cloudflare Workers + D1)
+// WorkEnvoy Live Remote Streamable HTTP MCP Server (Cloudflare Workers + D1)
 // Supports MCP protocols 2025-03-26 and 2024-11-05 over Streamable HTTP:
 // - POST /mcp   (JSON-RPC 2.0 single request or bounded batch)
 // - GET /mcp    (405 Method Not Allowed — stateless JSON mode without SSE push)
@@ -8,8 +8,8 @@
 // - Zero Node-only imports (pure Web Crypto + Fetch + URL — Workers-safe).
 // - Every request requires a valid OAuth 2.1 Bearer token (401 + WWW-Authenticate).
 // - Every tool call opens EdgeD1Store strictly for tenant.tenantId (zero cross-tenant leakage).
-// - Scope enforcement per tool: orbitdesk:read | orbitdesk:write | orbitdesk:sync.
-// - Explicitly NO send_email / draft.send tool: reply drafts always require human confirmation in OrbitDesk UI.
+// - Scope enforcement per tool: workenvoy:read | workenvoy:write | workenvoy:sync.
+// - Explicitly NO send_email / draft.send tool: reply drafts always require human confirmation in WorkEnvoy UI.
 // - Google Classroom is strictly read-only.
 // - Calendar writes strictly verify writable === true && accessRole in ['owner', 'writer'].
 
@@ -55,7 +55,7 @@ export {
 };
 
 export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
-export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '5.1.0' };
+export const REMOTE_SERVER_INFO = { name: 'workenvoy-remote-mcp', version: '6.0.0' };
 const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_BATCH_SIZE = 20;
 const MCP_RATE_LIMIT_MAX = 120;
@@ -63,38 +63,38 @@ const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
 
 // Selective D1 record kinds per MCP tool (null => full tenant load for broad snapshots / agent).
 const MCP_TOOL_RECORD_KINDS: Record<string, readonly string[] | null> = {
- orbitdesk_workspace_summary: null,
- orbitdesk_run_agent: null,
- orbitdesk_list_accounts: ['edge_connections'],
- orbitdesk_plan_connection: [],
- orbitdesk_list_tasks: ['tasks', 'category_rules'],
- orbitdesk_get_task: ['tasks', 'sources'],
- orbitdesk_create_task: ['tasks', 'category_rules', 'settings'],
- orbitdesk_update_task: ['tasks', 'category_rules', 'task-controls'],
- orbitdesk_complete_task: ['tasks', 'category_rules', 'task-controls'],
- orbitdesk_categorize_task: ['tasks', 'category_rules', 'task-controls'],
- orbitdesk_list_sources: ['sources'],
- orbitdesk_list_calendars: ['calendars'],
- orbitdesk_add_to_calendar: ['calendars', 'tasks', 'task-controls', 'settings', 'edge_connections'],
- orbitdesk_list_drafts: ['drafts'],
- orbitdesk_create_reply_draft: ['sources', 'drafts', 'edge_connections'],
- orbitdesk_list_routes: ['routes', 'category_rules'],
- orbitdesk_preview_route: ['routes', 'tasks', 'calendars', 'settings', 'edge_connections', 'category_rules'],
- orbitdesk_save_route: ['routes', 'calendars', 'edge_connections', 'settings'],
- orbitdesk_list_activity: ['activity'],
- orbitdesk_sync_now: ['edge_connections', 'tasks', 'task-controls', 'sources', 'calendars', 'category_rules', 'settings'],
- orbitdesk_update_settings: ['settings'],
- orbitdesk_list_google_tasklists: ['edge_connections'],
- orbitdesk_list_google_tasks: ['edge_connections'],
- orbitdesk_create_google_task: ['edge_connections'],
- orbitdesk_complete_google_task: ['edge_connections'],
- orbitdesk_search_drive: ['edge_connections'],
- orbitdesk_read_doc: ['edge_connections'],
- orbitdesk_create_doc: ['edge_connections'],
- orbitdesk_read_sheet: ['edge_connections'],
- orbitdesk_append_sheet_row: ['edge_connections'],
- orbitdesk_search_contacts: ['edge_connections'],
- orbitdesk_read_slides: ['edge_connections'],
+ workenvoy_workspace_summary: null,
+ workenvoy_run_agent: null,
+ workenvoy_list_accounts: ['edge_connections'],
+ workenvoy_plan_connection: [],
+ workenvoy_list_tasks: ['tasks', 'category_rules'],
+ workenvoy_get_task: ['tasks', 'sources'],
+ workenvoy_create_task: ['tasks', 'category_rules', 'settings'],
+ workenvoy_update_task: ['tasks', 'category_rules', 'task-controls'],
+ workenvoy_complete_task: ['tasks', 'category_rules', 'task-controls'],
+ workenvoy_categorize_task: ['tasks', 'category_rules', 'task-controls'],
+ workenvoy_list_sources: ['sources'],
+ workenvoy_list_calendars: ['calendars'],
+ workenvoy_add_to_calendar: ['calendars', 'tasks', 'task-controls', 'settings', 'edge_connections'],
+ workenvoy_list_drafts: ['drafts'],
+ workenvoy_create_reply_draft: ['sources', 'drafts', 'edge_connections'],
+ workenvoy_list_routes: ['routes', 'category_rules'],
+ workenvoy_preview_route: ['routes', 'tasks', 'calendars', 'settings', 'edge_connections', 'category_rules'],
+ workenvoy_save_route: ['routes', 'calendars', 'edge_connections', 'settings'],
+ workenvoy_list_activity: ['activity'],
+ workenvoy_sync_now: ['edge_connections', 'tasks', 'task-controls', 'sources', 'calendars', 'category_rules', 'settings'],
+ workenvoy_update_settings: ['settings'],
+ workenvoy_list_google_tasklists: ['edge_connections'],
+ workenvoy_list_google_tasks: ['edge_connections'],
+ workenvoy_create_google_task: ['edge_connections'],
+ workenvoy_complete_google_task: ['edge_connections'],
+ workenvoy_search_drive: ['edge_connections'],
+ workenvoy_read_doc: ['edge_connections'],
+ workenvoy_create_doc: ['edge_connections'],
+ workenvoy_read_sheet: ['edge_connections'],
+ workenvoy_append_sheet_row: ['edge_connections'],
+ workenvoy_search_contacts: ['edge_connections'],
+ workenvoy_read_slides: ['edge_connections'],
  gmail_read_thread_live: ['edge_connections'],
  gmail_list_live: ['edge_connections'],
  gmail_read_live: ['edge_connections'],
@@ -114,8 +114,8 @@ const MCP_TOOL_RECORD_KINDS: Record<string, readonly string[] | null> = {
 };
 
 const MCP_RESOURCE_RECORD_KINDS: Record<string, readonly string[] | null> = {
- 'orbitdesk://workspace/summary': ['tasks', 'sources', 'calendars', 'drafts', 'routes', 'edge_connections', 'settings'],
- 'orbitdesk://workspace/accounts': ['edge_connections']
+ 'workenvoy://workspace/summary': ['tasks', 'sources', 'calendars', 'drafts', 'routes', 'edge_connections', 'settings'],
+ 'workenvoy://workspace/accounts': ['edge_connections']
 };
 
 async function loadMcpStore(
@@ -159,13 +159,13 @@ function createEdgeIds(): Ids {
 
 const REMOTE_RESOURCES = [
  {
-  uri: 'orbitdesk://workspace/summary',
+  uri: 'workenvoy://workspace/summary',
   name: 'Workspace Summary',
-  description: 'Tenant-scoped OrbitDesk counts, settings, and safety flags.',
+  description: 'Tenant-scoped WorkEnvoy counts, settings, and safety flags.',
   mimeType: 'application/json'
  },
  {
-  uri: 'orbitdesk://workspace/accounts',
+  uri: 'workenvoy://workspace/accounts',
   name: 'Connected Accounts & App Permissions',
   description: 'Tenant-scoped Google account connections without credentials.',
   mimeType: 'application/json'
@@ -290,7 +290,7 @@ async function handleSingleRpc(
    store,
    clock,
    ids,
-   baseUrl: env.ORBITDESK_BASE_URL.replace(/\/+$/, ''),
+   baseUrl: env.WORKENVOY_BASE_URL.replace(/\/+$/, ''),
    fetchImpl: options.fetchImpl,
    nowMs
   };
@@ -330,9 +330,9 @@ async function handleSingleRpc(
  }
 
  if (msg.method === 'resources/read') {
-  if (!hasScope(tenant, 'orbitdesk:read')) {
+  if (!hasScope(tenant, 'workenvoy:read')) {
    return {
-    response: { jsonrpc: '2.0', id, error: { code: -32001, message: 'INSUFFICIENT_SCOPE: orbitdesk:read required' } }
+    response: { jsonrpc: '2.0', id, error: { code: -32001, message: 'INSUFFICIENT_SCOPE: workenvoy:read required' } }
    };
   }
   const uri = typeof params.uri === 'string' ? params.uri : '';
@@ -344,11 +344,11 @@ async function handleSingleRpc(
    store,
    clock,
    ids: createEdgeIds(),
-   baseUrl: env.ORBITDESK_BASE_URL.replace(/\/+$/, ''),
+   baseUrl: env.WORKENVOY_BASE_URL.replace(/\/+$/, ''),
    fetchImpl: options.fetchImpl,
    nowMs
   };
-  if (uri === 'orbitdesk://workspace/summary') {
+  if (uri === 'workenvoy://workspace/summary') {
    return {
     response: {
      jsonrpc: '2.0',
@@ -359,7 +359,7 @@ async function handleSingleRpc(
     }
    };
   }
-  if (uri === 'orbitdesk://workspace/accounts') {
+  if (uri === 'workenvoy://workspace/accounts') {
    const accounts = store.list<ConnectionView>('edge_connections').map(r => r.data);
    return {
     response: {

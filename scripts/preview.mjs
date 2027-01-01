@@ -1,4 +1,4 @@
-// `npm run preview` — starts the OrbitDesk local demo server on 127.0.0.1:4174
+// `npm run preview` — starts the WorkEnvoy local demo server on 127.0.0.1:4174
 // and keeps it running until interrupted. This is the same harness the browser
 // tests use (tests/browser/demo-server.mjs): the real UI bundle served over
 // the same domain/RPC contract, backed by the real AppService domain modules
@@ -8,7 +8,7 @@
 //
 // Safety: binds 127.0.0.1 only, holds no credentials, and cannot send email,
 // write calendars or call AI — the demo backend's simulated ports never touch
-// the network. Set ORBITDESK_DEMO_ALLOW_RESET=1 to enable the guarded
+// the network. Set WORKENVOY_DEMO_ALLOW_RESET=1 to enable the guarded
 // POST /api/demo/reset endpoint (it answers 404 without the flag).
 import {spawn} from 'node:child_process';
 import {dirname,resolve} from 'node:path';
@@ -18,7 +18,7 @@ const here=dirname(fileURLToPath(import.meta.url));
 const demoServer=resolve(here,'..','tests','browser','demo-server.mjs');
 
 console.log('==============================================================');
-console.log(' OrbitDesk local demo — sample data only');
+console.log(' WorkEnvoy local demo — sample data only');
 console.log(' Opening http://127.0.0.1:4174 ... (press Ctrl+C to stop)');
 console.log(' Same domain/RPC contract as the deployed web app, but every');
 console.log(' external provider is simulated: no Google account is used,');

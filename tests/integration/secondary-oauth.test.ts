@@ -11,7 +11,7 @@ let env:ReturnType<typeof installAppScriptFakes>;
 beforeEach(()=>{
  env=installAppScriptFakes(owner);
  env.properties.GOOGLE_SECONDARY_CALLBACK_URL=redirect;
- env.properties.ORBITDESK_OAUTH_STATE_KEY='03'.repeat(32);
+ env.properties.WORKENVOY_OAUTH_STATE_KEY='03'.repeat(32);
  env.onRequest(()=>({status:200,json:{sub:'secondary-id',email:secondary,email_verified:true}}));
 });
 afterEach(()=>env.restore());
@@ -53,7 +53,7 @@ it('keeps owner authorization on the existing callback and rejects the wrong sec
  expect(visit(legacy.pendingId)).toContain('could not');
  const url=begin();
  const id=url.searchParams.get('state')!.split('.')[0]!;
- expect(authCallback({parameter:{pendingId:id,serviceName:'orbitdesk_manual_'+id,code:'test-code'}}).getContent()).toContain('could not');
+ expect(authCallback({parameter:{pendingId:id,serviceName:'workenvoy_manual_'+id,code:'test-code'}}).getContent()).toContain('could not');
  expect(env.exchanges).toHaveLength(0);
  env.onRequest(()=>({status:200,json:{sub:'wrong',email:'wrong@example.com',email_verified:true}}));
  expect(visit(url.searchParams.get('state')!)).toContain('could not');

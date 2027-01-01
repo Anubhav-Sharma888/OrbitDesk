@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 shared constants, DB row types, response builders, and parameter helpers.
+// WorkEnvoy OAuth 2.1 shared constants, DB row types, response builders, and parameter helpers.
 // Zero Node-only imports (pure Web Crypto + Fetch + URL).
 
 import type { Capability } from '../../shared/contracts.js';
@@ -8,10 +8,10 @@ import type { EdgeEnv, EdgeMode } from '../types.js';
 import { normalizedBaseUrl } from './crypto.js';
 
 export const ANDROID_APP_LINK_CALLBACK_PATH = '/oauth/android-callback';
-export const ANDROID_CLIENT_ID = 'orbitdesk-android';
+export const ANDROID_CLIENT_ID = 'workenvoy-android';
 
-export const SUPPORTED_SCOPES = ['orbitdesk:read', 'orbitdesk:write', 'orbitdesk:sync'] as const;
-export type OrbitDeskScope = (typeof SUPPORTED_SCOPES)[number];
+export const SUPPORTED_SCOPES = ['workenvoy:read', 'workenvoy:write', 'workenvoy:sync'] as const;
+export type WorkEnvoyScope = (typeof SUPPORTED_SCOPES)[number];
 
 export const DEFAULT_MAX_BETA_TENANTS = 100;
 export const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
@@ -143,7 +143,7 @@ export interface TenantRow {
 export function getAndroidAppLinkRedirectUri(env: Partial<EdgeEnv>): string | null {
  const rawCerts = typeof env.ANDROID_APP_CERT_SHA256 === 'string' ? env.ANDROID_APP_CERT_SHA256.trim() : '';
  if (!rawCerts) return null;
- const rawBase = typeof env.ORBITDESK_BASE_URL === 'string' ? env.ORBITDESK_BASE_URL.trim() : '';
+ const rawBase = typeof env.WORKENVOY_BASE_URL === 'string' ? env.WORKENVOY_BASE_URL.trim() : '';
  if (!rawBase) return null;
  try {
   const parsed = new URL(rawBase);
@@ -162,18 +162,18 @@ export function createEdgeSecretVault(
  tenantId: string,
  clock?: { now(): number; iso(): string }
 ): EdgeSecretVault {
- const keyId = env.ORBITDESK_KEY_ID?.trim();
+ const keyId = env.WORKENVOY_KEY_ID?.trim();
  return new EdgeSecretVault(
   env.DB,
   tenantId,
-  env.ORBITDESK_MASTER_KEY,
+  env.WORKENVOY_MASTER_KEY,
   clock,
   keyId ? { keyId } : undefined
  );
 }
 
 export function effectiveMode(env: EdgeEnv): EdgeMode {
- return env.ORBITDESK_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
+ return env.WORKENVOY_MODE === 'beta_multi_tenant' ? 'beta_multi_tenant' : 'self_hosted';
 }
 
 export function maxBetaTenants(env: EdgeEnv): number {
@@ -226,13 +226,13 @@ export function oauthError(error: string, description: string, status = 400): Re
  return jsonResponse({ error, error_description: description }, status);
 }
 
-export function parseScopes(raw: string | null | undefined, fallbackAll = true): OrbitDeskScope[] {
+export function parseScopes(raw: string | null | undefined, fallbackAll = true): WorkEnvoyScope[] {
  const allowed = new Set<string>(SUPPORTED_SCOPES);
  if (!raw || !raw.trim()) return fallbackAll ? [...SUPPORTED_SCOPES] : [];
  const tokens = raw
   .trim()
   .split(/\s+/)
-  .filter(t => allowed.has(t)) as OrbitDeskScope[];
+  .filter(t => allowed.has(t)) as WorkEnvoyScope[];
  const unique = [...new Set(tokens)];
  return unique.length > 0 ? unique : fallbackAll ? [...SUPPORTED_SCOPES] : [];
 }

@@ -1,4 +1,4 @@
-package com.orbitdesk.app;
+package com.workenvoy.app;
 
 import android.app.Activity;
 import android.content.Context;
@@ -34,10 +34,10 @@ import java.util.concurrent.ExecutorService;
  * cleanup, and Custom Tabs / external browser handoffs.
  */
 final class OAuthPkceHelper {
-    private static final String OAUTH_CLIENT_ID = "orbitdesk-android";
-    static final String OAUTH_REDIRECT_URI = "orbitdesk://auth";
+    private static final String OAUTH_CLIENT_ID = "workenvoy-android";
+    static final String OAUTH_REDIRECT_URI = "workenvoy://auth";
     static final String OAUTH_APP_LINK_PATH = "/oauth/android-callback";
-    private static final String OAUTH_SCOPES = "orbitdesk:read orbitdesk:write orbitdesk:sync";
+    private static final String OAUTH_SCOPES = "workenvoy:read workenvoy:write workenvoy:sync";
 
     private static final int TOKEN_HTTP_CONNECT_TIMEOUT_MS = 8000;
     private static final int TOKEN_HTTP_READ_TIMEOUT_MS = 10000;
@@ -81,7 +81,7 @@ final class OAuthPkceHelper {
         if (configuredAppLinkHost != null) {
             String expectedHost = configuredAppLinkHost.trim().toLowerCase(Locale.ROOT);
             if (!expectedHost.isEmpty() && !expectedHost.endsWith(".invalid")) {
-                String normalizedOrigin = OrbitDeskOriginUtils.normalizeHttpsOrigin(serverBaseUrl);
+                String normalizedOrigin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(serverBaseUrl);
                 if (normalizedOrigin.equals("https://" + expectedHost)) {
                     return normalizedOrigin + OAUTH_APP_LINK_PATH;
                 }
@@ -96,7 +96,7 @@ final class OAuthPkceHelper {
             URI parsed = new URI(rawUrl.trim());
             String scheme = parsed.getScheme();
             String host = parsed.getHost();
-            if ("orbitdesk".equalsIgnoreCase(scheme) && "auth".equalsIgnoreCase(host)) {
+            if ("workenvoy".equalsIgnoreCase(scheme) && "auth".equalsIgnoreCase(host)) {
                 return true;
             }
             if (!"https".equalsIgnoreCase(scheme) || host == null) return false;
@@ -131,7 +131,7 @@ final class OAuthPkceHelper {
     static String getConfiguredAppLinkHost(Context context) {
         try {
             int resId = context.getResources().getIdentifier(
-                    "orbitdesk_app_link_host", "string", context.getPackageName());
+                    "workenvoy_app_link_host", "string", context.getPackageName());
             if (resId == 0) return "";
             String host = context.getString(resId);
             return host != null ? host.trim().toLowerCase(Locale.ROOT) : "";
@@ -162,7 +162,7 @@ final class OAuthPkceHelper {
             tokenVault.savePkceState(verifier, state, redirectUri);
 
             Uri.Builder authUriBuilder = Uri.parse(
-                            OrbitDeskOriginUtils.stripTrailingSlash(serverBaseUrl) + "/oauth/authorize")
+                            WorkEnvoyOriginUtils.stripTrailingSlash(serverBaseUrl) + "/oauth/authorize")
                     .buildUpon()
                     .appendQueryParameter("client_id", OAUTH_CLIENT_ID)
                     .appendQueryParameter("response_type", "code")
@@ -196,13 +196,13 @@ final class OAuthPkceHelper {
         String redirectUri = (savedRedirectUri != null && !savedRedirectUri.isEmpty())
                 ? savedRedirectUri
                 : OAUTH_REDIRECT_URI;
-        String server = OrbitDeskOriginUtils.stripTrailingSlash(tokenVault.getServerUrl());
+        String server = WorkEnvoyOriginUtils.stripTrailingSlash(tokenVault.getServerUrl());
 
         tokenVault.clearPkceState();
 
         if (code == null || code.isEmpty() || returnedState == null || savedState.isEmpty()
                 || !constantTimeEquals(returnedState, savedState) || verifier.isEmpty()
-                || !OrbitDeskOriginUtils.isValidHttpsUrl(server)) {
+                || !WorkEnvoyOriginUtils.isValidHttpsUrl(server)) {
             Toast.makeText(activity, "Invalid or expired sign-in state. Please try again.", Toast.LENGTH_LONG).show();
             onReloadTarget.run();
             return;
@@ -235,7 +235,7 @@ final class OAuthPkceHelper {
                 synchronized (refreshLock) {
                     tokenVault.saveTokens(
                             accessToken, refreshToken, expiresInSec,
-                            OrbitDeskOriginUtils.normalizeHttpsOrigin(server));
+                            WorkEnvoyOriginUtils.normalizeHttpsOrigin(server));
                 }
                 ServerDialog.upsertSavedServer(tokenVault, null, server);
                 mainHandler.post(() -> {
@@ -287,11 +287,11 @@ final class OAuthPkceHelper {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return "";
         }
-        String initialOrigin = OrbitDeskOriginUtils.normalizeHttpsOrigin(tokenVault.getServerUrl());
+        String initialOrigin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(tokenVault.getServerUrl());
         String preLockAccess = tokenVault.getAccessTokenCached(initialOrigin);
         synchronized (refreshLock) {
-            String server = OrbitDeskOriginUtils.stripTrailingSlash(tokenVault.getServerUrl());
-            String origin = OrbitDeskOriginUtils.normalizeHttpsOrigin(server);
+            String server = WorkEnvoyOriginUtils.stripTrailingSlash(tokenVault.getServerUrl());
+            String origin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(server);
             // Single-flight coalescing: if another thread already refreshed while we waited, reuse the fresh token.
             String currentAccess = tokenVault.getAccessTokenCached(origin);
             if (!currentAccess.isEmpty()
@@ -301,7 +301,7 @@ final class OAuthPkceHelper {
             }
 
             String refreshToken = tokenVault.readRefreshToken();
-            if (refreshToken.isEmpty() || !OrbitDeskOriginUtils.isValidHttpsUrl(server)) {
+            if (refreshToken.isEmpty() || !WorkEnvoyOriginUtils.isValidHttpsUrl(server)) {
                 return "";
             }
 
@@ -345,13 +345,13 @@ final class OAuthPkceHelper {
     }
 
     void revokeTokenBestEffort(String server, String token, String tokenTypeHint) {
-        if (token == null || token.isEmpty() || !OrbitDeskOriginUtils.isValidHttpsUrl(server)) return;
+        if (token == null || token.isEmpty() || !WorkEnvoyOriginUtils.isValidHttpsUrl(server)) return;
         HttpURLConnection conn = null;
         try {
             String body = "token=" + URLEncoder.encode(token, "UTF-8")
                     + "&token_type_hint=" + URLEncoder.encode(tokenTypeHint, "UTF-8")
                     + "&client_id=" + URLEncoder.encode(OAUTH_CLIENT_ID, "UTF-8");
-            conn = openHttpsPost(OrbitDeskOriginUtils.stripTrailingSlash(server) + "/oauth/revoke", body);
+            conn = openHttpsPost(WorkEnvoyOriginUtils.stripTrailingSlash(server) + "/oauth/revoke", body);
             conn.getResponseCode();
         } catch (Exception ignored) {
             // Best-effort revocation only
@@ -365,7 +365,7 @@ final class OAuthPkceHelper {
     // -------------------------------------------------------------------------
 
     static void clearCookiesForOrigin(String serverUrl) {
-        String origin = OrbitDeskOriginUtils.normalizeHttpsOrigin(serverUrl);
+        String origin = WorkEnvoyOriginUtils.normalizeHttpsOrigin(serverUrl);
         if (origin.isEmpty()) return;
         try {
             CookieManager cm = CookieManager.getInstance();
@@ -380,8 +380,8 @@ final class OAuthPkceHelper {
                     }
                 }
             }
-            expireCookieOnOrigin(cm, origin, "orbitdesk_session");
-            expireCookieOnOrigin(cm, origin, "orbitdesk_csrf");
+            expireCookieOnOrigin(cm, origin, "workenvoy_session");
+            expireCookieOnOrigin(cm, origin, "workenvoy_csrf");
             cm.flush();
         } catch (Exception ignored) {
             // Best-effort cookie cleanup

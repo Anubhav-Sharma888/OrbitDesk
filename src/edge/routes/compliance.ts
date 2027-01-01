@@ -368,11 +368,11 @@ export function buildAssetLinksJson(
   ];
 }
 
-export function buildOfflineSafeServiceWorker(cacheVersion = 'orbitdesk-shell-v5'): string {
+export function buildOfflineSafeServiceWorker(cacheVersion = 'workenvoy-shell-v6'): string {
   const safeVersion =
     typeof cacheVersion === 'string' && /^[-A-Za-z0-9._]{1,80}$/.test(cacheVersion.trim())
       ? cacheVersion.trim()
-      : 'orbitdesk-shell-v5';
+      : 'workenvoy-shell-v6';
   const precacheList = ['/', '/boot.js', '/icon.svg', '/manifest.webmanifest'];
   return [
     `const CACHE=${JSON.stringify(safeVersion)};`,
@@ -409,7 +409,7 @@ export function buildOfflineSafeServiceWorker(cacheVersion = 'orbitdesk-shell-v5
     '  })));',
     '});',
     'self.addEventListener("push",e=>{',
-    '  let data={title:"WorkEnvoy",body:"You have a new workspace update.",url:"/",tag:"orbitdesk-alert"};',
+    '  let data={title:"WorkEnvoy",body:"You have a new workspace update.",url:"/",tag:"workenvoy-alert"};',
     '  try{if(e.data){const parsed=e.data.json();if(parsed&&typeof parsed==="object"){if(typeof parsed.title==="string"&&parsed.title.trim())data.title=parsed.title.trim().slice(0,120);if(typeof parsed.body==="string")data.body=parsed.body.trim().slice(0,400);data.url=safeTargetUrl(parsed.url);if(typeof parsed.tag==="string"&&parsed.tag.trim())data.tag=parsed.tag.trim().slice(0,80);}}}catch{try{if(e.data){const txt=e.data.text();if(txt)data.body=String(txt).slice(0,400);}}catch{}}',
     '  if(self.registration&&typeof self.registration.showNotification==="function"){',
     '    e.waitUntil(self.registration.showNotification(data.title,{body:data.body,icon:"/icon.svg",badge:"/icon.svg",tag:data.tag,data:{url:data.url}}));',

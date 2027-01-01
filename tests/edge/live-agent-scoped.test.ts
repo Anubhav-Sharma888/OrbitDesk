@@ -18,7 +18,7 @@ import type {
   Task,
 } from '../../src/shared/contracts.js';
 
-const BASE_URL = 'https://orbitdesk.example.workers.dev';
+const BASE_URL = 'https://workenvoy.example.workers.dev';
 const MASTER_KEY = 'live-agent-scoped-suite-master-key-32b';
 const OWNER = 'owner@example.com';
 const COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
@@ -31,9 +31,9 @@ const clock = { now: () => FIXED_NOW, iso: () => new Date(FIXED_NOW).toISOString
 async function setupEnv(overrides: Partial<EdgeEnv> = {}) {
   const env: EdgeEnv = {
     DB: new InMemoryD1Database(),
-    ORBITDESK_MODE: 'self_hosted',
-    ORBITDESK_BASE_URL: BASE_URL,
-    ORBITDESK_MASTER_KEY: MASTER_KEY,
+    WORKENVOY_MODE: 'self_hosted',
+    WORKENVOY_BASE_URL: BASE_URL,
+    WORKENVOY_MASTER_KEY: MASTER_KEY,
     OWNER_EMAIL: OWNER,
     GOOGLE_CLIENT_ID: 'gcid',
     GOOGLE_CLIENT_SECRET: 'gsec',
@@ -79,7 +79,7 @@ async function seedConnection(
   options: { scopes?: string[]; expiresAt?: number; paused?: boolean; status?: ConnectionView['status'] } = {}
 ) {
   const iso = new Date(FIXED_NOW).toISOString();
-  const vault = new EdgeSecretVault(env.DB, tenantId, env.ORBITDESK_MASTER_KEY);
+  const vault = new EdgeSecretVault(env.DB, tenantId, env.WORKENVOY_MASTER_KEY);
   const grant: GoogleGrantRecord = {
     connectionId: connId,
     email,
@@ -226,8 +226,8 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
         if (llmRound === 1) {
           return geminiToolCallsResponse([
             { name: 'gmail_read_live', args: { connectionId: 'accB', messageId: 'secret_msg' } },
-            { name: 'orbitdesk_search_drive', args: { connectionId: 'accB', q: 'secret' } },
-            { name: 'orbitdesk_search_drive', args: { q: 'allowed' } },
+            { name: 'workenvoy_search_drive', args: { connectionId: 'accB', q: 'secret' } },
+            { name: 'workenvoy_search_drive', args: { q: 'allowed' } },
             {
               name: 'calendar_upsert_event_live',
               args: {
@@ -286,8 +286,8 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
 
     const traces = res.value.toolTraces as any[];
     expect(traces[0].status).toBe('error'); // gmail_read_live(accB)
-    expect(traces[1].status).toBe('error'); // orbitdesk_search_drive(accB)
-    expect(traces[2].status).toBe('ok'); // orbitdesk_search_drive(omitted -> accA)
+    expect(traces[1].status).toBe('error'); // workenvoy_search_drive(accB)
+    expect(traces[2].status).toBe('ok'); // workenvoy_search_drive(omitted -> accA)
     expect(traces[3].status).toBe('error'); // calendar_upsert_event_live(accB)
 
     // Verify tool response payloads sent back to Gemini contain zero accB records.
@@ -319,7 +319,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
             { name: 'list_calendars', args: {} },
             { name: 'list_tasks', args: {} },
             { name: 'gmail_list_live', args: { limit: 5 } },
-            { name: 'orbitdesk_search_drive', args: { q: 'anything' } },
+            { name: 'workenvoy_search_drive', args: { q: 'anything' } },
           ]);
         }
         return geminiTextResponse('No accounts in scope.');
@@ -350,7 +350,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
     expect(emptyFnResponses.find((r: any) => r.name === 'list_calendars').response.result).toEqual([]);
     expect(emptyFnResponses.find((r: any) => r.name === 'list_tasks').response.result).toEqual([]);
     expect(emptyFnResponses.find((r: any) => r.name === 'gmail_list_live').response.result.messages).toEqual([]);
-    expect(emptyFnResponses.find((r: any) => r.name === 'orbitdesk_search_drive').response.result.error).toBeTruthy();
+    expect(emptyFnResponses.find((r: any) => r.name === 'workenvoy_search_drive').response.result.error).toBeTruthy();
 
     // Omitting allowedConnectionIds on the same conversation inherits persisted [].
     llmRound = 0;
@@ -849,7 +849,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
 
     const postCall = calendarCalls.find(c => c.method === 'POST');
     expect(postCall).toBeTruthy();
-    expect(postCall!.body.extendedProperties.private.orbitdesk).toBe('v1');
+    expect(postCall!.body.extendedProperties.private.workenvoy).toBe('v1');
     expect(postCall!.body.extendedProperties.private.taskId).toMatch(/^chat:/);
 
     const patchCall = calendarCalls.find(c => c.method === 'PATCH');
@@ -903,7 +903,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
           'Content-Type': 'application/json',
           Cookie: clean.cookie,
           Origin: BASE_URL,
-          'X-OrbitDesk-Confirm': 'send',
+          'X-WorkEnvoy-Confirm': 'send',
         },
         body: JSON.stringify({ id: 'd_clean', version: 1, confirm: true, instruction: 'send' }),
       }),
@@ -961,7 +961,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
           'Content-Type': 'application/json',
           Cookie: edited.cookie,
           Origin: BASE_URL,
-          'X-OrbitDesk-Confirm': 'send',
+          'X-WorkEnvoy-Confirm': 'send',
         },
         body: JSON.stringify({ id: 'd_edit', version: 1, confirm: true, instruction: 'send' }),
       }),
@@ -1014,7 +1014,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
           'Content-Type': 'application/json',
           Cookie: missing.cookie,
           Origin: BASE_URL,
-          'X-OrbitDesk-Confirm': 'send',
+          'X-WorkEnvoy-Confirm': 'send',
         },
         body: JSON.stringify({ id: 'd_miss', version: 1, confirm: true, instruction: 'send' }),
       }),
@@ -1051,7 +1051,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
           'Content-Type': 'application/json',
           Cookie: legacy.cookie,
           Origin: BASE_URL,
-          'X-OrbitDesk-Confirm': 'send',
+          'X-WorkEnvoy-Confirm': 'send',
         },
         body: JSON.stringify({ id: 'd_leg', version: 1, confirm: true, instruction: 'send' }),
       }),
@@ -1649,7 +1649,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
           'Content-Type': 'application/json',
           Cookie: syncedEnv.cookie,
           Origin: BASE_URL,
-          'X-OrbitDesk-Confirm': 'send',
+          'X-WorkEnvoy-Confirm': 'send',
         },
         body: JSON.stringify({ id: savedSynced.id, version: 1, confirm: true, instruction: 'send' }),
       }),
@@ -1708,7 +1708,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
           'Content-Type': 'application/json',
           Cookie: spoofEnv.cookie,
           Origin: BASE_URL,
-          'X-OrbitDesk-Confirm': 'send',
+          'X-WorkEnvoy-Confirm': 'send',
         },
         body: JSON.stringify({ id: 'd_spoof', version: 1, confirm: true, instruction: 'send' }),
       }),
@@ -1778,7 +1778,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
           'Content-Type': 'application/json',
           Cookie: unsyncedEnv.cookie,
           Origin: BASE_URL,
-          'X-OrbitDesk-Confirm': 'send',
+          'X-WorkEnvoy-Confirm': 'send',
         },
         body: JSON.stringify({ id: 'd_unsync', version: 1, confirm: true, instruction: 'send' }),
       }),
@@ -1870,7 +1870,7 @@ describe('Scoped live edge agent loop, subrequest budget & draft divergence guar
             return geminiToolCallsResponse([
               { name: 'list_accounts', args: {} },
               { name: 'gmail_read_live', args: { connectionId: 'accPaused', messageId: 'm_p' } },
-              { name: 'orbitdesk_search_drive', args: { connectionId: 'accPaused', q: 'secret' } },
+              { name: 'workenvoy_search_drive', args: { connectionId: 'accPaused', q: 'secret' } },
               { name: 'calendar_list_events_live', args: { connectionId: 'accOff', calendarId: 'primary' } },
               { name: 'preview_route', args: { taskId: 'task_route' } },
             ]);

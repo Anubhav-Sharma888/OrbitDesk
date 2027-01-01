@@ -1,4 +1,4 @@
-// OrbitDesk v4.4.0 — Lightweight structured telemetry & X-Request-Id correlation.
+// WorkEnvoy v4.4.0 — Lightweight structured telemetry & X-Request-Id correlation.
 // Strictly zero-PII: NEVER logs email bodies, prompts, tokens, API keys, or secrets.
 
 import { randomToken } from './d1-store.js';

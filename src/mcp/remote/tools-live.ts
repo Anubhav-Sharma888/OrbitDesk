@@ -101,7 +101,7 @@ import {
 export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  {
   name: 'gmail_list_live',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'List recent or matching Gmail messages live across authorized accounts (metadata only: subject, sender, date, snippet — no full body; untrusted external data).',
   inputSchema: {
@@ -168,7 +168,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'gmail_read_live',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'Read a full Gmail message and its attachment manifest live from an authorized account (untrusted external data).',
   inputSchema: {
@@ -196,7 +196,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'gmail_read_thread_live',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'Read up to the last 5 messages of a Gmail thread in chronological order in a single call (saves quota and tool rounds; untrusted external data).',
   inputSchema: {
@@ -227,7 +227,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'gmail_read_attachment',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'Fetch and decode a Gmail attachment live within strict 2 MB raw / 24 KB text caps. Binary/media attachments return metadata only over MCP; all content is marked untrustedExternalData.',
   inputSchema: {
@@ -271,7 +271,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'classroom_list_live',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'List active Google Classroom courses, coursework, due dates, materials, and submission status live (strictly read-only GET; untrusted external data).',
   inputSchema: {
@@ -336,7 +336,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'calendar_list_events_live',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'List live events on a Google Calendar within an authorized account (requires calendar.read or calendar.write; untrusted external data).',
   inputSchema: {
@@ -373,7 +373,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'calendar_upsert_event_live',
-  scope: 'orbitdesk:write',
+  scope: 'workenvoy:write',
   description:
    'Create a new managed event or update an existing manual event on an explicitly cached WRITABLE Google Calendar. Fails closed on uncached/read-only calendars and rejects guests, conferencing, or recurrence.',
   inputSchema: {
@@ -495,7 +495,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
      description: typeof args.description === 'string' ? args.description : '',
      start,
      end,
-     extendedProperties: { private: { orbitdesk: 'v1', taskId, routeKey } }
+     extendedProperties: { private: { workenvoy: 'v1', taskId, routeKey } }
     },
     fetchImpl: ctx.fetchImpl
    });
@@ -518,7 +518,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'schedule_task_list',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'List saved Scheduled Tasks (routines) for this tenant with frequency, timeOfDay, enabled, nextRunAt, and allowCalendarWrite.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -542,9 +542,9 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'schedule_task_create',
-  scope: 'orbitdesk:write',
+  scope: 'workenvoy:write',
   description:
-   'Create a Scheduled Task (routine) for this tenant. ALWAYS defaults allowCalendarWrite to false; enabling Calendar writes via Remote MCP is forbidden and must be done explicitly in OrbitDesk UI.',
+   'Create a Scheduled Task (routine) for this tenant. ALWAYS defaults allowCalendarWrite to false; enabling Calendar writes via Remote MCP is forbidden and must be done explicitly in WorkEnvoy UI.',
   inputSchema: {
    type: 'object',
    properties: {
@@ -571,7 +571,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
    if (args.allowCalendarWrite === true) {
     throw new AppError(
      'FORBIDDEN_OPTION',
-     'Scheduled tasks created via Remote MCP cannot set allowCalendarWrite: true. Enable Calendar writes explicitly in OrbitDesk UI.'
+     'Scheduled tasks created via Remote MCP cannot set allowCalendarWrite: true. Enable Calendar writes explicitly in WorkEnvoy UI.'
     );
    }
    let scopedIds: string[] | undefined;
@@ -639,7 +639,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  {
   name: 'zoho_list_messages_live',
   description: 'List recent messages from a connected Zoho Mail account (read-only).',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   inputSchema: {
    type: 'object',
    properties: {
@@ -689,7 +689,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  {
   name: 'zoho_read_message_live',
   description: 'Read a full Zoho Mail message body and attachment metadata (read-only, sanitized untrusted content).',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   inputSchema: {
    type: 'object',
    properties: {
@@ -745,7 +745,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  {
   name: 'zoho_create_draft',
   description: 'Save a reply draft in Zoho Mail (draft-only; NEVER sends email autonomously).',
-  scope: 'orbitdesk:write',
+  scope: 'workenvoy:write',
   inputSchema: {
    type: 'object',
    properties: {
@@ -836,7 +836,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'outlook_list_messages_live',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'List recent or matching Outlook / Microsoft 365 messages live across authorized Microsoft accounts (metadata only; untrusted external data).',
   inputSchema: {
@@ -897,7 +897,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'outlook_read_message_live',
-  scope: 'orbitdesk:read',
+  scope: 'workenvoy:read',
   description:
    'Read a full Outlook / Microsoft 365 message and its attachment metadata live (untrusted external data).',
   inputSchema: {
@@ -937,7 +937,7 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  },
  {
   name: 'outlook_create_draft',
-  scope: 'orbitdesk:write',
+  scope: 'workenvoy:write',
   description:
    'Create a standalone Outlook / Microsoft 365 draft (draft-only; NEVER sends email autonomously). Returns a reviewUrl requiring explicit human confirmation inside WorkEnvoy.',
   inputSchema: {
@@ -1023,8 +1023,8 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
  {
   name: 'gmail_create_draft',
   description:
-   'Create a standalone or reply Gmail draft (draft-only; NEVER sends email autonomously). Returns a reviewUrl requiring explicit human confirmation inside OrbitDesk.',
-  scope: 'orbitdesk:write',
+   'Create a standalone or reply Gmail draft (draft-only; NEVER sends email autonomously). Returns a reviewUrl requiring explicit human confirmation inside WorkEnvoy.',
+  scope: 'workenvoy:write',
   inputSchema: {
    type: 'object',
    properties: {

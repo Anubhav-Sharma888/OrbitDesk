@@ -205,7 +205,7 @@ describe('streamAgent SSE client helper', () => {
  it('retries once with refreshed Bearer token on 401', async () => {
   const refreshSession = vi.fn(() => 'fresh-token-abc');
   (globalThis as { window?: unknown }).window = {
-   OrbitDeskNative: {
+   WorkEnvoyNative: {
     getSessionToken: () => 'stale-token-xyz',
     refreshSession
    }
@@ -292,10 +292,10 @@ describe('streamAgent SSE client helper', () => {
   }
  });
 
- it('uses SSE fetch(/api/agent/stream) when __orbitdeskEdge=true even with google.script.run polyfill', async () => {
+ it('uses SSE fetch(/api/agent/stream) when __workenvoyEdge=true even with google.script.run polyfill', async () => {
   const polyfillRpc = vi.fn();
   (globalThis as { window?: unknown }).window = {
-   __orbitdeskEdge: true,
+   __workenvoyEdge: true,
    google: {
     script: {
      run: {

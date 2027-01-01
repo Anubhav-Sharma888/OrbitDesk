@@ -46,7 +46,7 @@ it('agentClassroomGrantAcceptsItsCompanionScope',()=>{
  expect(t.broker.access('google:subject','classroom.read','agent')).toContain('agent');
 });
 it('backgroundGrantRejectsDataScopesOutsideTheCapabilityMap',()=>{
- // A granted data scope that OrbitDesk has no capability mapping for (for
+ // A granted data scope that WorkEnvoy has no capability mapping for (for
  // example gmail.modify) is not an identity equivalent and not requested —
  // the whole grant is rejected and nothing is stored.
  const t=setup({granted:['openid','https://www.googleapis.com/auth/gmail.modify']});

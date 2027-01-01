@@ -1,5 +1,5 @@
 <resources>
-    <style name="Theme.OrbitDesk" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.WorkEnvoy" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/orbit_bg_dark</item>
         <item name="android:statusBarColor">@color/orbit_bg_dark</item>
         <item name="android:navigationBarColor">@color/orbit_bg_dark</item>

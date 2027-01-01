@@ -116,7 +116,7 @@ it('calendarConflictKeepsRemoteEditAndPendingOperation',()=>{
 });
 it('deleteChecksOwnershipAndUsesFreshEtag',()=>{
  const {calendar,reconcile}=fixture();reconcile.reconcile(task(),automatic('D'));const [key,event]=[...calendar.events.entries()][0];
- calendar.events.set(key,{...event,extendedProperties:{private:{orbitdesk:'foreign'}},etag:'"changed"'});
+ calendar.events.set(key,{...event,extendedProperties:{private:{workenvoy:'foreign'}},etag:'"changed"'});
  expect(reconcile.reconcile(task('A',{status:'complete'}),automatic('D')).status).toBe('blocked');expect(calendar.events.size).toBe(1);
 });
 it('calendarWritesNeverInviteAttendees',()=>{

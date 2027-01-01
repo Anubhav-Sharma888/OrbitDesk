@@ -6,7 +6,7 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK streaming failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v5.1.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.1.0)
+[![Release](https://img.shields.io/badge/release-v6.0.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v6.0.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
 [![Tests](https://img.shields.io/badge/tests-577%20unit%20%C2%B7%2072%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
@@ -25,16 +25,22 @@
 WorkEnvoy opens straight to a clean **Chat-First Live Agent** (inspired by Claude and Gemini) wired directly to your **personal, work, and student/edu Google accounts**. Pick which accounts the agent can touch per conversation, ask anything in plain English with **true SSE token streaming**, and let it fetch **real-time full context**—full email bodies, bounded text attachments, live Classroom assignments & materials, and live Calendar events—while keeping every irreversible action strictly under your control.
 
 **Dual Hosting Options:**
-- **₹0 Edge Platform (`v5.1.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
+- **₹0 Edge Platform (`v6.0.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
 - **Google Apps Script Host** — Gates 0–5 live-verified on **Version 7** ([`v1.0.0-gate5-verified`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v1.0.0-gate5-verified)).
 
 > **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation matching the exact saved snapshot), 6 write tools require explicit human confirmation cards, Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal WorkEnvoy storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **WhatsApp** is intentionally excluded.
 
 ---
 
-## What's New in v5.1.0 (Microsoft / Outlook & Microsoft 365 Connector)
+## What's New in v6.0.0 (Complete WorkEnvoy Hard Rename — Breaking)
 
-WorkEnvoy **`v5.1.0`** (`versionCode 25`) adds full **Microsoft Graph OAuth 2.0 + PKCE** support for **personal Outlook / Hotmail / Live** and **university / work Microsoft 365** mailboxes:
+WorkEnvoy **`v6.0.0`** (`versionCode 26`) completes the **100% hard rename from `OrbitDesk` → `WorkEnvoy`** across active source code, AI prompts, MCP tools/scopes, cookies, headers, env vars/secrets, Android package (`com.workenvoy.app`), plugins, and public templates:
+
+- **Zero `OrbitDesk` Leftovers in Active Code:** Renamed `ORBITDESK_*` → `WORKENVOY_*`, `orbitdesk_session`/`orbitdesk_csrf` → `workenvoy_session`/`workenvoy_csrf`, `X-OrbitDesk-Confirm` → `X-WorkEnvoy-Confirm`, `orbitdesk_*` MCP tools → `workenvoy_*`, `orbitdesk:read|write|sync` scopes → `workenvoy:read|write|sync`, `com.orbitdesk.app` → `com.workenvoy.app`, `OrbitDeskNative` → `WorkEnvoyNative`, `orbitdesk://auth` → `workenvoy://auth`, `orbitdesk-shell-v5` → `workenvoy-shell-v6`, and `plugins/orbitdesk/` → `plugins/workenvoy/`.
+- **AI Identity Updated:** The agent system prompt, tool descriptions, push alerts, demo chat, and OAuth screens now identify exclusively as **WorkEnvoy**.
+- **Breaking Upgrade Checklist:** See [CHANGELOG.md](CHANGELOG.md) before deploying `v6.0.0` to an existing live Worker (copy `ORBITDESK_MASTER_KEY` → `WORKENVOY_MASTER_KEY`, update `wrangler.toml` vars, re-pair MCP clients, and install the new `com.workenvoy.app` APK).
+
+Previously in **`v5.1.0`** (`versionCode 25`) — Microsoft / Outlook & Microsoft 365 Connector:
 
 - **Personal & Institutional Outlook / M365 (`src/edge/microsoft-async.ts`, `src/edge/oauth/microsoft-routes.ts`):**
   - Connect `@outlook.com` / `@hotmail.com` / `@live.com` directly, or link institutional Microsoft 365 accounts (e.g. `@op.iitg.ac.in`) with a tenant selector (`common`, `consumers`, `organizations`).
@@ -67,7 +73,7 @@ Previously in **`v4.7.0`** (`versionCode 22`) — 2-Tier Personal Memory & Cross
 
 Previously in **`v4.6.0`** (`versionCode 21`) & **`v4.5.0`**:
 
-- **Official WorkEnvoy Identity & Flagship Icon (`v4.5.0`):** Full rebrand across UI, PWA manifest, `/setup`, `/privacy`, `/terms`, OAuth consent, Android `app_name` & adaptive/mipmap icons, GitHub Releases (`WorkEnvoy-android-release.apk`), and documentation — while preserving internal technical identifiers (`com.orbitdesk.app`, `ORBITDESK_*` secrets, `orbitdesk_*` MCP tools) for zero-downtime live upgrades.
+- **Official WorkEnvoy Identity & Flagship Icon (`v4.5.0`):** Initial brand rollout across UI, PWA manifest, `/setup`, `/privacy`, `/terms`, OAuth consent, Android `app_name` & adaptive/mipmap icons, GitHub Releases (`WorkEnvoy-android-release.apk`), and documentation (internal technical identifiers were later renamed in `v6.0.0`).
 - **Direct Standalone `gmail_create_draft` on Remote `/mcp` (`v4.4.1`):** Now **44 live Remote MCP tools** (still **0 email-sending tools**), enabling MCP clients to save standalone or reply Gmail drafts directly with zero upstream LLM calls.
 - **Multi-Key Pooling & Resilient Gemini Fallbacks (`v4.4.1`):** Pool up to **5 API keys per provider** (including **Append to existing saved keys** in Settings) + per-provider custom **Fallback models** + resilient Gemini defaults (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`).
 - **Monolith Decomposition (`v4.4.0`):** `src/edge/worker.ts` reduced **131 KB → 7.94 KB** (`agent-runner.ts`, `rpc-routes.ts`, `policies/authorization.ts`, `telemetry.ts`) and `src/ui/main.ts` reduced **193 KB → 39.3 KB** (`app-state.ts`, `ui-error.ts`, `agent-stream.ts`, `chat-view.ts`, `settings-view.ts`, `approval-controller.ts`).
@@ -111,12 +117,12 @@ Previously in **`v4.6.0`** (`versionCode 21`) & **`v4.5.0`**:
 | Capability | Status / Implementation |
 | :--- | :--- |
 | **True Upstream SSE Token Streaming** | Live token-by-token streaming across Gemini, Anthropic & OpenAI-compatible providers (`src/edge/ai-stream.ts`) with `AbortController` stop button and `round_reset` boundaries |
-| **Live Web Push VAPID Notifications** | Pure WebCrypto **RFC 8292 ES256 JWT + RFC 8291/8188 `aes128gcm`** delivery (`src/edge/push-send.ts`), `node scripts/generate-vapid.mjs`, `POST /api/push/test` (`10/hr`), automatic `404`/`410 Gone` pruning, routine-completion & daily digest cron alerts, **Send test alert** button, offline-safe SW **`orbitdesk-shell-v5`** *(Desktop & Mobile Chrome / iOS 16.4+ PWAs; not Android APK WebView)* |
-| **Verified HTTPS Android App Links (`v3.2.1`)** | `/.well-known/assetlinks.json`, `/oauth/android-callback` (`Cache-Control: no-store`, `Referrer-Policy: no-referrer` fallback handoff), build-time `ORBITDESK_APP_LINK_HOST`, alongside `orbitdesk://auth` custom-scheme fallback |
+| **Live Web Push VAPID Notifications** | Pure WebCrypto **RFC 8292 ES256 JWT + RFC 8291/8188 `aes128gcm`** delivery (`src/edge/push-send.ts`), `node scripts/generate-vapid.mjs`, `POST /api/push/test` (`10/hr`), automatic `404`/`410 Gone` pruning, routine-completion & daily digest cron alerts, **Send test alert** button, offline-safe SW **`workenvoy-shell-v6`** *(Desktop & Mobile Chrome / iOS 16.4+ PWAs; not Android APK WebView)* |
+| **Verified HTTPS Android App Links (`v3.2.1`)** | `/.well-known/assetlinks.json`, `/oauth/android-callback` (`Cache-Control: no-store`, `Referrer-Policy: no-referrer` fallback handoff), build-time `WORKENVOY_APP_LINK_HOST`, alongside `workenvoy://auth` custom-scheme fallback |
 | **6-Frequency Scheduled Routines** | `once`, `hourly`, `daily`, `weekdays`, `weekly`, and `monthly` schedules with IANA time zones, per-routine account scoping, draft-only safety, and cron push notifications (`src/edge/routines.ts`) |
 | **Atomic Weekly Paid Spend Cap** | Server-enforced atomic reservation & reconciliation in **INR (`₹`, default)** or **USD (`$`)** with configurable exchange rate, milestone notifications, and manual reset (`src/edge/ai-usage.ts`) |
 | **Dual-LLM Strict Quarantine Reader** | Opt-in (`strictQuarantineReader`) tool-less (`tools: []`) quarantine reader pass + boundary sanitization (`stripControlAndBoundaryMarkers`, `src/edge/agent/quarantine.ts`) defending against indirect prompt injection |
-| **6 Confirmation-Gated Write Tools** | Explicit `confirm_agent_action` cards gate `schedule_task_create`, `calendar_upsert_event_live`, `orbitdesk_create_doc`, `orbitdesk_append_sheet_row`, `orbitdesk_create_google_task`, and `orbitdesk_complete_google_task` |
+| **6 Confirmation-Gated Write Tools** | Explicit `confirm_agent_action` cards gate `schedule_task_create`, `calendar_upsert_event_live`, `workenvoy_create_doc`, `workenvoy_append_sheet_row`, `workenvoy_create_google_task`, and `workenvoy_complete_google_task` |
 | **11-Provider AES-256-GCM BYOK Vault** | Per-tenant encrypted vault (`tenant_secrets` w/ AAD), comma/newline multi-key pools for `429`/`503` failover, explicit Free vs. PAYG tier gate, SSRF-guarded custom HTTPS endpoints |
 | **On-Device Voice Dictation** | Continuous tap-to-toggle speech input with 10s silence auto-off and smart punctuation (uses browser/device `SpeechRecognition`, no raw audio uploaded to WorkEnvoy) |
 | **48-Tool OAuth 2.1 Remote MCP** | Streamable HTTP `/mcp` with RFC 9728/8414 discovery, RFC 7591 DCR, and mandatory PKCE S256 (zero `send_email` / `draft.send` tools) |
@@ -133,7 +139,7 @@ Web Push delivery is **fully live** on WorkEnvoy Edge (`v3.2.0+`, verified on `v
 - **Key Generation:** Run `node scripts/generate-vapid.mjs` and upload `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` via `wrangler secret put`.
 - **Endpoints & Limits:** `GET /api/push/status`, `POST`/`DELETE /api/push/subscribe` (first-party human auth only, SSRF-guarded, max 10 devices/tenant), and `POST /api/push/test` (rate-limited **10/hr**).
 - **Lifecycle & Alerts:** Automatic **`404` / `410 Gone`** subscription pruning, **Send test alert** button in Settings, scheduled routine-completion notifications, and daily digest cron alerts (pending drafts & deadlines due today).
-- **Offline-Safe Service Worker (`orbitdesk-shell-v5`):** Caches static app shell only (never `/api/*`, `/oauth/*`, or `/mcp`) and handles `push` and `notificationclick` events with strict same-origin path validation.
+- **Offline-Safe Service Worker (`workenvoy-shell-v6`):** Caches static app shell only (never `/api/*`, `/oauth/*`, or `/mcp`) and handles `push` and `notificationclick` events with strict same-origin path validation.
 
 > **Platform limitation:** Browser Web Push works on **Desktop browsers** (Chrome, Edge, Firefox) and **Mobile Chrome / iOS 16.4+ installed PWAs**. It does **not** work inside the **Android APK WebView** (use the installed PWA if you want push alerts on Android).
 
@@ -157,7 +163,7 @@ Everything happens in one focused conversation screen across Desktop Web, PWA, a
   - Un-submitted coursework renders an inline card with a **1-tap "Open Assignment to Turn In"** link (Google's Classroom API blocks third-party `turnIn` calls on teacher-created assignments).
 - **Direct Live Google Calendar Read & Write:**
   - `calendar_list_events_live` reads upcoming events across allowed accounts.
-  - `calendar_upsert_event_live` creates WorkEnvoy-tagged events (`orbitdesk: 'v1'`) and edits existing manually created events via `patchCalendarEventLiveAsync` (restricted to `writable === true` calendars, `If-Match: etag` conflict checks, no guests/conferencing/recurrence, preserving existing `extendedProperties`) — gated by an inline `confirm_agent_action` card unless explicitly opted in on a routine.
+  - `calendar_upsert_event_live` creates WorkEnvoy-tagged events (`workenvoy: 'v1'`) and edits existing manually created events via `patchCalendarEventLiveAsync` (restricted to `writable === true` calendars, `If-Match: etag` conflict checks, no guests/conferencing/recurrence, preserving existing `extendedProperties`) — gated by an inline `confirm_agent_action` card unless explicitly opted in on a routine.
 - **Universal 11-Provider BYOK AI + Multi-Key & Model Fallback:** Supports **Gemini**, **OpenAI**, **Anthropic (Claude)**, **Groq**, **OpenRouter**, **DeepSeek**, **Mistral**, **xAI (Grok)**, **Together AI**, **Fireworks AI**, and SSRF-guarded **Custom HTTPS** OpenAI-compatible endpoints—with comma-separated key pools (`*_API_KEYS`), `AI_FALLBACK_PROVIDERS` automatic `429` failover, Gemini 3 `thoughtSignature` preservation & `v1beta` tool-schema sanitization, and automatic Gemini `502`/`503` capacity fallback with sticky model reuse across multi-round tool calls.
 - **Collapsed Tool Action Traces:** Groups tool calls into a single calm disclosure pill (e.g., `2 actions · 1 pending · View details`, collapsed by default). Expanding reveals individual trace rows and arguments.
 - **Cloudflare Free-Tier Subrequest Budget:** Enforces `MAX_AGENT_SUBREQUESTS = 35` per agent turn (below Cloudflare's 50-subrequest free cap) with per-invocation token caching and parallel bounded multi-account merging.
@@ -197,7 +203,7 @@ Under **Schedule** (`routine.save` / `routine.runNow` / `routine.delete`), autom
 
 ## UI/UX & Screenshots
 
-WorkEnvoy **`v5.1.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
+WorkEnvoy **`v6.0.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
 
 ### Desktop Gallery (`1440×900` — Haven v4.0)
 
@@ -281,7 +287,7 @@ Moving the runtime from **Google Apps Script + Google Sheets** to **Cloudflare W
 | Worker startup time | N/A | **58 ms** (live Cloudflare deploy) |
 | `POST /api/rpc` `task.create` | ~1.5–3.5 s (lock + full sheet) | **1.63 ms** local (`d1-load 0.12 ms`, `app 0.44 ms`, `d1-flush 0.17 ms`)* |
 | `POST /api/rpc` `state.get` | ~1.0–2.5 s | **1.19 ms** local* |
-| `POST /mcp` `orbitdesk_list_tasks` | N/A | **0.42–0.70 ms** local* |
+| `POST /mcp` `workenvoy_list_tasks` | N/A | **0.42–0.70 ms** local* |
 | Multi-tenant isolation | Single owner only | Per-tenant SQLite PK + AES-256-GCM AAD |
 | Cost (self-hosted, unlimited users) | ₹0 | **₹0** (Cloudflare free tier + BYO GCP + free-tier AI keys) |
 
@@ -308,7 +314,7 @@ npm run mcp          # Local stdio MCP server (demo mode)
 
 **Zero-terminal 1-Click flow:**
 1. Click **Deploy to Cloudflare** above — Cloudflare reads the committed [`wrangler.jsonc`](wrangler.jsonc) + [`.dev.vars.example`](.dev.vars.example), automatically provisions your free D1 SQLite database, and applies `migrations/0001_init.sql`.
-2. WorkEnvoy automatically infers `ORBITDESK_BASE_URL` from your deployed Worker URL and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 on first boot (zero manual keygen required).
+2. WorkEnvoy automatically infers `WORKENVOY_BASE_URL` from your deployed Worker URL and auto-bootstraps its **AES-256-GCM encryption master key** and **ES256 Web Push VAPID keys** in D1 on first boot (zero manual keygen required).
 3. Open your new Worker URL — WorkEnvoy opens the guided **`/setup`** checklist page with your exact copy-paste **Google Redirect URI** (`https://<your-worker>.workers.dev/oauth/google/callback`) and step-by-step instructions to paste `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` into Cloudflare Secrets.
 4. **First sign-in claims ownership automatically** in `self_hosted` mode — zero `OWNER_EMAIL` editing needed; all subsequent Google accounts are fail-closed rejected.
 
@@ -316,8 +322,8 @@ npm run mcp          # Local stdio MCP server (demo mode)
 
 #### Running Both: Shared Beta (Option A) + Self-Hosted (Option B)
 
-The public GitHub repository ships with `ORBITDESK_MODE = "self_hosted"` in `wrangler.jsonc` so unlimited public users can 1-click self-host their own free instance. If you also want to host a **Shared Beta** for friends or teammates on your own deployed Worker:
-- Set `ORBITDESK_MODE = "beta_multi_tenant"` (and `MAX_BETA_TENANTS = "100"`) in your Worker's Cloudflare dashboard variables (or local `wrangler.toml`).
+The public GitHub repository ships with `WORKENVOY_MODE = "self_hosted"` in `wrangler.jsonc` so unlimited public users can 1-click self-host their own free instance. If you also want to host a **Shared Beta** for friends or teammates on your own deployed Worker:
+- Set `WORKENVOY_MODE = "beta_multi_tenant"` (and `MAX_BETA_TENANTS = "100"`) in your Worker's Cloudflare dashboard variables (or local `wrangler.toml`).
 - Keep **`OWNER_EMAIL`** set to your own Google email so **only you** use the Worker's `GEMINI_API_KEY` server default, while up to **100 beta users** get isolated D1 tenant data and plug in their own free BYOK key in **Settings → AI & Keys → Encrypted Vault**.
 
 **Interactive Guided Setup (`npm run setup`):**
@@ -331,10 +337,10 @@ npm run setup        # Interactive 6-step Cloudflare Workers + D1 setup (or --ch
 
 ```sh
 cp wrangler.template.toml wrangler.toml
-# Replace REPLACE_WITH_YOUR_D1_DATABASE_ID, ORBITDESK_BASE_URL, and OWNER_EMAIL
+# Replace REPLACE_WITH_YOUR_D1_DATABASE_ID, WORKENVOY_BASE_URL, and OWNER_EMAIL
 npx wrangler d1 create workenvoy-db
 npx wrangler d1 execute workenvoy-db --remote --file=migrations/0001_init.sql
-npx wrangler secret put ORBITDESK_MASTER_KEY
+npx wrangler secret put WORKENVOY_MASTER_KEY
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 
@@ -346,7 +352,7 @@ npx wrangler secret put VAPID_SUBJECT          # e.g. mailto:you@example.com
 
 # Optional: Android App Links verification (/.well-known/assetlinks.json + /oauth/android-callback)
 #   npx wrangler secret put ANDROID_APP_CERT_SHA256   # comma-separated uppercase XX:YY:... SHA-256 fingerprints
-#   Set GitHub Actions variable ORBITDESK_APP_LINK_HOST to your bare Worker hostname for APK builds
+#   Set GitHub Actions variable WORKENVOY_APP_LINK_HOST to your bare Worker hostname for APK builds
 
 # Optional: Zoho Mail OAuth (full parity: sync, Ask AI drafts, human-confirmed send, Remote MCP read/draft)
 #   npx wrangler secret put ZOHO_CLIENT_ID
@@ -366,7 +372,7 @@ Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both
 
 > **Tip for existing Gmail accounts:** Reconnect an existing Gmail account once from **Accounts** to grant `gmail.compose` so Chat-created drafts sync straight into Gmail's **Drafts** folder.
 >
-> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 5.1.0 25`.
+> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 6.0.0 26`.
 
 ### 3. Legacy Google Apps Script Deployment
 
@@ -378,8 +384,8 @@ See [docs/setup.md](docs/setup.md) and [Gate 5 live record](docs/gate5-record.md
 
 Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live `/mcp` URL (`https://<your-worker>.workers.dev/mcp` or `http://127.0.0.1:8787/mcp`). Full copy-paste configs are in [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md#connecting-remote-mcp-clients-mcp).
 
-- **Core tools (21):** `orbitdesk_workspace_summary`, `orbitdesk_list_accounts`, `orbitdesk_plan_connection`, `orbitdesk_list_tasks`, `orbitdesk_get_task`, `orbitdesk_create_task`, `orbitdesk_update_task`, `orbitdesk_complete_task`, `orbitdesk_categorize_task`, `orbitdesk_list_sources`, `orbitdesk_list_calendars`, `orbitdesk_add_to_calendar`, `orbitdesk_list_drafts`, `orbitdesk_create_reply_draft`, `orbitdesk_list_routes`, `orbitdesk_preview_route`, `orbitdesk_save_route`, `orbitdesk_list_activity`, `orbitdesk_sync_now`, `orbitdesk_run_agent`, `orbitdesk_update_settings`.
-- **Google Workspace tools (11):** `orbitdesk_list_google_tasklists`, `orbitdesk_list_google_tasks`, `orbitdesk_create_google_task`, `orbitdesk_complete_google_task`, `orbitdesk_search_drive`, `orbitdesk_read_doc`, `orbitdesk_create_doc`, `orbitdesk_read_sheet`, `orbitdesk_append_sheet_row`, `orbitdesk_search_contacts`, `orbitdesk_read_slides`.
+- **Core tools (21):** `workenvoy_workspace_summary`, `workenvoy_list_accounts`, `workenvoy_plan_connection`, `workenvoy_list_tasks`, `workenvoy_get_task`, `workenvoy_create_task`, `workenvoy_update_task`, `workenvoy_complete_task`, `workenvoy_categorize_task`, `workenvoy_list_sources`, `workenvoy_list_calendars`, `workenvoy_add_to_calendar`, `workenvoy_list_drafts`, `workenvoy_create_reply_draft`, `workenvoy_list_routes`, `workenvoy_preview_route`, `workenvoy_save_route`, `workenvoy_list_activity`, `workenvoy_sync_now`, `workenvoy_run_agent`, `workenvoy_update_settings`.
+- **Google Workspace tools (11):** `workenvoy_list_google_tasklists`, `workenvoy_list_google_tasks`, `workenvoy_create_google_task`, `workenvoy_complete_google_task`, `workenvoy_search_drive`, `workenvoy_read_doc`, `workenvoy_create_doc`, `workenvoy_read_sheet`, `workenvoy_append_sheet_row`, `workenvoy_search_contacts`, `workenvoy_read_slides`.
 - **Live parity tools (10):** `gmail_list_live`, `gmail_read_live`, `gmail_read_thread_live`, `gmail_read_attachment`, `gmail_create_draft`, `classroom_list_live`, `calendar_list_events_live`, `calendar_upsert_event_live`, `schedule_task_list`, `schedule_task_create`.
 - **Zoho Mail tools (3):** `zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft` (read & draft-only on `/mcp`).
 - **Microsoft / Outlook & M365 tools (3):** `outlook_list_messages_live`, `outlook_read_message_live`, `outlook_create_draft` (read & draft-only on `/mcp`).
@@ -391,13 +397,13 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 WorkEnvoy offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v5.1.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.1.0), `versionCode 25`):**
-   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.1.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
-   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`ORBITDESK_APP_LINK_HOST`**) alongside `orbitdesk://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
-   - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `ORBITDESK_KEYSTORE_PASSWORD`, `ORBITDESK_KEY_ALIAS`, `ORBITDESK_KEY_PASSWORD` (plus optional repository variable **`ORBITDESK_APP_LINK_HOST`** for verified App Links).
+1. **Android APK ([`v6.0.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v6.0.0), `versionCode 26`):**
+   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v6.0.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+   - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `WorkEnvoyNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`WORKENVOY_APP_LINK_HOST`**) alongside `workenvoy://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
+   - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `WORKENVOY_KEYSTORE_PASSWORD`, `WORKENVOY_KEY_ALIAS`, `WORKENVOY_KEY_PASSWORD` (plus optional repository variable **`WORKENVOY_APP_LINK_HOST`** for verified App Links).
    - *Note:* Web Push notifications are **not** supported inside the Android APK WebView — use the installed PWA for push alerts.
 2. **Installable PWA (Android Chrome & iOS 16.4+ Safari):**
-   - Open your deployed Cloudflare Worker URL on your phone and tap **Add to Home Screen / Install WorkEnvoy** — powered by `/manifest.webmanifest`, offline-safe **`orbitdesk-shell-v5`** `/sw.js` (with `push` & `notificationclick` handlers), and `/icon.svg`.
+   - Open your deployed Cloudflare Worker URL on your phone and tap **Add to Home Screen / Install WorkEnvoy** — powered by `/manifest.webmanifest`, offline-safe **`workenvoy-shell-v6`** `/sw.js` (with `push` & `notificationclick` handlers), and `/icon.svg`.
 
 ---
 
@@ -424,7 +430,7 @@ npm run test:browser # PASS — 13/13 specs, 72/72 Playwright tests (incl. 28/28
 | [SECURITY.md](SECURITY.md) | Threat model, data boundaries, honest Security Control Matrix, and audit disclosure |
 | [docs/rpc-reference.md](docs/rpc-reference.md) | Authoritative reference for all Edge & `AppService` RPC commands and companion HTTP/SSE routes |
 | [DESIGN.md](DESIGN.md) | Haven v4.0 design system tokens, WCAG contrast floor, and spatial architecture |
-| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v5.1.0` |
+| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v6.0.0` |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developer onboarding, local OAuth setup, test/a11y/Android/doc gates, and PR checklist |
 | [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) | ₹0 Cloudflare Workers + D1 setup, VAPID Web Push, Android App Links & MCP client configs |
 | [docs/user-guide.md](docs/user-guide.md) | Complete step-by-step end-user handbook (setup, 9 apps, AI agent, MCP, mobile, FAQ) |

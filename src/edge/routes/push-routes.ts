@@ -30,7 +30,7 @@ export async function handlePushStatusRoute(
   const auth = await resolveSessionAuth(request, env, nowFn());
   if (!auth) {
     return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to check push status.' } },
+      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with WorkEnvoy to check push status.' } },
       401
     );
   }
@@ -71,7 +71,7 @@ export async function handlePushTestRoute(
   const auth = await resolveSessionAuth(request, env, nowMs);
   if (!auth) {
     return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to send a test push.' } },
+      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with WorkEnvoy to send a test push.' } },
       401
     );
   }
@@ -116,10 +116,10 @@ export async function handlePushTestRoute(
     clock,
     env,
     {
-      title: 'OrbitDesk Push Active',
+      title: 'WorkEnvoy Push Active',
       body: 'Browser push alerts are configured and working on this device.',
       url: '/',
-      tag: 'orbitdesk-push-test',
+      tag: 'workenvoy-push-test',
       urgency: 'normal',
     },
     { fetchImpl: options.fetchImpl, now: nowFn }
@@ -146,7 +146,7 @@ export async function handlePushSubscribeRoute(
   const auth = await resolveSessionAuth(request, env, nowFn());
   if (!auth) {
     return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to enable push notifications.' } },
+      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with WorkEnvoy to enable push notifications.' } },
       401
     );
   }
@@ -217,7 +217,7 @@ export async function handlePushUnsubscribeRoute(
   const auth = await resolveSessionAuth(request, env, nowFn());
   if (!auth) {
     return jsonResp(
-      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with OrbitDesk to remove push subscriptions.' } },
+      { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in with WorkEnvoy to remove push subscriptions.' } },
       401
     );
   }

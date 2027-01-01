@@ -95,7 +95,7 @@ export function renderAdminPolicyDiagnostic(domain?: string): AdminPolicyDiagnos
     'Click Configure new app → OAuth App Name or Client ID.',
     `Paste your OAuth Client ID placeholder value (${WORKSPACE_CLIENT_ID_PLACEHOLDER}) — never enter your Client Secret here.`,
     'Select the app, assign the target organizational unit (or whole domain), and choose Trusted: Can access all Google services (or Limited to only the Workspace scopes you enabled).',
-    'Save the policy, wait 1–5 minutes for propagation, and retry signing in to OrbitDesk (or use a personal @gmail.com account instead).',
+    'Save the policy, wait 1–5 minutes for propagation, and retry signing in to WorkEnvoy (or use a personal @gmail.com account instead).',
   ];
 
   const stepsHtml = steps.map(step => `    <li>${escapeHtml(step)}</li>`).join('\n');
@@ -110,7 +110,7 @@ export function renderAdminPolicyDiagnostic(domain?: string): AdminPolicyDiagnos
   <ol style="margin:0 0 12px;padding-left:20px;font-size:13px;color:#4C6360;">
 ${stepsHtml}
   </ol>
-  <p style="margin:0;font-size:12px;color:#4C6360;">Tip: OrbitDesk never asks you to share your OAuth Client Secret with an administrator. Only the public Client ID is needed to allowlist the app.</p>
+  <p style="margin:0;font-size:12px;color:#4C6360;">Tip: WorkEnvoy never asks you to share your OAuth Client Secret with an administrator. Only the public Client ID is needed to allowlist the app.</p>
 </section>`;
 
   return {

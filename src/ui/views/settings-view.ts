@@ -351,7 +351,7 @@ async function handleDeleteAllData(ctx: SettingsViewContext): Promise<void> {
       credentials: 'same-origin',
       headers: buildEdgeAuthHeaders({
         'content-type': 'application/json',
-        'X-OrbitDesk-Confirm': 'DELETE',
+        'X-WorkEnvoy-Confirm': 'DELETE',
       }),
       body: JSON.stringify({ confirm: 'DELETE' }),
     });
@@ -989,7 +989,7 @@ export function renderSettingsView(host: HTMLElement, ctx: SettingsViewContext):
             const url = URL.createObjectURL(blob);
             const a = el('a');
             a.href = url;
-            a.download = `orbitdesk-${new Date().toISOString().slice(0, 10)}.json`;
+            a.download = `workenvoy-${new Date().toISOString().slice(0, 10)}.json`;
             a.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
           },

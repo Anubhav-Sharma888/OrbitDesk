@@ -8,8 +8,8 @@ import { demoState, now } from './fixtures';
 class DemoRpc {
  state=demoState(); commands:Command[]=[];
  private initialized=false;private context?:BrowserContext;
- async patch(patch:Partial<UiState>){Object.assign(this.state,patch);if(process.env.ORBITDESK_BASE_URL){const result=await this.context!.request.post('/__test/state',{data:patch});expect(result.ok()).toBe(true);}}
- async attach(context:BrowserContext){this.context=context;if(process.env.ORBITDESK_BASE_URL){
+ async patch(patch:Partial<UiState>){Object.assign(this.state,patch);if(process.env.WORKENVOY_BASE_URL){const result=await this.context!.request.post('/__test/state',{data:patch});expect(result.ok()).toBe(true);}}
+ async attach(context:BrowserContext){this.context=context;if(process.env.WORKENVOY_BASE_URL){
    if(!this.initialized){const response=await context.request.post('/__test/reset',{data:this.state});expect(response.ok()).toBe(true);this.initialized=true;}
    context.on('request',request=>{if(new URL(request.url()).pathname==='/api/rpc'&&request.method()==='POST')this.commands.push(request.postDataJSON() as Command)});return;
   }await context.route('**/api/rpc',async route=>{
@@ -102,7 +102,7 @@ test('replyConfirmationBindsExactSavedVersion',async({page,context})=>{
 
 // Item overrides persist through the backend: task.update accepts patch.override
 // (src/app/service.ts task.update schema) and state.get returns it after reload.
-// Without ORBITDESK_BASE_URL the route mock below mirrors that same contract.
+// Without WORKENVOY_BASE_URL the route mock below mirrors that same contract.
 test('itemOverrideRoundTrip',async({page,context})=>{
  const rpc=new DemoRpc();await rpc.attach(context);await page.goto('/');await open(page,'Tasks');
  await page.getByRole('button',{name:'Prepare circuits assignment',exact:true}).click();
@@ -131,7 +131,7 @@ test('importedDraftShowsReviewGate',async({page,context})=>{
 // AI rephrase proposals run in mock mode only: app.aiConfigured is derived server-side
 // from a restricted key, so the real demo backend keeps rephrase fail-closed (button disabled).
 test('rephraseShowsSuggestedWordingWithoutSaving',async({page,context})=>{
- test.skip(Boolean(process.env.ORBITDESK_BASE_URL),'Rephrase needs a configured AI key; the demo backend keeps AI fail-closed, so the button stays disabled there');
+ test.skip(Boolean(process.env.WORKENVOY_BASE_URL),'Rephrase needs a configured AI key; the demo backend keeps AI fail-closed, so the button stays disabled there');
  const rpc=new DemoRpc();rpc.state.app.aiConfigured=true;rpc.state.settings={...rpc.state.settings,aiEnabled:true,aiConsent:true};await rpc.attach(context);await page.goto('/');await open(page,'Replies');
  await page.getByLabel('Your reply content').fill('I can join on Friday.');await page.getByLabel('Draft body').fill('I can join on Friday.');
  await page.getByRole('button',{name:'Rephrase saved draft',exact:true}).click();

@@ -523,14 +523,14 @@ function renderMasterKeyRow(state: SetupStatusSnapshot['checks']['masterKey']): 
       badgeClass: 'pill pill-accent',
       badgeText: 'Auto-bootstrapped',
       description:
-        'A unique encryption master key was automatically generated on first boot. For optional defense-in-depth separation from D1, you can set your own via <code>wrangler secret put ORBITDESK_MASTER_KEY</code>.',
+        'A unique encryption master key was automatically generated on first boot. For optional defense-in-depth separation from D1, you can set your own via <code>wrangler secret put WORKENVOY_MASTER_KEY</code>.',
     };
   }
   return {
     badgeClass: 'pill pill-req',
     badgeText: 'Missing',
     description:
-      'Set <code>ORBITDESK_MASTER_KEY</code> via <code>wrangler secret put ORBITDESK_MASTER_KEY</code> or verify D1 bootstrap permissions.',
+      'Set <code>WORKENVOY_MASTER_KEY</code> via <code>wrangler secret put WORKENVOY_MASTER_KEY</code> or verify D1 bootstrap permissions.',
   };
 }
 
@@ -817,7 +817,7 @@ ${HAVEN_SETUP_FONTS}
           <pre class="code-block">wrangler secret put GOOGLE_CLIENT_ID
 wrangler secret put GOOGLE_CLIENT_SECRET</pre>
           <div class="callout-calm">
-            <p><strong>Defense-in-depth note:</strong> WorkEnvoy auto-bootstraps a unique AES-256-GCM master key in D1 on first run so 1-click deploys work immediately. Optionally run <code>wrangler secret put ORBITDESK_MASTER_KEY</code> anytime to move the master key into Cloudflare&rsquo;s encrypted secret store.</p>
+            <p><strong>Defense-in-depth note:</strong> WorkEnvoy auto-bootstraps a unique AES-256-GCM master key in D1 on first run so 1-click deploys work immediately. Optionally run <code>wrangler secret put WORKENVOY_MASTER_KEY</code> anytime to move the master key into Cloudflare&rsquo;s encrypted secret store.</p>
           </div>
         </div>
       </div>
@@ -836,7 +836,7 @@ wrangler secret put GOOGLE_CLIENT_SECRET</pre>
             <h3>Option B &mdash; Personal Self-Hosted</h3>
             <span class="pill${!isBeta ? ' pill-ok' : ''}">${!isBeta ? 'Active' : 'Default'}</span>
           </div>
-          <p><code>ORBITDESK_MODE = "self_hosted"</code> (default)</p>
+          <p><code>WORKENVOY_MODE = "self_hosted"</code> (default)</p>
           <p>The first person to sign in automatically claims ownership and locks the instance to that Google email forever. Zero extra configuration required.</p>
         </div>
 
@@ -845,8 +845,8 @@ wrangler secret put GOOGLE_CLIENT_SECRET</pre>
             <h3>Option A &mdash; Shared Beta Server</h3>
             <span class="pill${isBeta ? ' pill-ok' : ''}">${isBeta ? 'Active' : 'Up to 100 users'}</span>
           </div>
-          <p><code>ORBITDESK_MODE = "beta_multi_tenant"</code></p>
-          <p>Set <code>ORBITDESK_MODE = "beta_multi_tenant"</code> (and keep <code>OWNER_EMAIL</code> set to your email) to let up to 100 friends/users sign in with isolated D1 storage while protecting your <code>GEMINI_API_KEY</code> (other users bring their own free BYOK key).</p>
+          <p><code>WORKENVOY_MODE = "beta_multi_tenant"</code></p>
+          <p>Set <code>WORKENVOY_MODE = "beta_multi_tenant"</code> (and keep <code>OWNER_EMAIL</code> set to your email) to let up to 100 friends/users sign in with isolated D1 storage while protecting your <code>GEMINI_API_KEY</code> (other users bring their own free BYOK key).</p>
         </div>
       </div>
     </section>

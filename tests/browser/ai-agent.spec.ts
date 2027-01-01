@@ -220,7 +220,7 @@ async function openView(page: Page, view: string) {
 }
 
 test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock agent.run fixture for UI contract verification');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock agent.run fixture for UI contract verification');
   const rpc = new AgentMockRpc(true, 'live');
   rpc.state.drafts[0] = {
     ...rpc.state.drafts[0],
@@ -287,7 +287,7 @@ test('desktopChatStarterChipRunsAgentAndRendersTracesAndApprovalCard', async ({ 
 });
 
 test('mobileChatAgentRendersCleanlyWithoutOverflow', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock agent.run fixture for UI contract verification');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock agent.run fixture for UI contract verification');
   const rpc = new AgentMockRpc(true, 'demo');
   await rpc.attach(context);
 
@@ -307,7 +307,7 @@ test('mobileChatAgentRendersCleanlyWithoutOverflow', async ({ page, context }) =
 });
 
 test('unconfiguredLiveChatShowsByokSetupBannerAndJumpsToSettings', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic unconfigured live state fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic unconfigured live state fixture');
   const rpc = new AgentMockRpc(false, 'live');
   await rpc.attach(context);
 
@@ -321,7 +321,7 @@ test('unconfiguredLiveChatShowsByokSetupBannerAndJumpsToSettings', async ({ page
 });
 
 test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state to verify AI settings payload contract');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock state to verify AI settings payload contract');
   const rpc = new AgentMockRpc(true, 'live');
   await rpc.attach(context);
 
@@ -397,7 +397,7 @@ test('settingsByokAiCardSavesFieldsWithoutRawKeyInputOrCheckout', async ({ page,
 });
 
 test('mobileUniversalByokSettingsAndChatHeaderRenderWithoutOverflow', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for mobile 11-provider BYOK check');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock state for mobile 11-provider BYOK check');
   const rpc = new AgentMockRpc(true, 'live');
   rpc.state.app.ai = {
     ...rpc.state.app.ai!,
@@ -427,13 +427,13 @@ test('mobileUniversalByokSettingsAndChatHeaderRenderWithoutOverflow', async ({ p
 });
 
 test('unauthenticatedEdge401RendersSignInWithGoogleScreen', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic 401 RPC fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic 401 RPC fixture');
   await context.route('**/api/rpc', async route => {
     await route.fulfill({
       status: 401,
       json: {
         ok: false,
-        error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google at /oauth/login to open your OrbitDesk workspace.' },
+        error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google at /oauth/login to open your WorkEnvoy workspace.' },
       },
     });
   });
@@ -446,13 +446,13 @@ test('unauthenticatedEdge401RendersSignInWithGoogleScreen', async ({ page, conte
 });
 
 test('unauthenticatedNativeBridgeOnlyClearsStoredSession', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic 401 RPC fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic 401 RPC fixture');
   await context.route('**/api/rpc', async route => {
     await route.fulfill({
       status: 401,
       json: {
         ok: false,
-        error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google at /oauth/login to open your OrbitDesk workspace.' },
+        error: { code: 'UNAUTHENTICATED', message: 'Sign in with Google at /oauth/login to open your WorkEnvoy workspace.' },
       },
     });
   });
@@ -460,7 +460,7 @@ test('unauthenticatedNativeBridgeOnlyClearsStoredSession', async ({ page, contex
   // Case 1: No stored token -> clearSession must NOT be called (avoids reload loop on Android)
   await page.addInitScript(() => {
     (window as any).__clearCalls = 0;
-    (window as any).OrbitDeskNative = {
+    (window as any).WorkEnvoyNative = {
       isNative: () => true,
       getServerUrl: () => location.origin,
       getSessionToken: () => '',
@@ -478,7 +478,7 @@ test('unauthenticatedNativeBridgeOnlyClearsStoredSession', async ({ page, contex
   await page.addInitScript(() => {
     (window as any).__clearCalls = 0;
     (window as any).__token = 'stale-token';
-    (window as any).OrbitDeskNative = {
+    (window as any).WorkEnvoyNative = {
       isNative: () => true,
       getServerUrl: () => location.origin,
       getSessionToken: () => (window as any).__token,
@@ -494,7 +494,7 @@ test('unauthenticatedNativeBridgeOnlyClearsStoredSession', async ({ page, contex
 });
 
 test('settingsSavesTimeZoneWhenAiDisabledAndCustomModelEmpty', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic mock state for AI-off save validation');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic mock state for AI-off save validation');
   const rpc = new AgentMockRpc(false, 'live');
   await rpc.attach(context);
 
@@ -515,7 +515,7 @@ test('settingsSavesTimeZoneWhenAiDisabledAndCustomModelEmpty', async ({ page, co
 });
 
 test('unconfiguredLiveChatDisablesAgentButtonAndKeepsSaveMessagePrimary', async ({ page, context }) => {
-  test.skip(Boolean(process.env.ORBITDESK_BASE_URL), 'Uses deterministic unconfigured live state fixture');
+  test.skip(Boolean(process.env.WORKENVOY_BASE_URL), 'Uses deterministic unconfigured live state fixture');
   const rpc = new AgentMockRpc(false, 'live');
   await rpc.attach(context);
 

@@ -99,7 +99,7 @@ describe('readGmailThreadLiveAsync & gmail_read_thread_live', () => {
 
   it('registers gmail_read_thread_live alongside Outlook tools (48 total) with zero send tools, calm step label, and grounded briefing prompt', () => {
     expect(REMOTE_TOOLS.length).toBe(48);
-    expect(REMOTE_TOOLS.some(t => t.name === 'gmail_read_thread_live' && t.scope === 'orbitdesk:read')).toBe(true);
+    expect(REMOTE_TOOLS.some(t => t.name === 'gmail_read_thread_live' && t.scope === 'workenvoy:read')).toBe(true);
     expect(REMOTE_TOOLS.some(t => /send/i.test(t.name))).toBe(false);
     expect(getCalmStepLabel('gmail_read_thread_live')).toBe('Reading email thread...');
     expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('gmail_read_thread_live');

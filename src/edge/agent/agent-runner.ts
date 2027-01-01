@@ -471,7 +471,7 @@ export async function runEdgeAgentCommand(
   };
   const taskSvc = new TaskService(store, clock, ids);
   const routingSvc = new RoutingService(store, clock, ids);
-  const baseUrl = env.ORBITDESK_BASE_URL.replace(/\/+$/, '');
+  const baseUrl = env.WORKENVOY_BASE_URL.replace(/\/+$/, '');
   const nowFn = options.now ?? Date.now;
 
   let finalText = '';

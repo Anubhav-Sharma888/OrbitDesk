@@ -1,4 +1,4 @@
-// OrbitDesk OAuth 2.1 token, session, revocation, logout, and provider access-token helpers.
+// WorkEnvoy OAuth 2.1 token, session, revocation, logout, and provider access-token helpers.
 
 import { AppError, type ConnectionView } from '../../shared/contracts.js';
 import { EdgeD1Store } from '../d1-store.js';
@@ -192,7 +192,7 @@ export function unauthorizedMcpResponse(env: EdgeEnv, error?: string, descriptio
  const baseUrl = normalizedBaseUrl(env);
  const metadataUrl = `${baseUrl}/.well-known/oauth-protected-resource`;
  const parts = [
-  'Bearer realm="OrbitDesk"',
+  'Bearer realm="WorkEnvoy"',
   `resource_metadata="${metadataUrl}"`,
   `scope="${SUPPORTED_SCOPES.join(' ')}"`
  ];

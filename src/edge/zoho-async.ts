@@ -680,7 +680,7 @@ export async function createZohoDraftAsync(options: {
 }
 
 /**
- * Sends a Zoho Mail message ONLY after explicit human confirmation in OrbitDesk
+ * Sends a Zoho Mail message ONLY after explicit human confirmation in WorkEnvoy
  * (`executeConfirmedDraftSend` with `instruction === 'send'`, exact version & bodyHash,
  * and a durable `pending` lock). NEVER call from LLM tools, cron, or MCP endpoints.
  */

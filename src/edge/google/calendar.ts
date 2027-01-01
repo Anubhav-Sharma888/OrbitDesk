@@ -101,7 +101,7 @@ export async function upsertCalendarEventAsync(options: {
   throw new AppError('INVALID_EVENT', 'Unsupported managed event ID');
  }
  const ownership = options.event.extendedProperties?.private;
- if (!ownership || ownership.orbitdesk !== 'v1' || !ownership.taskId || !ownership.routeKey) {
+ if (!ownership || ownership.workenvoy !== 'v1' || !ownership.taskId || !ownership.routeKey) {
   throw new AppError('INVALID_EVENT', 'Managed event ownership is required');
  }
  if (
@@ -132,7 +132,7 @@ export async function upsertCalendarEventAsync(options: {
   end: { ...options.event.end },
   extendedProperties: {
    private: {
-    orbitdesk: 'v1',
+    workenvoy: 'v1',
     taskId: ownership.taskId,
     routeKey: ownership.routeKey,
     ...(ownership.sourceTimeUnspecified === 'true' ? { sourceTimeUnspecified: 'true' } : {})
