@@ -29,6 +29,7 @@ import { syncTenantAsync } from '../../src/edge/sync.js';
 import type { EdgeEnv } from '../../src/edge/types.js';
 import { handleEdgeRequest } from '../../src/edge/worker.js';
 import { handleRemoteMcp, REMOTE_TOOLS } from '../../src/mcp/remote.js';
+import { EDGE_AGENT_SYSTEM_PROMPT } from '../../src/edge/agent/prompt.js';
 import { AppError, type ConnectionView, type ReplyDraft } from '../../src/shared/contracts.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -659,5 +660,13 @@ describe('Microsoft Graph Mail/Calendar helpers, Sync, Confirmed Send, Disconnec
     });
     expect(drafted.draft.id).toBe('ms_draft_mcp_1');
     expect(sawSendMail).toBe(false);
+  });
+
+  it('includes strict request fidelity, one-draft, @WorkEnvoy mention routing, and self-reminder tone guardrails in system prompt', () => {
+    expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('STRICT REQUEST FIDELITY');
+    expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('NEVER invent extra drafts');
+    expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('@WorkEnvoy');
+    expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('@MENTION ROUTING');
+    expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('self-reminder');
   });
 });

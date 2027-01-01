@@ -50,6 +50,7 @@ import {
   formSubmitWithBusy,
 } from '../components/dom-helpers.js';
 import { appendMarkdownContent } from '../components/markdown.js';
+import { attachMentionPicker } from '../components/mention-picker.js';
 import { buildChatUsagePill as renderChatUsagePill, createUsageRingSvg } from '../components/usage-ring.js';
 import {
   VOICE_INACTIVITY_TIMEOUT_MS,
@@ -1025,12 +1026,23 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
     'Message',
     savedDraftText,
     2,
-    'Ask WorkEnvoy to summarize emails, route deadlines, or draft a reply…'
+    'Ask @WorkEnvoy to summarize emails, route deadlines, or draft a reply…'
   );
   text.input.required = true;
   text.input.dataset.focusKey = 'chat-composer-textarea';
   text.input.setAttribute('aria-label', 'Ask WorkEnvoy');
   const chatIdForDraft = draftKey;
+
+  attachMentionPicker({
+    textarea: text.input,
+    form,
+    getAccounts: () => ctx.state.accounts,
+    onInsert: nextValue => {
+      autoGrowComposer(text.input);
+      store.setComposerDraft(chatIdForDraft, nextValue);
+      syncComposerSendButtonInDom(ctx.isBrowserOnline);
+    },
+  });
 
   const triggerSubmit = () => {
     if (store.agent.running) {

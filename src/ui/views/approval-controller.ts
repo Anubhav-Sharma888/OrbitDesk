@@ -359,6 +359,20 @@ export function renderPendingActionCard(
 
   // confirm_send_draft
   const draft = ctx.state.drafts.find(d => d.id === action.draftId);
+  const conn = draft ? ctx.state.accounts.find(a => a.id === draft.connectionId) : undefined;
+  const prov = (conn?.provider ?? (draft?.connectionId.startsWith('m_') ? 'microsoft' : draft?.connectionId.startsWith('zoho') ? 'zoho' : 'google')).toLowerCase();
+  const providerLabel =
+    prov === 'microsoft' ? 'Outlook · M365' : prov === 'zoho' ? 'Zoho Mail' : 'Gmail';
+  const providerTone =
+    prov === 'microsoft' ? 'blue' : prov === 'zoho' ? 'iris' : 'teal';
+  const cardTitle =
+    prov === 'microsoft'
+      ? 'Outlook draft ready for review'
+      : prov === 'zoho'
+        ? 'Zoho draft ready for review'
+        : conn
+          ? 'Gmail draft ready for review'
+          : 'Email draft ready for review';
   const locked = Boolean(draft && ['sent', 'pending', 'unknown'].includes(draft.status));
   const statusLabel =
     draft?.status === 'sent'
@@ -379,11 +393,19 @@ export function renderPendingActionCard(
   add(
     headCopy,
     el('p', 'eyebrow amber', 'Human approval required'),
-    el('h4', 'approval-title', 'Reply draft ready for review')
+    el('h4', 'approval-title', cardTitle)
   );
   add(head, tile, headCopy, badge(statusLabel, statusTone));
 
   const meta = el('div', 'approval-meta');
+  if (conn) {
+    const fromRow = el('div', 'approval-row');
+    fromRow.dataset.testid = 'approval-from-row';
+    const fromVal = el('span', 'approval-val break approval-from-val');
+    add(fromVal, el('span', '', conn.email), badge(providerLabel, providerTone));
+    add(fromRow, el('span', 'approval-label', 'From'), fromVal);
+    meta.append(fromRow);
+  }
   const toRow = el('div', 'approval-row');
   add(
     toRow,

@@ -414,3 +414,37 @@ test('zohoConnectCardRegionsAndChipBadgeAcrossViewports', async ({ page, context
   await expect(msCard).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('mentionPickerOpensOnAtFiltersInsertsOnEnterAndFitsMobile', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?demo=1');
+  const composer = page.locator('textarea[data-focus-key="chat-composer-textarea"]');
+  await expect(composer).toBeVisible();
+
+  const picker = page.getByTestId('mention-picker');
+  await composer.click();
+  await composer.fill('@');
+  await expect(picker).toBeVisible();
+  await expect(picker).toContainText('@WorkEnvoy');
+  await expect(picker).toContainText('@Calendar');
+
+  // Filter and insert via Enter
+  await composer.fill('@work');
+  await expect(picker).toContainText('@WorkEnvoy');
+  await composer.press('Enter');
+  await expect(composer).toHaveValue('@WorkEnvoy ');
+  await expect(picker).toBeHidden();
+
+  // Filter Workspace app and close with Escape
+  await composer.fill('@WorkEnvoy @cal');
+  await expect(picker).toBeVisible();
+  await expect(picker).toContainText('@Calendar');
+  await composer.press('Escape');
+  await expect(picker).toBeHidden();
+
+  // Mobile 390x844 overflow check with picker open
+  await page.setViewportSize({ width: 390, height: 844 });
+  await composer.fill('@');
+  await expect(picker).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
