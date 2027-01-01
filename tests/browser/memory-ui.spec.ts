@@ -1,5 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 
+// Both tests share the demo server's in-memory workspace; run serially so
+// test 1's pause/resume toggle cannot race with test 2's draft.refine fact write.
+test.describe.configure({ mode: 'serial' });
+
 async function openMemorySettings(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
