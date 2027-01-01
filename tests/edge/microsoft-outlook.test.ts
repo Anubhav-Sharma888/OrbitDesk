@@ -191,6 +191,7 @@ describe('Microsoft / Outlook OAuth 2.0 routes & token lifecycle', () => {
     );
     const getResp = await handleMicrosoftLinkGet(getReq, new URL(getReq.url), env, FIXED_NOW);
     expect(getResp.status).toBe(200);
+    expect(getResp.headers.get('content-security-policy')).toContain('https://login.microsoftonline.com');
     const html = await getResp.text();
     const csrfMatch = /name="csrf_token"\s+value="([^"]+)"/.exec(html);
     expect(csrfMatch).not.toBeNull();
