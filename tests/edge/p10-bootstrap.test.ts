@@ -138,7 +138,7 @@ describe('P10 deployment templates & config hygiene', () => {
     const parsed = JSON.parse(stripJsoncComments(raw)) as Record<string, unknown>;
 
     expect(parsed.$schema).toBe('./node_modules/wrangler/config-schema.json');
-    expect(parsed.name).toBe('orbitdesk-edge');
+    expect(parsed.name).toBe('workenvoy');
     expect(parsed.main).toBe('dist/edge/worker.mjs');
     expect(parsed.compatibility_date).toBe('2026-04-01');
     expect(parsed.build).toEqual({ command: 'npm run build && npm run build:edge' });
@@ -146,7 +146,7 @@ describe('P10 deployment templates & config hygiene', () => {
     expect(parsed.d1_databases).toEqual([
       {
         binding: 'DB',
-        database_name: 'orbitdesk-db',
+        database_name: 'workenvoy-db',
         database_id: '00000000-0000-0000-0000-000000000000',
         migrations_dir: 'migrations',
       },

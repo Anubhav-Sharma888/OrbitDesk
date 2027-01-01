@@ -90,7 +90,7 @@ npm run build:edge
 
 npx wrangler login
 cp wrangler.template.toml wrangler.toml
-npx wrangler d1 create orbitdesk-db
+npx wrangler d1 create workenvoy-db
 ```
 
 Copy the returned `database_id` into your local `wrangler.toml` (gitignored, created from [`wrangler.template.toml`](../wrangler.template.toml)) under `[[d1_databases]]` — never commit real database IDs or secrets.
@@ -98,7 +98,7 @@ Copy the returned `database_id` into your local `wrangler.toml` (gitignored, cre
 Apply the schema:
 
 ```sh
-npx wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql
+npx wrangler d1 execute workenvoy-db --remote --file=migrations/0001_init.sql
 ```
 
 ### 3. Configure Google Cloud OAuth 2.0 Web Client

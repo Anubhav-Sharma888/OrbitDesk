@@ -332,8 +332,8 @@ npm run setup        # Interactive 6-step Cloudflare Workers + D1 setup (or --ch
 ```sh
 cp wrangler.template.toml wrangler.toml
 # Replace REPLACE_WITH_YOUR_D1_DATABASE_ID, ORBITDESK_BASE_URL, and OWNER_EMAIL
-npx wrangler d1 create orbitdesk-db
-npx wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql
+npx wrangler d1 create workenvoy-db
+npx wrangler d1 execute workenvoy-db --remote --file=migrations/0001_init.sql
 npx wrangler secret put ORBITDESK_MASTER_KEY
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET

@@ -68,7 +68,7 @@ describe('wrangler.template.toml', () => {
   it('contains required public placeholders and zero real IDs or secrets', () => {
     const toml = readFileSync(WRANGLER_TEMPLATE, 'utf8');
 
-    expect(toml).toContain('name = "orbitdesk-edge"');
+    expect(toml).toContain('name = "workenvoy"');
     expect(toml).toContain('database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"');
     expect(toml).toContain('crons = ["*/10 * * * *"]');
     expect(toml).toContain('[vars]');
@@ -80,6 +80,8 @@ describe('wrangler.template.toml', () => {
     expect(toml).toContain('# ANDROID_APP_CERT_SHA256 =');
     expect(toml).toContain('wrangler secret put ZOHO_CLIENT_ID');
     expect(toml).toContain('wrangler secret put ZOHO_CLIENT_SECRET');
+    expect(toml).toContain('wrangler secret put MICROSOFT_CLIENT_ID');
+    expect(toml).toContain('wrangler secret put MICROSOFT_CLIENT_SECRET');
 
     // No real UUID database IDs anywhere
     expect(toml).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);

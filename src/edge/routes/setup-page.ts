@@ -812,7 +812,7 @@ ${HAVEN_SETUP_FONTS}
             <span class="step-title"><span class="step-num">4</span>Save Secrets to Cloudflare</span>
             <span class="pill">Dashboard or CLI</span>
           </div>
-          <p><strong>Option 1 &mdash; Cloudflare Dashboard:</strong> Open <em>Workers &amp; Pages &rarr; orbitdesk-edge &rarr; Settings &rarr; Variables and Secrets</em> and add <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> as encrypted secrets.</p>
+          <p><strong>Option 1 &mdash; Cloudflare Dashboard:</strong> Open <em>Workers &amp; Pages &rarr; workenvoy &rarr; Settings &rarr; Variables and Secrets</em> and add <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> as encrypted secrets.</p>
           <p><strong>Option 2 &mdash; Wrangler CLI:</strong></p>
           <pre class="code-block">wrangler secret put GOOGLE_CLIENT_ID
 wrangler secret put GOOGLE_CLIENT_SECRET</pre>

@@ -24,7 +24,7 @@ const ALLOWED_MODES = new Set(['self_hosted', 'beta_multi_tenant']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_INLINE_RE = /\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 
-export const DEFAULT_DRY_RUN_WORKER_URL = 'https://orbitdesk-edge.<your-subdomain>.workers.dev';
+export const DEFAULT_DRY_RUN_WORKER_URL = 'https://workenvoy.<your-subdomain>.workers.dev';
 export const REDACTED_D1_DATABASE_ID = 'REDACTED_D1_DATABASE_ID_PREVIEW';
 
 /**
@@ -342,7 +342,7 @@ function extractFromJsonCandidate(parsed) {
       databaseName:
         typeof candidateName === 'string' && candidateName.trim()
           ? candidateName.trim()
-          : 'orbitdesk-db',
+          : 'workenvoy-db',
     };
   }
 
@@ -403,7 +403,7 @@ export function parseD1CreateOutput(output) {
   if (idMatch) {
     return {
       databaseId: idMatch[1],
-      databaseName: nameMatch ? nameMatch[1].trim() : 'orbitdesk-db',
+      databaseName: nameMatch ? nameMatch[1].trim() : 'workenvoy-db',
     };
   }
 
@@ -413,7 +413,7 @@ export function parseD1CreateOutput(output) {
     if (uuidMatch) {
       return {
         databaseId: uuidMatch[1],
-        databaseName: nameMatch ? nameMatch[1].trim() : 'orbitdesk-db',
+        databaseName: nameMatch ? nameMatch[1].trim() : 'workenvoy-db',
       };
     }
   }
@@ -425,7 +425,7 @@ export function parseD1CreateOutput(output) {
  * Builds the concise copy-paste Google Cloud Console OAuth 2.0 Web Client checklist
  * aligned with OrbitDesk Edge (`docs/deploy-cloudflare-free.md` and `src/edge/oauth21.ts`).
  *
- * @param {string} workerUrl Deployed Worker origin (e.g. `https://orbitdesk-edge.alice.workers.dev`)
+ * @param {string} workerUrl Deployed Worker origin (e.g. `https://workenvoy.alice.workers.dev`)
  * @returns {string}
  */
 export function buildGcpChecklist(workerUrl) {
@@ -655,8 +655,8 @@ export function runDryRun({
   const plan = [
     `[dry-run] OrbitDesk Edge 6-Step Self-Host Setup Plan (v${version})`,
     '  1. Preflight check: verify Node.js >= 24 and Cloudflare auth (`wrangler whoami`, auto-detecting `workers.dev` subdomain when available).',
-    '  2. D1 database & config: run `wrangler d1 create orbitdesk-db` (or use existing database_id) and render `wrangler.toml` from `wrangler.template.toml` (OWNER_EMAIL and optional GEMINI_FREE_PLAN_CONFIRMED live in `[vars]`, never duplicated as secrets; refuses to overwrite existing `wrangler.toml` without confirmation; supports placeholder URL until first deploy).',
-    '  3. Apply SQL schema: run `wrangler d1 execute orbitdesk-db --remote --file=migrations/0001_init.sql`.',
+    '  2. D1 database & config: run `wrangler d1 create workenvoy-db` (or use existing database_id) and render `wrangler.toml` from `wrangler.template.toml` (OWNER_EMAIL and optional GEMINI_FREE_PLAN_CONFIRMED live in `[vars]`, never duplicated as secrets; refuses to overwrite existing `wrangler.toml` without confirmation; supports placeholder URL until first deploy).',
+    '  3. Apply SQL schema: run `wrangler d1 execute workenvoy-db --remote --file=migrations/0001_init.sql`.',
     '  4. Master encryption key: auto-generate 32-byte base64url `ORBITDESK_MASTER_KEY` and pipe via stdin to `wrangler secret put ORBITDESK_MASTER_KEY` (value is NEVER printed).',
     `  5. Google OAuth, optional VAPID & secrets: print Google Cloud Console checklist (${normalizedOrigin}/oauth/google/callback, 9 Workspace APIs + optional Zoho callback) and run \`wrangler secret put\` for GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, optional GEMINI_API_KEY, and optional Web Push VAPID keys (auto-generated ES256 VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT piped via stdin; private key is NEVER printed). Note: OWNER_EMAIL and GEMINI_FREE_PLAN_CONFIRMED are configured in wrangler.toml [vars], NOT as secrets.`,
     `  6. Build, deploy & verify: run \`npm run build:edge\`, \`wrangler deploy --config wrangler.toml\` (or \`npm run deploy\`), and verify \`GET ${normalizedOrigin}/api/health\` (if using a placeholder URL, deploy first, copy the real workers.dev URL into ORBITDESK_BASE_URL + GCP Redirect URI, and re-deploy).`,
@@ -740,7 +740,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
     }
     const detectedSubdomain = parseWorkersSubdomain(`${whoami.stdout || ''}\n${whoami.stderr || ''}`);
     const suggestedWorkerUrl = detectedSubdomain
-      ? `https://orbitdesk-edge.${detectedSubdomain}.workers.dev`
+      ? `https://workenvoy.${detectedSubdomain}.workers.dev`
       : null;
     process.stdout.write(
       suggestedWorkerUrl
@@ -772,7 +772,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
         workerOrigin = DEFAULT_DRY_RUN_WORKER_URL;
         deferredWorkerUrl = true;
         process.stdout.write(
-          'Using placeholder ORBITDESK_BASE_URL for now. Post-deploy steps: run `npm run deploy` (`npx wrangler deploy --config wrangler.toml`) first -> copy your real `https://orbitdesk-edge.<subdomain>.workers.dev` URL -> update ORBITDESK_BASE_URL in wrangler.toml and Google Cloud Redirect URI -> re-deploy.\n'
+          'Using placeholder ORBITDESK_BASE_URL for now. Post-deploy steps: run `npm run deploy` (`npx wrangler deploy --config wrangler.toml`) first -> copy your real `https://workenvoy.<subdomain>.workers.dev` URL -> update ORBITDESK_BASE_URL in wrangler.toml and Google Cloud Redirect URI -> re-deploy.\n'
         );
       }
     } else {
@@ -791,15 +791,15 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
 
     const createNewD1 = await promptYesNo(
       rl,
-      'Create a new Cloudflare D1 database (`orbitdesk-db`) now?',
+      'Create a new Cloudflare D1 database (`workenvoy-db`) now?',
       true
     );
 
     let databaseId = '';
-    let databaseName = 'orbitdesk-db';
+    let databaseName = 'workenvoy-db';
     if (createNewD1) {
-      process.stdout.write('Running `wrangler d1 create orbitdesk-db`...\n');
-      const d1Create = runWrangler(wranglerCmd, ['d1', 'create', 'orbitdesk-db'], { repoRoot });
+      process.stdout.write('Running `wrangler d1 create workenvoy-db`...\n');
+      const d1Create = runWrangler(wranglerCmd, ['d1', 'create', 'workenvoy-db'], { repoRoot });
       const combined = `${d1Create.stdout || ''}\n${d1Create.stderr || ''}`;
       if (d1Create.error || d1Create.status !== 0) {
         process.stderr.write('Failed to create D1 database via Wrangler.\n');
@@ -1006,7 +1006,7 @@ async function runInteractiveSetup(repoRoot = DEFAULT_REPO_ROOT) {
     if (deferredWorkerUrl) {
       process.stdout.write('\n[Post-deploy action required]\n');
       process.stdout.write(
-        '1. Copy the deployed `https://orbitdesk-edge.<subdomain>.workers.dev` URL printed by `wrangler deploy --config wrangler.toml` above.\n'
+        '1. Copy the deployed `https://workenvoy.<subdomain>.workers.dev` URL printed by `wrangler deploy --config wrangler.toml` above.\n'
       );
       process.stdout.write('2. Update `ORBITDESK_BASE_URL` in `wrangler.toml` with that exact HTTPS origin.\n');
       process.stdout.write(

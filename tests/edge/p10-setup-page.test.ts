@@ -135,7 +135,7 @@ describe('p10-setup-page: renderGuidedSetupHtml', () => {
 
     // Cloudflare Dashboard & CLI instructions
     expect(html).toContain('Workers &amp; Pages');
-    expect(html).toContain('orbitdesk-edge');
+    expect(html).toContain('workenvoy');
     expect(html).toContain('Variables and Secrets');
     expect(html).toContain('wrangler secret put GOOGLE_CLIENT_ID');
     expect(html).toContain('wrangler secret put GOOGLE_CLIENT_SECRET');

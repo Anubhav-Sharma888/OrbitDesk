@@ -1,9 +1,9 @@
 {
-  // OrbitDesk Edge — Official Cloudflare 1-Click Deploy Configuration
+  // WorkEnvoy Edge — Official Cloudflare 1-Click Deploy Configuration
   // Zero real database IDs, personal emails, or secrets belong in this file.
   // Set sensitive values as Workers Secrets (or via the Cloudflare Deploy UI).
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "orbitdesk-edge",
+  "name": "workenvoy",
   "main": "dist/edge/worker.mjs",
   "compatibility_date": "2026-04-01",
   "build": {
@@ -15,7 +15,7 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "orbitdesk-db",
+      "database_name": "workenvoy-db",
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
