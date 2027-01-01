@@ -442,7 +442,9 @@
   .prop-copy-btn,
   .memory-scope-pill,
   .memory-md-summary,
-  .memory-fact-del {
+  .memory-fact-del,
+  .draft-refine-chip,
+  .memory-learn-voice-btn {
     min-height: 44px;
   }
   .check {

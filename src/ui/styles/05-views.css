@@ -1888,3 +1888,52 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* v5.0.0 — 1-Click Learn My Voice & 1-Tap Draft Refinement Chips */
+.memory-learn-voice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-default);
+  border: 1px solid var(--primary-line);
+  background: var(--primary-soft);
+}
+.draft-refine-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.draft-refine-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-low);
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, transform 100ms var(--ease);
+}
+.draft-refine-chip:hover:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary);
+}
+.draft-refine-chip:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.draft-refine-chip:disabled {
+  background: var(--surface-low);
+  color: var(--subtle);
+  border-style: dashed;
+  opacity: 0.68;
+  cursor: not-allowed;
+}

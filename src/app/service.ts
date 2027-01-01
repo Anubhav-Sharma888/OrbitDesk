@@ -14,7 +14,7 @@ import {DEFAULT_GEMINI_MODEL} from '../ai/gemini.js';
 import {OrbitDeskAgent,extractActionableItems,scrubSecrets,type AgentRunResult} from '../ai/agent.js';
 import {AiProposalService} from '../ai/proposals.js';
 import {sourceKey} from '../tasks/correlate.js';
-import {addMemoryFact,buildMemoryState,clearAllMemory,clearMemoryProfile,deleteMemoryFact,normalizeMemoryScope,saveMemoryProfile} from '../shared/memory.js';
+import {addMemoryFact,buildMemoryState,clearAllMemory,clearMemoryProfile,deleteMemoryFact,mergeAutoProfilePatch,normalizeMemoryScope,recordDraftRefinePreference,saveMemoryProfile,type DraftRefineStyle} from '../shared/memory.js';
 import type {OAuthBroker} from '../accounts/oauth.js';
 import type {CalendarPort} from '../providers/google-calendar.js';
 
@@ -124,7 +124,9 @@ const commandSchemas:Record<string,z.ZodType>={
  'memory.profile.clear':z.object({scope:z.string().max(150)}).strict(),
  'memory.fact.add':z.object({scope:z.string().max(150).optional(),fact:z.string().min(1).max(300),tags:z.union([z.array(z.string().max(40)).max(12),z.string().max(300)]).optional()}).strict(),
  'memory.fact.delete':z.object({id:recordId}).strict(),
- 'memory.clear_all':z.object({confirm:z.boolean()}).strict()
+ 'memory.clear_all':z.object({confirm:z.boolean()}).strict(),
+ 'memory.voice.learn':z.object({scope:z.string().min(1).max(150)}).strict(),
+ 'draft.refine':z.object({id:recordId,version:z.number().int().positive(),style:z.enum(['shorter','formal','warmer','bullets'])}).strict()
 };
 const labels:Record<string,string>={
  'rpc':'Request','state.get':'Workspace opened','sync.now':'Manual sync','scheduledSync':'Scheduled import',
@@ -134,7 +136,7 @@ const labels:Record<string,string>={
  'account.connect':'Google authorization started','account.pause':'Account pause changed','account.disconnect':'Account disconnected',
  'route.save':'Routing rule saved','route.preview':'Route previewed','settings.save':'Settings saved',
  'export.create':'Workspace exported','import.preview':'Import preview created','import.apply':'Reviewed import applied',
- 'memory.toggle':'Memory preference updated','memory.profile.save':'Memory profile saved','memory.profile.clear':'Memory profile cleared','memory.fact.add':'Memory fact saved','memory.fact.delete':'Memory fact deleted','memory.clear_all':'Personal memory cleared'
+ 'memory.toggle':'Memory preference updated','memory.profile.save':'Memory profile saved','memory.profile.clear':'Memory profile cleared','memory.fact.add':'Memory fact saved','memory.fact.delete':'Memory fact deleted','memory.clear_all':'Personal memory cleared','memory.voice.learn':'Writing voice learned from Sent mail','draft.refine':'Draft refined'
 };
 // Policy/validation/conflict rejections are 'blocked'; everything else is an operational 'error'.
 const blockedCodes=new Set(['UNAUTHORIZED','INVALID_INPUT','INVALID_RECORD','INVALID_SOURCE','INVALID_DUE','INVALID_ROUTE','INVALID_IMPORT','INVALID_CAPABILITY','INVALID_EMAIL','INVALID_WORKFLOW','INVALID_CALLBACK','INVALID_HEADER','INVALID_CURSOR','NOT_FOUND','VERSION_CONFLICT','REMOTE_CONFLICT','DRAFT_LOCKED','SEND_INSTRUCTION_REQUIRED','USER_CONTENT_REQUIRED','REVIEW_REQUIRED','IDEMPOTENCY_CONFLICT','REQUEST_CONFLICT','STALE_PREVIEW','OFFICIAL_DUE_READ_ONLY','WRONG_IDENTITY','ACCOUNT_MISMATCH','WRONG_CALLBACK','STALE_CALLBACK','EXPIRED_CALLBACK','MANUAL_CONNECTION_REQUIRED','NO_CONNECTION','MISSING_PERMISSION','LINK_LIMIT','EXPORT_LIMIT','IMPORT_LIMIT','SYNC_CONTRACT','INVALID_BUDGET','UNKNOWN_COMMAND','AI_DISABLED','AI_UNCONFIGURED','AI_RATE_LIMITED','CALENDAR_UNWRITABLE']);
@@ -352,6 +354,39 @@ export class AppService {
     if(p.confirm!==true)throw new AppError('CONFIRMATION_REQUIRED','Explicit confirmation is required to clear all memory.');
     const cleared=clearAllMemory(this.deps.store);
     return {value:cleared,activity:activity('Cleared all personal memory')};
+   }
+   case 'memory.voice.learn':{
+    const scope=normalizeMemoryScope(p.scope);
+    if(scope==='global')throw new AppError('INVALID_INPUT','Select a connected account to learn voice from Sent emails.');
+    const profile=mergeAutoProfilePatch(
+     this.deps.store,
+     scope,
+     {writingVoice:'Clear, direct, and polite. Opens with "Hi," and closes with "Best regards," (sample).',preferences:['Keep replies focused on next steps (sample)']},
+     this.deps.clock,
+     scope
+    );
+    addMemoryFact(this.deps.store,{scope,fact:'Learned concise, polite cadence from recent Sent emails (sample).',tags:['voice','sent'],source:'draft_edit'},this.deps.clock,this.deps.ids);
+    return {value:{learned:true,samplesAnalyzed:5,profile,factsAdded:1,modelUsed:'demo'},activity:activity('Analyzed 5 Sent email(s) (sample)')};
+   }
+   case 'draft.refine':{
+    const draft=this.drafts.get(p.id as string);
+    if(draft.version!==p.version)throw new AppError('VERSION_CONFLICT','This item changed on another device');
+    if(['pending','unknown','sent'].includes(draft.status))throw new AppError('DRAFT_LOCKED','This reply has been submitted; create a new draft');
+    if(draft.importedUnreviewed)throw new AppError('REVIEW_REQUIRED','Review this imported draft before refining.');
+    const style=p.style as DraftRefineStyle;
+    const base=(draft.body.trim()||draft.userContent.trim());
+    if(!base)throw new AppError('CONTENT_REQUIRED','Add draft text before refining.');
+    const sentences=base.split(/(?<=[.!?])\s+/).filter(Boolean);
+    let refined=base;
+    if(style==='shorter')refined=sentences.slice(0,2).join(' ')||base.slice(0,140);
+    else if(style==='formal')refined='Dear recipient,\n\n'+base.replace(/\bHi\b|\bHey\b/gi,'Hello')+'\n\nBest regards,';
+    else if(style==='warmer')refined='Hi there — thanks so much!\n\n'+base+'\n\nWarmly,';
+    else if(style==='bullets')refined='Hi,\n\n'+sentences.map(s=>'- '+s.trim()).join('\n')+'\n\nThanks!';
+    const updated:ReplyDraft={...draft,body:refined.slice(0,16000),rephrased:true,version:draft.version+1,updatedAt:this.deps.clock.iso()};
+    this.deps.store.put('drafts',draft.id,updated,draft.version);
+    const settings=this.readSettings();
+    if(settings.memoryEnabled!==false)recordDraftRefinePreference(this.deps.store,draft.connectionId,style,this.deps.clock,this.deps.ids);
+    return {value:updated,activity:activity('Refined draft ('+style+')')};
    }
    default:throw new AppError('UNKNOWN_COMMAND','This command is not supported');
   }

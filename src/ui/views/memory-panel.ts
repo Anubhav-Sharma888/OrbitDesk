@@ -320,6 +320,56 @@ export function renderMemoryPanel(host: HTMLElement, ctx: MemoryPanelContext): v
   budgetPill.dataset.testid = 'memory-profile-budget';
   add(profileHead, profileTitleWrap, budgetPill);
 
+  let learnVoiceRow: HTMLElement | null = null;
+  if (activeScope !== 'global') {
+    const activeAccount = s.accounts.find(a => a.id === activeScope);
+    const isZoho = activeAccount?.provider === 'zoho';
+    const hasMailRead = Boolean(activeAccount?.capabilities.includes('mail.read'));
+    const canLearnVoice = Boolean(
+      activeAccount &&
+      activeAccount.status !== 'disconnected' &&
+      !activeAccount.paused &&
+      !isZoho &&
+      hasMailRead
+    );
+    const learnVoiceBtn = btn(
+      '',
+      () => {
+        void ctx.perform(
+          'memory.voice.learn',
+          { scope: activeScope },
+          undefined,
+          'Analyzed recent Sent emails and updated your writing voice.'
+        );
+      },
+      'button secondary compact memory-learn-voice-btn',
+      undefined,
+      false
+    );
+    learnVoiceBtn.dataset.testid = 'memory-learn-voice';
+    learnVoiceBtn.disabled = !canLearnVoice;
+    if (!canLearnVoice) {
+      learnVoiceBtn.title = isZoho
+        ? '1-click Sent mail analysis currently supports Gmail accounts.'
+        : !hasMailRead
+          ? 'Grant mail.read permission to analyze Sent emails.'
+          : 'Connect and resume this account to analyze Sent emails.';
+    }
+    add(learnVoiceBtn, icon('spark', 14), el('span', '', 'Learn from last 5 Sent emails'));
+    learnVoiceRow = el('div', 'memory-learn-voice-row');
+    add(
+      learnVoiceRow,
+      learnVoiceBtn,
+      el(
+        'span',
+        'xs muted',
+        isZoho
+          ? 'Zoho voice profiles can be edited directly below.'
+          : 'Reads only your own authored Sent text (strips quoted replies) in 1 lightweight call.'
+      )
+    );
+  }
+
   const form = el('form', 'form-stack');
   const identityField = field(
     'Role / Identity',
@@ -447,7 +497,11 @@ export function renderMemoryPanel(host: HTMLElement, ctx: MemoryPanelContext): v
 
   add(profileActions, saveBtn, resetScopeBtn);
   add(form, identityField.wrap, voiceField.wrap, twoCol, prefsField.wrap, notesField.wrap, previewDetails, profileActions);
-  add(profileCard, profileHead, form);
+  if (learnVoiceRow) {
+    add(profileCard, profileHead, learnVoiceRow, form);
+  } else {
+    add(profileCard, profileHead, form);
+  }
   host.append(profileCard);
 
   // 4) Tier 2 — Recalled Facts Ledger

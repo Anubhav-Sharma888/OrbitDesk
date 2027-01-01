@@ -645,3 +645,66 @@ export function shouldExtractFromUserText(text: string): boolean {
   if (trimmed.length < 20) return false;
   return MEMORY_CUE_RE.test(trimmed);
 }
+
+export type DraftRefineStyle = 'shorter' | 'formal' | 'warmer' | 'bullets';
+
+export const DRAFT_REFINE_STYLES: readonly DraftRefineStyle[] = [
+  'shorter',
+  'formal',
+  'warmer',
+  'bullets',
+];
+
+const DRAFT_REFINE_PREFERENCE_FACTS: Record<DraftRefineStyle, { fact: string; tags: string[] }> = {
+  shorter: { fact: 'Prefers shorter, concise email drafts.', tags: ['style', 'concise'] },
+  formal: { fact: 'Prefers a more formal tone in email drafts.', tags: ['style', 'formal'] },
+  warmer: { fact: 'Prefers a warmer, friendlier tone in email drafts.', tags: ['style', 'warm'] },
+  bullets: { fact: 'Prefers scannable bullet points in email drafts.', tags: ['style', 'bullets'] },
+};
+
+/**
+ * Strips quoted reply blocks, "On ... wrote:" headers, Outlook/Gmail forwarded
+ * dividers, and signature blocks so voice learning ONLY inspects text authored
+ * directly by the signed-in user (never untrusted inbound emails).
+ */
+export function stripQuotedEmailReply(rawBody: string): string {
+  if (!rawBody) return '';
+  const lines = rawBody.replace(/\r\n?/g, '\n').split('\n');
+  const kept: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^>/.test(trimmed)) continue;
+    if (/^On\s+.+\s+wrote:\s*$/i.test(trimmed)) break;
+    if (/^-{2,}\s*(Original Message|Forwarded message)\s*-{2,}$/i.test(trimmed)) break;
+    if (/^_{5,}$/.test(trimmed)) break;
+    if (trimmed === '--' || trimmed === '-- ') break;
+    if (/^From:\s+.+@/i.test(trimmed) && kept.length > 0) break;
+    if (/^Sent from my\s+/i.test(trimmed)) break;
+    kept.push(line);
+  }
+  return kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function recordDraftRefinePreference(
+  store: RecordStore,
+  connectionId: string,
+  style: DraftRefineStyle,
+  clock: Clock,
+  ids: Ids
+): MemoryFact {
+  const pref = DRAFT_REFINE_PREFERENCE_FACTS[style];
+  return addMemoryFact(
+    store,
+    {
+      scope: connectionId,
+      fact: pref.fact,
+      tags: pref.tags,
+      source: 'draft_edit',
+    },
+    clock,
+    ids
+  );
+}

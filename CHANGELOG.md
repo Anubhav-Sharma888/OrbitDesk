@@ -1,10 +1,27 @@
 # Changelog
 
-All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v4.8.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v5.0.0`.
 
 ---
 
-## [4.8.0] — Quota-Smart AI, Thread Reading & Grounded Prompt Craft (Android `versionCode 23`)
+## [5.0.0] — 1-Click "Learn My Voice" & 1-Tap Draft Refinement Chips (Android `versionCode 24`)
+
+### Added
+- **1-Click "Learn from last 5 Sent emails" (`memory.voice.learn`):**
+  - Added per-account button in **Settings → Memory** (`src/ui/views/memory-panel.ts`) using existing `mail.read` permission (no OAuth re-consent required).
+  - Reads up to the last 5 `in:sent` Gmail messages, strips quoted inbound replies/forwarded blocks/signatures via `stripQuotedEmailReply()`, and makes **1 lightweight background-routed LLM call** (`gemini-2.5-flash-lite` or tier-matched `groq`) to populate `writingVoice`, `preferences`, and up to 2 style facts.
+  - Fails closed with helpful guidance on Zoho, paused/disconnected, or non-`mail.read` accounts.
+- **1-Tap Draft Refinement Chips (`draft.refine`):**
+  - Added compact **`Shorter`**, **`More formal`**, **`Warmer`**, and **`Bullets`** chips on both `confirm_send_draft` cards in **Ask AI** (`approval-controller.ts`) and the **Drafts** editor (`replies.ts`), with 44px mobile touch targets.
+  - Rewrites draft body in 1 call (preserving recipients, subject, dates, and facts), increments draft version (`rephrased: true`), and deterministically logs a Tier 2 `draft_edit` style preference fact with **0 extra LLM calls**.
+- **Demo & Apps Script Parity:** Wired `memory.voice.learn` and `draft.refine` into `AppService` (`src/app/service.ts`) for deterministic offline/Playwright verification.
+
+### Security
+- Both `memory.voice.learn` and `draft.refine` are enforced as `SESSION_ONLY_RPC_COMMANDS` (never callable by Bearer/MCP tokens), and `stripQuotedEmailReply()` prevents quoted inbound emails from poisoning Sent-mail voice analysis.
+
+---
+
+## [4.8.0] — Quota-Smart AI, Thread Reading & Grounded Prompt Craft (`2225eb5`, Android `versionCode 23`)
 
 ### Added
 - **Quota Guardrails & High-RPD Background Router (`src/shared/memory.ts`, `src/edge/memory.ts`):**

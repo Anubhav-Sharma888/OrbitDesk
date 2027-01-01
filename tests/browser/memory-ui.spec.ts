@@ -45,4 +45,37 @@ test('Settings Memory tab supports scope switching, profile editing, fact CRUD, 
   await expect(page.getByTestId('memory-status-badge')).toHaveText('Paused');
   await page.getByTestId('memory-enabled-toggle').click();
   await expect(page.getByTestId('memory-status-badge')).toHaveText('Active');
+
+  // v5.0.0 — 1-Click "Learn from last 5 Sent emails" on a mail.read account
+  await page.getByTestId('memory-scope-bar').getByRole('tab', { name: /Personal/i }).click();
+  const learnBtn = page.getByTestId('memory-learn-voice');
+  await expect(learnBtn).toBeVisible();
+  await expect(learnBtn).toBeEnabled();
+  await learnBtn.click();
+  await expect(page.getByTestId('memory-voice-input')).toHaveValue(/Best regards/i);
+  await expect(page.getByTestId('memory-facts-list')).toContainText(/recent Sent emails/i);
+});
+
+test('Drafts 1-tap refinement chips rewrite draft body and record a Tier 2 style fact', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page.locator('.haven-rail').getByRole('button', { name: 'Drafts', exact: true }).click();
+  await expect(page.getByLabel('Draft body')).toBeVisible();
+
+  // Review & save the seeded imported draft so refine chips unlock
+  const contentArea = page.getByLabel('Your reply content');
+  const bodyArea = page.getByLabel('Draft body');
+  await contentArea.fill('Thanks for reaching out. Let us meet Friday to review the launch plan.');
+  await bodyArea.fill('Thanks for reaching out. Let us meet Friday to review the launch plan. I will bring the slides.');
+  await page.getByRole('button', { name: 'Review and keep the imported draft', exact: true }).click();
+  await expect(page.getByTestId('replies-refine-bar')).toBeVisible();
+  await expect(page.getByTestId('replies-refine-bullets')).toBeEnabled();
+  await page.getByTestId('replies-refine-bullets').click();
+  await expect(bodyArea).toHaveValue(/- Thanks for reaching out/i);
+
+  // Confirm the preference fact was recorded automatically in Settings -> Memory -> Personal
+  await page.locator('.haven-rail').getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Memory', exact: true }).click();
+  await page.getByTestId('memory-scope-bar').getByRole('tab', { name: /Personal/i }).click();
+  await expect(page.getByTestId('memory-facts-list')).toContainText(/bullet points/i);
 });

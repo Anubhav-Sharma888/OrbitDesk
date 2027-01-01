@@ -565,12 +565,57 @@ export function renderRepliesView(host: HTMLElement, ctx: RepliesViewContext): v
   replyMode.input.addEventListener('change', syncReplyModeUi);
   syncReplyModeUi();
 
+  const canQuickRefine =
+    !locked &&
+    !gate &&
+    (draft.body.trim().length > 0 || draft.userContent.trim().length > 0) &&
+    (s.app.mode === 'demo' ||
+      (Boolean(s.settings.aiEnabled) && Boolean(s.settings.aiConsent) && Boolean(s.app.aiConfigured)));
+  const quickRefineBar = el('div', 'draft-refine-bar');
+  quickRefineBar.dataset.testid = 'replies-refine-bar';
+  quickRefineBar.setAttribute('aria-label', 'Quick draft refinements');
+  const quickRefineDefs: ReadonlyArray<{ style: 'shorter' | 'formal' | 'warmer' | 'bullets'; label: string }> = [
+    { style: 'shorter', label: 'Shorter' },
+    { style: 'formal', label: 'More formal' },
+    { style: 'warmer', label: 'Warmer' },
+    { style: 'bullets', label: 'Bullets' },
+  ];
+  for (const def of quickRefineDefs) {
+    const chip = actionButton(
+      def.label,
+      () => {
+        void ctx.perform(
+          'draft.refine',
+          { id: draft.id, version: draft.version, style: def.style },
+          undefined,
+          `Refined draft (${def.label.toLowerCase()}).`
+        );
+      },
+      ctx.isBusy,
+      'draft-refine-chip',
+      undefined,
+      false
+    );
+    chip.dataset.testid = `replies-refine-${def.style}`;
+    chip.disabled = !canQuickRefine;
+    if (!canQuickRefine) {
+      chip.title =
+        locked || gate
+          ? 'Review or unlock this draft before refining.'
+          : !(draft.body.trim() || draft.userContent.trim())
+            ? 'Add draft text before refining.'
+            : 'Enable AI and configure a key in Settings to refine drafts.';
+    }
+    quickRefineBar.append(chip);
+  }
+
   add(
     form,
     to.wrap,
     content.wrap,
     el('p', 'xs subtle', 'A reply must contain content you supplied. AI suggestions cannot authorize a send.'),
     body.wrap,
+    quickRefineBar,
     buttons,
     el('hr'),
     replyMode.wrap,

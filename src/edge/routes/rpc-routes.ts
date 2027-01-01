@@ -86,14 +86,18 @@ import {
   clearAllMemory,
   clearMemoryProfile,
   deleteMemoryFact,
+  DRAFT_REFINE_STYLES,
   extractAndPersistDraftStyleMemory,
   extractAndPersistUserTurnMemory,
+  learnVoiceFromSentEmails,
   MEMORY_FACTS_KIND,
   MEMORY_META_KIND,
   MEMORY_PROFILES_KIND,
   normalizeMemoryScope,
+  recordDraftRefinePreference,
   saveMemoryProfile,
   shouldExtractFromUserText,
+  type DraftRefineStyle,
 } from '../memory.js';
 import {
   buildAiKeyMeta,
@@ -742,6 +746,129 @@ export async function handleApiRpc(
         rpcResult = {
           ok: true,
           value: cleared,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
+      case 'memory.voice.learn': {
+        const scope = normalizeMemoryScope(command.payload.scope);
+        const value = await learnVoiceFromSentEmails({
+          env,
+          store,
+          tenant: auth.tenant,
+          tenantAiKeys,
+          clock,
+          ids,
+          options,
+          connectionId: scope,
+        });
+        addActivity(store, clock, ids, {
+          kind: 'memory.voice.learn',
+          status: 'success',
+          message: `Learned writing voice from ${value.samplesAnalyzed} Sent email(s) (${value.modelUsed}).`,
+        });
+        rpcResult = {
+          ok: true,
+          value,
+          state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
+        };
+        break;
+      }
+      case 'draft.refine': {
+        const draftId = typeof command.payload.id === 'string' ? command.payload.id.trim() : '';
+        const expectedVersion = Number(command.payload.version);
+        const rawStyle = typeof command.payload.style === 'string' ? command.payload.style.trim().toLowerCase() : '';
+        if (!draftId || !Number.isInteger(expectedVersion) || !DRAFT_REFINE_STYLES.includes(rawStyle as DraftRefineStyle)) {
+          throw new AppError('INVALID_INPUT', 'Draft id, exact version, and valid style (shorter, formal, warmer, bullets) are required.');
+        }
+        const style = rawStyle as DraftRefineStyle;
+        const draft = new DraftService(store, clock, ids).get(draftId);
+        if (draft.version !== expectedVersion) {
+          throw new AppError('VERSION_CONFLICT', 'This draft changed on another device.');
+        }
+        if (['sent', 'pending', 'unknown'].includes(draft.status)) {
+          throw new AppError('DRAFT_LOCKED', `Draft is already "${draft.status}"; cannot refine.`);
+        }
+        if (draft.importedUnreviewed) {
+          throw new AppError('REVIEW_REQUIRED', 'Review this imported draft before refining.');
+        }
+        const sourceText = draft.body.trim() || draft.userContent.trim();
+        if (!sourceText) {
+          throw new AppError('CONTENT_REQUIRED', 'Add draft text before refining.');
+        }
+        const settings = readSettingsFromStore(store);
+        const aiStatus = buildAiStatus(env, settings, tenantAiKeys, auth.tenant.email);
+        if (!settings.aiEnabled || !settings.aiConsent) {
+          throw new AppError('AI_DISABLED', 'Enable AI and explicit data-processing consent in Settings first.');
+        }
+        const styleInstruction: Record<DraftRefineStyle, string> = {
+          shorter: 'Make the email noticeably shorter and tighter (2-4 crisp sentences) while keeping all facts, dates, and requests.',
+          formal: 'Rewrite in a polished, respectful, formal tone suitable for faculty or executives while keeping the exact meaning.',
+          warmer: 'Rewrite in a warmer, friendlier, natural tone while remaining professional and preserving all facts.',
+          bullets: 'Restructure the main points into clean, scannable bullet points with a brief opener and polite sign-off.',
+        };
+        const aiStart = performance.now();
+        const turn = await callWorkerAiWithFailover(
+          env,
+          settings,
+          aiStatus,
+          [
+            {
+              role: 'system',
+              content: 'Rewrite the provided email draft body strictly as requested. Preserve all names, dates, numbers, and meaning. Never invent facts or recipients. Return ONLY raw JSON: {"body":string}.',
+            },
+            {
+              role: 'user',
+              content: JSON.stringify({
+                subject: draft.subject,
+                instruction: styleInstruction[style],
+                body: sourceText.slice(0, 6000),
+              }),
+            },
+          ],
+          [],
+          options,
+          900,
+          tenantAiKeys,
+          auth.tenant.email,
+          { store, clock, ids }
+        );
+        rec.recordAiCall({
+          provider: turn.provider,
+          model: turn.model,
+          status: 'ok',
+          durationMs: performance.now() - aiStart,
+        });
+        let refinedBody = '';
+        try {
+          const cleaned = turn.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+          const parsed = JSON.parse(cleaned) as { body?: unknown };
+          if (typeof parsed.body === 'string' && parsed.body.trim()) refinedBody = parsed.body.trim();
+        } catch {
+          refinedBody = turn.text.trim();
+        }
+        if (!refinedBody) {
+          throw new AppError('INVALID_AI_PROPOSAL', 'AI returned an empty refined draft.');
+        }
+        const updatedDraft: ReplyDraft = {
+          ...draft,
+          body: refinedBody.slice(0, 16_000),
+          rephrased: true,
+          version: draft.version + 1,
+          updatedAt: clock.iso(),
+        };
+        store.put<ReplyDraft>('drafts', draft.id, updatedDraft, draft.version);
+        if (settings.memoryEnabled !== false) {
+          recordDraftRefinePreference(store, draft.connectionId, style, clock, ids);
+        }
+        addActivity(store, clock, ids, {
+          kind: 'draft.refine',
+          status: 'success',
+          message: `Refined draft "${draft.subject}" (${style}).`,
+        });
+        rpcResult = {
+          ok: true,
+          value: updatedDraft,
           state: (await projectFullState(store, auth.tenant, env, clock, ids, tenantAiKeys))!,
         };
         break;

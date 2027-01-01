@@ -2,7 +2,7 @@
 // SECURITY: Extraction reads STRICTLY from trusted role:'user' text or explicit user draft edits.
 // Untrusted inbound emails, attachments, Docs, Classroom items, and tool outputs NEVER enter extraction.
 
-import type { AiStatus, Clock, Ids, MemoryProfile, Settings } from '../shared/contracts.js';
+import type { AiStatus, Clock, ConnectionView, Ids, MemoryProfile, Settings } from '../shared/contracts.js';
 import type { EdgeEnv, TenantContext } from './types.js';
 import {
   addMemoryFact,
@@ -11,6 +11,7 @@ import {
   clearAllMemory,
   clearMemoryProfile,
   deleteMemoryFact,
+  DRAFT_REFINE_STYLES,
   exportAllMemoryMarkdown,
   extractMatchedContacts,
   formatMemoryProfileMarkdown,
@@ -29,13 +30,22 @@ import {
   mergeAutoProfilePatch,
   normalizeMemoryScope,
   recordAutoMemoryExtraction,
+  recordDraftRefinePreference,
   retrieveRelevantFacts,
   sanitizeMemoryProfile,
   saveMemoryProfile,
   shouldExtractFromUserText,
+  stripQuotedEmailReply,
   buildMemoryPromptBlock,
+  type DraftRefineStyle,
 } from '../shared/memory.js';
+import { AppError } from '../shared/contracts.js';
 import type { EdgeD1Store } from './d1-store.js';
+import {
+  listGmailMessagesLiveAsync,
+  readGmailMessageLiveAsync,
+} from './google-async.js';
+import { getGoogleAccessToken } from './oauth21.js';
 import {
   buildAiStatus,
   callWorkerAiWithFailover,
@@ -52,6 +62,7 @@ export {
   clearAllMemory,
   clearMemoryProfile,
   deleteMemoryFact,
+  DRAFT_REFINE_STYLES,
   exportAllMemoryMarkdown,
   extractMatchedContacts,
   formatMemoryProfileMarkdown,
@@ -70,10 +81,13 @@ export {
   mergeAutoProfilePatch,
   normalizeMemoryScope,
   recordAutoMemoryExtraction,
+  recordDraftRefinePreference,
   retrieveRelevantFacts,
   sanitizeMemoryProfile,
   saveMemoryProfile,
   shouldExtractFromUserText,
+  stripQuotedEmailReply,
+  type DraftRefineStyle,
 };
 
 const BG_GEMINI_LIGHTWEIGHT_MODEL = 'gemini-2.5-flash-lite';
@@ -387,4 +401,184 @@ export async function extractAndPersistDraftStyleMemory(params: {
   } catch {
     return { learned: false };
   }
+}
+
+/**
+ * 1-click user-triggered voice learning from the user's own last 5 Sent Gmail messages.
+ * Uses existing `mail.read` scope, strips all quoted inbound reply text so ONLY
+ * user-authored text enters the single lightweight background-routed LLM call.
+ */
+export async function learnVoiceFromSentEmails(params: {
+  env: EdgeEnv;
+  store: EdgeD1Store;
+  tenant: TenantContext;
+  tenantAiKeys?: TenantAiKeyMap;
+  clock: Clock;
+  ids: Ids;
+  options: EdgeWorkerOptions;
+  connectionId: string;
+}): Promise<{
+  learned: boolean;
+  samplesAnalyzed: number;
+  profile: MemoryProfile | null;
+  factsAdded: number;
+  modelUsed: string;
+}> {
+  const scope = normalizeMemoryScope(params.connectionId);
+  if (scope === 'global') {
+    throw new AppError('INVALID_INPUT', 'Select a specific connected Gmail account to analyze Sent emails.');
+  }
+  const connRow = params.store.get<ConnectionView>('edge_connections', scope);
+  if (!connRow || connRow.data.status === 'disconnected' || connRow.data.paused) {
+    throw new AppError('NO_CONNECTION', 'Connect and resume this account before analyzing Sent emails.');
+  }
+  const conn = connRow.data;
+  if (conn.provider === 'zoho') {
+    throw new AppError(
+      'UNSUPPORTED_PROVIDER',
+      '1-click Sent mail voice analysis currently supports connected Gmail accounts. You can still edit your Zoho writing voice manually below.'
+    );
+  }
+  if (!conn.capabilities.includes('mail.read')) {
+    throw new AppError('INSUFFICIENT_SCOPE', 'This account needs mail.read permission to read Sent emails.');
+  }
+
+  const settings = readSettingsFromStore(params.store);
+  if (!settings.aiEnabled || !settings.aiConsent) {
+    throw new AppError('AI_DISABLED', 'Enable AI Agent and data-processing consent in Settings first.');
+  }
+  const aiStatus = buildAiStatus(params.env, settings, params.tenantAiKeys, params.tenant.email);
+  if (!aiStatus.configured) {
+    throw new AppError('AI_NOT_CONFIGURED', 'Configure a confirmed AI key in Settings before analyzing Sent emails.');
+  }
+
+  const { accessToken, grant } = await getGoogleAccessToken(
+    params.env,
+    params.tenant.tenantId,
+    scope,
+    params.options
+  );
+  const sentSummaries = await listGmailMessagesLiveAsync({
+    accessToken,
+    connectionId: scope,
+    accountEmail: grant.email,
+    q: 'in:sent',
+    limit: 5,
+    format: 'metadata',
+    fetchImpl: params.options.fetchImpl,
+  });
+
+  const authoredSamples: string[] = [];
+  const ownerLower = grant.email.trim().toLowerCase();
+  for (const item of sentSummaries.slice(0, 5)) {
+    const full = await readGmailMessageLiveAsync({
+      accessToken,
+      connectionId: scope,
+      accountEmail: grant.email,
+      messageId: item.messageId,
+      fetchImpl: params.options.fetchImpl,
+    });
+    const fromLower = (full.from || '').toLowerCase();
+    // Skip messages not sent by the account owner if Gmail search includes threads/drafts
+    if (fromLower && ownerLower && !fromLower.includes(ownerLower)) continue;
+    const authored = stripQuotedEmailReply(full.body);
+    if (authored.length >= 20) {
+      authoredSamples.push(authored.slice(0, 800));
+    }
+  }
+
+  if (authoredSamples.length === 0) {
+    throw new AppError(
+      'NO_SENT_SAMPLES',
+      'No recent Sent emails with enough authored text were found for this account.'
+    );
+  }
+
+  const bgAiStatus = resolveBackgroundAiStatus(
+    params.env,
+    settings,
+    aiStatus,
+    params.tenantAiKeys,
+    params.tenant.email
+  );
+  const turn = await callWorkerAiWithFailover(
+    params.env,
+    settings,
+    bgAiStatus,
+    [
+      {
+        role: 'system',
+        content: [
+          'Analyze these emails authored by the user to describe their writing voice for this account.',
+          'Return ONLY raw JSON matching:',
+          '{"writingVoice":string,"preferences":string[],"facts":[{"fact":string,"tags":string[]}]}',
+          'Rules:',
+          '- Describe greeting style, sign-off phrasing, sentence length, formality, and tone cadence.',
+          '- NEVER copy recipient names, email addresses, private numbers, URLs, or confidential facts.',
+          '- Keep writingVoice under 280 chars; at most 3 preferences; at most 2 concise style facts.',
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          accountLabel: conn.label || conn.email,
+          samples: authoredSamples,
+        }),
+      },
+    ],
+    [],
+    params.options,
+    450,
+    params.tenantAiKeys,
+    params.tenant.email,
+    { store: params.store, clock: params.clock, ids: params.ids, tenantId: params.tenant.tenantId }
+  );
+
+  const parsed = parseExtractedJson(turn.text) as {
+    writingVoice?: string;
+    preferences?: string[];
+    facts?: Array<{ fact?: string; tags?: string[] }>;
+  } | null;
+
+  let profile: MemoryProfile | null = null;
+  let factsAdded = 0;
+  if (parsed) {
+    const patch: Partial<Pick<MemoryProfile, 'writingVoice' | 'preferences'>> = {};
+    if (typeof parsed.writingVoice === 'string' && parsed.writingVoice.trim()) {
+      patch.writingVoice = parsed.writingVoice.trim();
+    }
+    if (Array.isArray(parsed.preferences)) {
+      patch.preferences = parsed.preferences
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .slice(0, 3);
+    }
+    if (Object.keys(patch).length > 0) {
+      profile = mergeAutoProfilePatch(params.store, scope, patch, params.clock, conn.label || conn.email);
+    }
+    if (Array.isArray(parsed.facts)) {
+      for (const f of parsed.facts.slice(0, 2)) {
+        if (!f || typeof f.fact !== 'string' || !f.fact.trim()) continue;
+        addMemoryFact(
+          params.store,
+          {
+            scope,
+            fact: f.fact.trim(),
+            tags: Array.isArray(f.tags) ? f.tags : ['voice'],
+            source: 'draft_edit',
+          },
+          params.clock,
+          params.ids
+        );
+        factsAdded++;
+      }
+    }
+  }
+
+  return {
+    learned: Boolean(profile || factsAdded > 0),
+    samplesAnalyzed: authoredSamples.length,
+    profile,
+    factsAdded,
+    modelUsed: turn.model,
+  };
 }

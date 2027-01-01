@@ -401,8 +401,51 @@ export function renderPendingActionCard(
   const preview = el(
     'p',
     'approval-preview prewrap',
-    action.bodyPreview || 'Empty draft body — review before sending.'
+    (draft?.body?.trim() || action.bodyPreview) || 'Empty draft body — review before sending.'
   );
+
+  let refineBar: HTMLElement | null = null;
+  if (!locked && draft && !draft.importedUnreviewed && (draft.body.trim() || draft.userContent.trim())) {
+    const canRefine =
+      ctx.state.app.mode === 'demo' ||
+      (Boolean(ctx.state.settings.aiEnabled) &&
+        Boolean(ctx.state.settings.aiConsent) &&
+        Boolean(ctx.state.app.aiConfigured));
+    refineBar = el('div', 'draft-refine-bar');
+    refineBar.dataset.testid = 'draft-refine-bar';
+    refineBar.setAttribute('aria-label', 'Quick draft refinements');
+    const refineDefs: ReadonlyArray<{ style: 'shorter' | 'formal' | 'warmer' | 'bullets'; label: string }> = [
+      { style: 'shorter', label: 'Shorter' },
+      { style: 'formal', label: 'More formal' },
+      { style: 'warmer', label: 'Warmer' },
+      { style: 'bullets', label: 'Bullets' },
+    ];
+    for (const def of refineDefs) {
+      const chip = actionButton(
+        def.label,
+        () => {
+          const latestDraft = store.workspace?.drafts.find(d => d.id === action.draftId);
+          if (!latestDraft) return;
+          void ctx.perform(
+            'draft.refine',
+            { id: latestDraft.id, version: latestDraft.version, style: def.style },
+            undefined,
+            `Refined draft (${def.label.toLowerCase()}).`
+          );
+        },
+        ctx.isBusy,
+        'draft-refine-chip',
+        undefined,
+        false
+      );
+      chip.dataset.testid = `draft-refine-${def.style}`;
+      chip.disabled = !canRefine;
+      if (!canRefine) {
+        chip.title = 'Enable AI and configure a key in Settings to refine drafts.';
+      }
+      refineBar.append(chip);
+    }
+  }
 
   const foot = el('div', 'approval-foot');
   const actionButtons = el('div', 'approval-actions');
@@ -455,7 +498,11 @@ export function renderPendingActionCard(
   );
   add(foot, editLink, actionButtons);
 
-  add(card, head, meta, preview, foot);
+  if (refineBar) {
+    add(card, head, meta, preview, refineBar, foot);
+  } else {
+    add(card, head, meta, preview, foot);
+  }
   return card;
 }
 

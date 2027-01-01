@@ -93,6 +93,8 @@ export const SESSION_ONLY_RPC_COMMANDS = new Set([
   'memory.fact.add',
   'memory.fact.delete',
   'memory.clear_all',
+  'memory.voice.learn',
+  'draft.refine',
 ]);
 
 // Read-only RPCs that return a scoped `value` without `state`, preserving P3
@@ -103,6 +105,36 @@ export function kindsForRpcCommand(cmdType: string): readonly string[] | null {
   switch (cmdType) {
     case 'draft.send':
       return ['drafts', 'edge_connections', 'connections', 'activity', 'settings', MEMORY_PROFILES_KIND, MEMORY_FACTS_KIND, MEMORY_META_KIND];
+    case 'draft.refine':
+      return [
+        'drafts',
+        'settings',
+        MEMORY_PROFILES_KIND,
+        MEMORY_FACTS_KIND,
+        'edge_connections',
+        'connections',
+        'activity',
+        'ai_usage_daily',
+        'ai_usage_monthly',
+        'ai_usage_weekly',
+        'ai_usage_budget',
+        'ai_usage_meta',
+      ];
+    case 'memory.voice.learn':
+      return [
+        'settings',
+        MEMORY_PROFILES_KIND,
+        MEMORY_FACTS_KIND,
+        MEMORY_META_KIND,
+        'edge_connections',
+        'connections',
+        'activity',
+        'ai_usage_daily',
+        'ai_usage_monthly',
+        'ai_usage_weekly',
+        'ai_usage_budget',
+        'ai_usage_meta',
+      ];
     case 'memory.toggle':
     case 'memory.profile.save':
     case 'memory.profile.clear':

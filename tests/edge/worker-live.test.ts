@@ -1444,12 +1444,12 @@ describe('Worker live fixes (sync, auth, CSRF, billing gates, rephrase, key pool
   expect(sysText).toMatch(/curate a polished email reply/i);
  });
 
- it('reports EDGE_VERSION 4.8.0, serves /boot.js and / with weak ETag, 304 Not Modified, and strict CSP without unsafe-inline', async () => {
+ it('reports EDGE_VERSION 5.0.0, serves /boot.js and / with weak ETag, 304 Not Modified, and strict CSP without unsafe-inline', async () => {
   const { env } = await setupEnv();
 
   const healthRes = await handleEdgeRequest(new Request(`${BASE_URL}/api/health`), env);
   expect(healthRes.status).toBe(200);
-  expect(((await healthRes.json()) as any).version).toBe('4.8.0');
+  expect(((await healthRes.json()) as any).version).toBe('5.0.0');
   const healthScriptSrc = (healthRes.headers.get('content-security-policy') ?? '').match(/script-src ([^;]+)/)?.[1] ?? '';
   expect(healthScriptSrc).toBe("'self'");
 
