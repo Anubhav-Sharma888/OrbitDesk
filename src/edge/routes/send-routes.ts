@@ -14,12 +14,14 @@ import {
 import {
   authenticateSessionCookie,
   getGoogleAccessToken,
+  getMicrosoftAccessToken,
   getZohoAccessToken,
   isSameOriginPost,
   timingSafeEqual,
   type OAuthHandlerOptions,
 } from '../oauth21.js';
 import { sendZohoConfirmedMessageAsync } from '../zoho-async.js';
+import { sendMicrosoftConfirmedMessageAsync } from '../microsoft-async.js';
 import {
   GMAIL_COMPOSE_SCOPE,
   isGmailDraftMatchingLocal,
@@ -149,6 +151,66 @@ export async function executeConfirmedDraftSend(
         kind: 'draft.send',
         status: 'unknown',
         message: `Zoho Mail send outcome unknown for "${draft.subject}". Automatic retry disabled.`,
+      });
+      throw err;
+    }
+  }
+
+  if (connRow?.data?.provider === 'microsoft') {
+    const { accessToken, grant } = await getMicrosoftAccessToken(env, tenant.tenantId, draft.connectionId, options);
+    if (!grant.capabilities.includes('mail.send')) {
+      throw new AppError(
+        'INSUFFICIENT_SCOPE',
+        'This Outlook / Microsoft 365 account does not have Mail.Send permission. Reconnect this account in Accounts and enable approved replies.'
+      );
+    }
+    const pendingDraft: ReplyDraft = {
+      ...draft,
+      status: 'pending',
+      version: draft.version + 1,
+      updatedAt: clock.iso(),
+    };
+    store.put('drafts', draft.id, pendingDraft, draft.version);
+    await store.flush();
+
+    try {
+      await sendMicrosoftConfirmedMessageAsync({
+        accessToken,
+        to: draft.to,
+        subject: draft.subject,
+        body: draft.body,
+        fetchImpl: options.fetchImpl,
+      });
+      const completed: ReplyDraft = {
+        ...pendingDraft,
+        status: 'sent',
+        version: pendingDraft.version + 1,
+        updatedAt: clock.iso(),
+      };
+      store.put('drafts', draft.id, completed, pendingDraft.version);
+      addActivity(store, clock, ids, {
+        kind: 'draft.send',
+        status: 'success',
+        message: `Sent approved Outlook reply to ${draft.to.join(', ')} — "${draft.subject}" (v${draft.version}).`,
+      });
+      return {
+        draftId: draft.id,
+        status: 'sent',
+        messageId: draft.messageId || `ms_sent_${draft.id}`,
+        threadId: draft.threadId || draft.id,
+      };
+    } catch (err) {
+      const unknown: ReplyDraft = {
+        ...pendingDraft,
+        status: 'unknown',
+        version: pendingDraft.version + 1,
+        updatedAt: clock.iso(),
+      };
+      store.put('drafts', draft.id, unknown, pendingDraft.version);
+      addActivity(store, clock, ids, {
+        kind: 'draft.send',
+        status: 'unknown',
+        message: `Outlook send outcome unknown for "${draft.subject}". Automatic retry disabled.`,
       });
       throw err;
     }

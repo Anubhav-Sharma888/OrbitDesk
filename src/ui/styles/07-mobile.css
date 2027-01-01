@@ -744,8 +744,31 @@
   text-decoration: none;
 }
 
+/* Microsoft / Outlook & M365 Connect Card & Chip Badge */
+.acc-orb.microsoft {
+  background: var(--info-bg);
+  color: var(--info-fg);
+  border: 1px solid var(--info-line);
+}
+.account-card.microsoft-account-card {
+  border-color: var(--info-line);
+}
+.access-chip.has-microsoft {
+  max-width: 310px;
+}
+.microsoft-chip-badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+.microsoft-connect-card {
+  border-color: var(--info-line);
+}
+
 @media (max-width: 640px) {
-  .access-chip.has-zoho {
+  .access-chip.has-zoho,
+  .access-chip.has-microsoft {
     max-width: 260px;
   }
   .zoho-connect-controls {

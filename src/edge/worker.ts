@@ -52,7 +52,7 @@ export type { EdgeWorkerOptions, ExecutionContextLike, ScheduledEventLike };
 
 declare const __ORBITDESK_UI_HTML__: string | undefined;
 
-const EDGE_VERSION = '5.0.0';
+const EDGE_VERSION = '5.1.0';
 
 async function buildSetupStatusSnapshot(
   effectiveEnv: EdgeEnv,
@@ -74,6 +74,7 @@ async function buildSetupStatusSnapshot(
     baseUrlInferred: meta.baseUrlInferred,
     googleRedirectUri: baseUrl ? `${baseUrl}/oauth/google/callback` : '/oauth/google/callback',
     zohoRedirectUri: baseUrl ? `${baseUrl}/oauth/zoho/callback` : '/oauth/zoho/callback',
+    microsoftRedirectUri: baseUrl ? `${baseUrl}/oauth/microsoft/callback` : '/oauth/microsoft/callback',
     checks: {
       d1: d1Ok,
       masterKey: meta.masterKeySource,

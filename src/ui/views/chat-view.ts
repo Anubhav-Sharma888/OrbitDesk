@@ -59,7 +59,7 @@ import {
 import { icon, orbitMark, type IconName } from '../icons.js';
 import { call, getNativeBridge } from '../rpc-client.js';
 import { buildStreamTraceChip } from '../services/agent-stream.js';
-import { getZohoAccountRegion, isZohoAccount } from './accounts.js';
+import { getZohoAccountRegion, isMicrosoftAccount, isZohoAccount } from './accounts.js';
 
 interface SpeechRecognitionResultAlternativeLike {
   transcript?: string;
@@ -981,6 +981,7 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
     activeAccounts.forEach((a, idx) => {
       const enabled = allowedIds.has(a.id);
       const isZoho = isZohoAccount(a);
+      const isMicrosoft = isMicrosoftAccount(a);
       const chip = btn(
         '',
         () => {
@@ -989,19 +990,21 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
           store.setChatAccountOverride(activeConversation?.id || PENDING_NEW_CHAT_KEY, next);
           ctx.onRerender();
         },
-        `access-chip ${enabled ? 'active' : 'off'}${isZoho ? ' has-zoho' : ''}`,
+        `access-chip ${enabled ? 'active' : 'off'}${isZoho ? ' has-zoho' : ''}${isMicrosoft ? ' has-microsoft' : ''}`,
         undefined,
         true
       );
       chip.dataset.accountId = a.id;
       chip.dataset.acctIdx = String(idx % 6);
       chip.setAttribute('aria-pressed', String(enabled));
-      chip.title = `${a.email}${isZoho ? ' · ZOHO · Draft-only' : ''} (${
+      chip.title = `${a.email}${isZoho ? ' · ZOHO · Draft-only' : isMicrosoft ? ' · OUTLOOK · M365' : ''} (${
         enabled ? 'allowed in this chat' : 'excluded from this chat'
       })`;
       add(chip, el('span', `access-dot ${enabled ? 'on' : ''}`), el('span', 'access-chip-text', a.email));
       if (isZoho) {
         chip.append(badge('ZOHO · Draft-only', 'iris zoho-chip-badge'));
+      } else if (isMicrosoft) {
+        chip.append(badge('OUTLOOK · M365', 'blue microsoft-chip-badge'));
       }
       scrollRow.append(chip);
     });
@@ -1127,6 +1130,8 @@ export function renderChatView(host: HTMLElement, ctx: ChatViewContext): void {
         onReconnectAccount: acct => {
           if (isZohoAccount(acct)) {
             location.href = `/oauth/zoho/link?region=${encodeURIComponent(getZohoAccountRegion(acct))}`;
+          } else if (isMicrosoftAccount(acct)) {
+            location.href = `/oauth/microsoft/link?hint=${encodeURIComponent(acct.email)}`;
           } else {
             void ctx.perform(
               'account.connect',

@@ -103,6 +103,20 @@ export const APP_PRESETS: Record<'personal' | 'work' | 'edu' | 'full', AppSelect
   },
 };
 
+export const MICROSOFT_TENANT_OPTIONS = [
+  { value: 'common', label: 'Any account (Personal + University / Work M365)' },
+  { value: 'consumers', label: 'Personal Outlook / Hotmail / Live' },
+  { value: 'organizations', label: 'University / Work Microsoft 365' },
+] as const;
+
+export function isMicrosoftAccount(account: UiState['accounts'][number]): boolean {
+  const a = account as AccountWithProvider;
+  if (typeof a.provider === 'string' && a.provider.toLowerCase() === 'microsoft') return true;
+  const idLower = a.id.toLowerCase();
+  if (idLower.startsWith('m_') || idLower.startsWith('ms:') || idLower.startsWith('ms-')) return true;
+  return false;
+}
+
 export function isZohoAccount(account: UiState['accounts'][number]): boolean {
   const a = account as AccountWithProvider;
   if (typeof a.provider === 'string' && a.provider.toLowerCase() === 'zoho') return true;
@@ -180,15 +194,18 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
   s.accounts.forEach((a, idx) => {
     const warn = a.status === 'reconnect' || a.status === 'blocked';
     const isZoho = isZohoAccount(a);
+    const isMicrosoft = isMicrosoftAccount(a);
+    const isExternalMail = isZoho || isMicrosoft;
     const zohoRegion = isZoho ? getZohoAccountRegion(a) : '';
     const p = panel();
     p.classList.add('account-card', warn ? 'warn-card' : 'active-card');
     if (isZoho) p.classList.add('zoho-account-card');
+    if (isMicrosoft) p.classList.add('microsoft-account-card');
     const head = el('div', 'account-card-head');
     const orb = el(
       'div',
-      `acc-orb ${warn ? 'warn' : isZoho ? 'zoho' : idx % 2 === 1 ? 'violet' : ''}`,
-      isZoho ? 'Z' : a.email[0]?.toUpperCase() || 'G'
+      `acc-orb ${warn ? 'warn' : isZoho ? 'zoho' : isMicrosoft ? 'microsoft' : idx % 2 === 1 ? 'violet' : ''}`,
+      isZoho ? 'Z' : isMicrosoft ? 'M' : a.email[0]?.toUpperCase() || 'G'
     );
     const meta = el('div', 'account-card-meta');
     const escapedEmail = a.email.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -197,10 +214,12 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
       .trim();
     const distinctLabel = isZoho
       ? `Zoho Mail${zohoRegion ? ` · ${zohoRegion}` : ''}`
-      : cleanedLabel && cleanedLabel.toLowerCase() !== a.email.trim().toLowerCase()
-        ? cleanedLabel
-        : 'Google account';
-    add(meta, el('p', `eyebrow ${warn ? 'amber' : isZoho ? 'purple' : ''}`, distinctLabel), el('h3', 'account-email', a.email));
+      : isMicrosoft
+        ? 'Outlook · Microsoft 365'
+        : cleanedLabel && cleanedLabel.toLowerCase() !== a.email.trim().toLowerCase()
+          ? cleanedLabel
+          : 'Google account';
+    add(meta, el('p', `eyebrow ${warn ? 'amber' : isZoho ? 'purple' : isMicrosoft ? 'blue' : ''}`, distinctLabel), el('h3', 'account-email', a.email));
     const st = a.paused
       ? 'Paused'
       : a.status === 'active'
@@ -240,6 +259,18 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
     if (isZoho) {
       capabilities.append(badge('ZOHO · Draft-only', 'iris'));
       capabilities.append(badge('Zoho Mail: Read & Draft only', 'blue'));
+    } else if (isMicrosoft) {
+      capabilities.append(badge('OUTLOOK · Microsoft 365', 'blue'));
+      if (hasMailRead || hasMailSend) {
+        capabilities.append(
+          badge(`Outlook Mail: ${hasMailSend ? 'Read, Draft & Reply*' : 'Read & Draft only'}`, 'blue')
+        );
+      }
+      if (hasCalList || hasCalRead || hasCalWrite) {
+        capabilities.append(
+          badge(`Calendar: ${hasCalWrite ? 'Read & Write' : 'Read-only'}`, 'teal')
+        );
+      }
     } else {
       if (hasMailRead || hasMailSend) {
         capabilities.append(
@@ -284,6 +315,10 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
         const zohoReconnect = el('a', 'button primary', 'Reconnect Zoho');
         zohoReconnect.href = `/oauth/zoho/link?region=${encodeURIComponent(zohoRegion)}`;
         actions.append(zohoReconnect);
+      } else if (isMicrosoft) {
+        const msReconnect = el('a', 'button primary', 'Reconnect Outlook');
+        msReconnect.href = `/oauth/microsoft/link?hint=${encodeURIComponent(a.email)}`;
+        actions.append(msReconnect);
       } else {
         actions.append(
           actionButton(
@@ -300,7 +335,7 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
         );
       }
     }
-    if (!isZoho) {
+    if (!isExternalMail) {
       actions.append(
         actionButton(
           'Apps & access',
@@ -350,6 +385,8 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
     );
     if (isZoho) {
       add(foot, actions, el('span', 'xs subtle', 'Draft-only connector — emails are never sent automatically.'));
+    } else if (isMicrosoft) {
+      add(foot, actions, el('span', 'xs subtle', 'Microsoft Graph OAuth 2.0 — *sending always requires explicit human confirmation.'));
     } else {
       const bgBtnLabel = a.backgroundReady ? 'Update background access' : 'Authorize background access';
       add(
@@ -412,6 +449,51 @@ export function renderAccountsView(host: HTMLElement, ctx: AccountsViewContext):
   add(zohoControls, regionSelect.wrap, zohoLink);
   add(zohoCard, zohoHead, zohoCopy, zohoSelfHost, zohoControls);
   host.append(zohoCard);
+
+  // Calm Microsoft / Outlook & M365 Connect Card (Personal + Institutional Entra ID)
+  const msCard = panel();
+  msCard.classList.add('zoho-connect-card', 'microsoft-connect-card');
+  msCard.dataset.testid = 'microsoft-connect-card';
+  const msHead = el('div', 'zoho-card-head');
+  const msTitleWrap = el('div', 'zoho-card-title-wrap');
+  const msOrb = el('div', 'acc-orb microsoft', 'M');
+  const msMeta = el('div', 'account-card-meta');
+  add(msMeta, el('p', 'eyebrow blue', 'Optional mail & calendar connector'), el('h2', '', 'Connect Outlook / Microsoft 365'));
+  add(msTitleWrap, msOrb, msMeta);
+  add(msHead, msTitleWrap, badge('OUTLOOK · Graph OAuth', 'blue'));
+  const msCopy = el(
+    'p',
+    'muted small',
+    'Connect personal @outlook.com / @hotmail.com mailboxes directly, or link university / work Microsoft 365 accounts via Microsoft Graph. Drafts never send automatically.'
+  );
+  const msSelfHost = el('details', 'self-host-details');
+  msSelfHost.append(
+    el('summary', 'self-host-summary', 'Self-hosting & Institute Setup'),
+    el(
+      'p',
+      'self-host-copy',
+      'Requires MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET with redirect URI /oauth/microsoft/callback. Institutional M365 tenants (e.g. university @op.iitg.ac.in accounts) may require Entra ID IT admin consent on first login.'
+    )
+  );
+  const msControls = el('div', 'zoho-connect-controls');
+  let selectedMsTenant = 'common';
+  const tenantSelect = select(
+    'Microsoft account type',
+    MICROSOFT_TENANT_OPTIONS.map(opt => ({ value: opt.value, text: opt.label })),
+    selectedMsTenant
+  );
+  tenantSelect.input.dataset.testid = 'microsoft-tenant-select';
+  tenantSelect.input.setAttribute('aria-label', 'Microsoft account type');
+  const msLink = el('a', 'button primary zoho-connect-link microsoft-connect-link', 'Connect Outlook / M365');
+  msLink.dataset.testid = 'microsoft-connect-link';
+  msLink.href = `/oauth/microsoft/link?tenant=${encodeURIComponent(selectedMsTenant)}`;
+  tenantSelect.input.addEventListener('change', () => {
+    selectedMsTenant = tenantSelect.input.value || 'common';
+    msLink.href = `/oauth/microsoft/link?tenant=${encodeURIComponent(selectedMsTenant)}`;
+  });
+  add(msControls, tenantSelect.wrap, msLink);
+  add(msCard, msHead, msCopy, msSelfHost, msControls);
+  host.append(msCard);
 
   const calendar = panel('Calendar destinations', 'Only explicitly authorized writable calendars can receive events.');
   const calList = el('div', 'calendar-list');

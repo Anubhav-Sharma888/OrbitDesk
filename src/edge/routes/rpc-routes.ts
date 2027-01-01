@@ -1413,6 +1413,9 @@ export async function handleApiRpc(
               // Best-effort revocation; local credential removal proceeds unconditionally.
             }
           }
+        } else if (row.data.provider === 'microsoft') {
+          // Microsoft Graph has no client-side token-revoke endpoint for delegated v2 tokens;
+          // deleting the encrypted grant below removes all stored credentials unconditionally.
         } else {
           const prior = await activeVault.getJson<{ refreshToken?: string; accessToken?: string }>(`grant:${connId}`);
           if (prior?.refreshToken) {

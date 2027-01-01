@@ -53,7 +53,8 @@ import {
  jsonResponse,
  type OAuthHandlerOptions,
  type OrbitDeskScope,
- type ZohoGrantRecord
+ type ZohoGrantRecord,
+ type MicrosoftGrantRecord
 } from './oauth/shared.js';
 import {
  authenticateBearerToken,
@@ -62,6 +63,7 @@ import {
  createSessionToken,
  getGoogleAccessToken,
  getZohoAccessToken,
+ getMicrosoftAccessToken,
  handleLogout,
  handleRevoke,
  handleToken,
@@ -70,6 +72,11 @@ import {
 } from './oauth/tokens.js';
 import { handleAndroidAppLinkFallback } from './oauth/ui.js';
 import { handleZohoCallback, handleZohoLinkGet, handleZohoLinkPost } from './oauth/zoho-routes.js';
+import {
+ handleMicrosoftCallback,
+ handleMicrosoftLinkGet,
+ handleMicrosoftLinkPost
+} from './oauth/microsoft-routes.js';
 
 export {
  ACCESS_TOKEN_TTL_SECONDS,
@@ -95,6 +102,7 @@ export {
  getAndroidAppLinkRedirectUri,
  getGoogleAccessToken,
  getZohoAccessToken,
+ getMicrosoftAccessToken,
  isSameOriginPost,
  isValidCodeChallenge,
  isValidCodeVerifier,
@@ -104,7 +112,8 @@ export {
  unauthorizedMcpResponse,
  type OAuthHandlerOptions,
  type OrbitDeskScope,
- type ZohoGrantRecord
+ type ZohoGrantRecord,
+ type MicrosoftGrantRecord
 };
 
 export async function handleOAuthRequest(
@@ -154,6 +163,9 @@ export async function handleOAuthRequest(
  if (path === '/oauth/zoho/link' && method === 'GET') return handleZohoLinkGet(request, url, env, nowMs);
  if (path === '/oauth/zoho/link' && method === 'POST') return handleZohoLinkPost(request, env, nowMs);
  if (path === '/oauth/zoho/callback' && method === 'GET') return handleZohoCallback(url, env, options, nowMs);
+ if (path === '/oauth/microsoft/link' && method === 'GET') return handleMicrosoftLinkGet(request, url, env, nowMs);
+ if (path === '/oauth/microsoft/link' && method === 'POST') return handleMicrosoftLinkPost(request, env, nowMs);
+ if (path === '/oauth/microsoft/callback' && method === 'GET') return handleMicrosoftCallback(url, env, options, nowMs);
  if (path === '/oauth/link' && method === 'GET') return handleLinkGet(request, url, env, nowMs);
  if (path === '/oauth/link' && method === 'POST') return handleLinkPost(request, env, nowMs);
  if (path === '/oauth/logout' && method === 'POST') return handleLogout(request, env, nowMs);

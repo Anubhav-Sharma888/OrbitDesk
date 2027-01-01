@@ -23,10 +23,14 @@ export function getCalmStepLabel(toolName: string, gated = false): string {
       return 'Reading email thread...';
     case 'gmail_create_draft':
     case 'zoho_create_draft':
+    case 'outlook_create_draft':
       return 'Preparing draft...';
     case 'zoho_list_messages_live':
     case 'zoho_read_message_live':
       return 'Checking Zoho Mail...';
+    case 'outlook_list_messages_live':
+    case 'outlook_read_message_live':
+      return 'Checking Outlook...';
     case 'calendar_list_events_live':
     case 'list_calendars':
       return 'Checking Calendar...';

@@ -43,6 +43,7 @@ import {
 import {
   getGoogleAccessToken,
   getZohoAccessToken,
+  type MicrosoftGrantRecord,
   type ZohoGrantRecord,
 } from '../oauth21.js';
 import {
@@ -50,6 +51,11 @@ import {
   listZohoMessagesLiveAsync,
   readZohoMessageLiveAsync,
 } from '../zoho-async.js';
+import {
+  createMicrosoftDraftAsync,
+  listMicrosoftMessagesLiveAsync,
+  readMicrosoftMessageLiveAsync,
+} from '../microsoft-async.js';
 import { compactConversationMessages } from '../compaction.js';
 import {
   computeNextRoutineRunIso,
@@ -134,6 +140,7 @@ export interface AgentToolExecutorContext {
   budgetedToolFetch: typeof fetch;
   getCachedToken: (connectionId: string) => Promise<{ accessToken: string; grant: GoogleGrantRecord }>;
   getCachedZohoToken: (connectionId: string) => Promise<{ accessToken: string; grant: ZohoGrantRecord }>;
+  getCachedMicrosoftToken: (connectionId: string) => Promise<{ accessToken: string; grant: MicrosoftGrantRecord }>;
   resolveAllowedConnectionId: (raw: unknown) => string;
   resolveTargetConnections: (
     requestedIds: unknown,
@@ -179,6 +186,7 @@ export async function executeAgentToolCalls(
     budgetedToolFetch,
     getCachedToken,
     getCachedZohoToken,
+    getCachedMicrosoftToken,
     resolveAllowedConnectionId,
     resolveTargetConnections,
     emitPendingAction,
@@ -1491,6 +1499,158 @@ export async function executeAgentToolCalls(
             note: 'Saved as a Zoho Mail draft and queued for your explicit human approval before sending.',
           };
           summary = `Saved Zoho Mail draft "${draft.subject}" — awaiting your approval to send`;
+          status = 'needs_confirmation';
+        } else if (tc.name === 'outlook_list_messages_live') {
+          const requestedLimit = Math.max(1, Math.min(Math.floor(Number(args.limit) || 10), 25));
+          const q = typeof args.q === 'string' && args.q.trim() ? args.q.trim() : undefined;
+          const targets = resolveTargetConnections(args.connectionIds, ['mail.read']).filter(
+            a => a.provider === 'microsoft'
+          );
+          if (!targets.length) {
+            result = {
+              messages: [],
+              count: 0,
+              accountsChecked: [],
+              note: 'No connected Microsoft / Outlook accounts are enabled for this conversation.',
+              untrustedExternalData: true,
+            };
+            summary = 'No Outlook accounts enabled in this chat';
+          } else {
+            const accountsChecked: string[] = [];
+            const errors: { connectionId: string; email: string; error: string }[] = [];
+            const settled = await Promise.allSettled(
+              targets.map(async acc => {
+                const { accessToken } = await getCachedMicrosoftToken(acc.id);
+                const listed = await listMicrosoftMessagesLiveAsync({
+                  accessToken,
+                  q,
+                  limit: requestedLimit,
+                  fetchImpl: budgetedToolFetch,
+                });
+                accountsChecked.push(acc.email);
+                return listed.messages.map(m => ({ ...m, connectionId: acc.id, accountEmail: acc.email }));
+              })
+            );
+            const merged = settled
+              .flatMap((res, idx) => {
+                if (res.status === 'fulfilled') return res.value;
+                const acc = targets[idx];
+                const msg = scrubKey(res.reason instanceof Error ? res.reason.message : 'Outlook list failed', env, tenantAiKeys);
+                errors.push({ connectionId: acc.id, email: acc.email, error: msg });
+                return [];
+              })
+              .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''))
+              .slice(0, requestedLimit);
+            result = {
+              messages: merged,
+              count: merged.length,
+              accountsChecked,
+              ...(errors.length ? { errors } : {}),
+              untrustedExternalData: true,
+            };
+            summary = `Listed ${merged.length} Outlook message(s) across ${accountsChecked.length} account(s)`;
+          }
+        } else if (tc.name === 'outlook_read_message_live') {
+          const rawConnectionId = String(args.connectionId ?? '').trim();
+          const messageId = String(args.messageId ?? '').trim();
+          if (!rawConnectionId || !messageId) {
+            throw new AppError('INVALID_INPUT', 'connectionId and messageId are required.');
+          }
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
+          const { accessToken, grant } = await getCachedMicrosoftToken(connectionId);
+          authorizeCapability(grant, 'mail.read');
+          const message = await readMicrosoftMessageLiveAsync({
+            accessToken,
+            messageId,
+            fetchImpl: budgetedToolFetch,
+          });
+          const quarantined = await runQuarantineReaderPass(`outlook:${message.messageId}:body`, message.body);
+          if (quarantined) {
+            result = {
+              connectionId,
+              accountEmail: grant.email,
+              messageId: message.messageId,
+              conversationId: message.conversationId,
+              from: sanitizeUntrustedSnippet(message.from),
+              subject: sanitizeUntrustedSnippet(message.subject),
+              receivedAt: message.receivedAt,
+              attachments: message.attachments,
+              ...quarantined,
+            };
+          } else {
+            result = {
+              connectionId,
+              accountEmail: grant.email,
+              ...message,
+              bodyPreview: sanitizeUntrustedSnippet(message.bodyPreview),
+              body: sanitizeUntrustedText(`outlook:${message.messageId}:body`, message.body),
+              untrustedExternalData: true,
+            };
+          }
+          summary = `Read Outlook message "${message.subject}"`;
+        } else if (tc.name === 'outlook_create_draft') {
+          const rawConnectionId = String(args.connectionId ?? '').trim();
+          const to = Array.isArray(args.to)
+            ? args.to.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim())
+            : [];
+          const cc = Array.isArray(args.cc)
+            ? args.cc.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim())
+            : [];
+          const subject = String(args.subject ?? '').trim();
+          const body = String(args.body ?? '');
+          if (!rawConnectionId || !to.length || !subject || !body.trim()) {
+            throw new AppError('INVALID_INPUT', 'connectionId, to, subject, and body are required.');
+          }
+          const connectionId = resolveAllowedConnectionId(rawConnectionId);
+          const { accessToken } = await getCachedMicrosoftToken(connectionId);
+          const draft = await createMicrosoftDraftAsync({
+            accessToken,
+            to,
+            cc,
+            subject,
+            body,
+            fetchImpl: budgetedToolFetch,
+          });
+          const localDraftId = ids.next();
+          const nowIso = clock.iso();
+          const localDraft: ReplyDraft = {
+            id: localDraftId,
+            connectionId,
+            sourceId: `ms:${draft.id}`,
+            threadId: draft.conversationId || draft.id,
+            messageId: draft.id,
+            references: '',
+            to: draft.to,
+            subject: draft.subject,
+            userContent: body,
+            body,
+            rephrased: false,
+            status: 'draft',
+            version: 1,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          store.put('drafts', localDraftId, localDraft, null);
+          const pendingCard: AgentPendingAction = {
+            kind: 'confirm_send_draft',
+            draftId: localDraftId,
+            version: localDraft.version,
+            to: localDraft.to,
+            subject: localDraft.subject,
+            bodyPreview: localDraft.body.slice(0, 280),
+            ...(draft.webLink ? { gmailDraftUrl: draft.webLink } : {}),
+          };
+          pendingActions.push(pendingCard);
+          onEvent?.('pending_action', pendingCard);
+          result = {
+            draft,
+            localDraftId,
+            mode: 'draft',
+            provider: 'microsoft',
+            requiresHumanApproval: true,
+            note: 'Saved as an Outlook draft and queued for your explicit human approval before sending.',
+          };
+          summary = `Saved Outlook draft "${draft.subject}" — awaiting your approval to send`;
           status = 'needs_confirmation';
         } else {
           throw new AppError('TOOL_FORBIDDEN', `Tool "${tc.name}" is not available.`);

@@ -42,7 +42,9 @@ import {
 } from '../google-async.js';
 import {
   getGoogleAccessToken,
+  getMicrosoftAccessToken,
   getZohoAccessToken,
+  type MicrosoftGrantRecord,
   type ZohoGrantRecord,
 } from '../oauth21.js';
 import {
@@ -370,6 +372,27 @@ export async function runEdgeAgentCommand(
     return promise;
   };
 
+  const msTokenCache = new Map<string, Promise<{ accessToken: string; grant: MicrosoftGrantRecord }>>();
+  const getCachedMicrosoftToken = (connectionId: string): Promise<{ accessToken: string; grant: MicrosoftGrantRecord }> => {
+    try {
+      const conn = authorizeSelectedAccount(authzCtx, store, connectionId);
+      if (conn.provider !== 'microsoft') {
+        throw new AppError(
+          'ACCOUNT_SCOPE_FORBIDDEN',
+          `Microsoft / Outlook account "${connectionId}" is not available for this conversation.`
+        );
+      }
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    let promise = msTokenCache.get(connectionId);
+    if (!promise) {
+      promise = getMicrosoftAccessToken(env, tenant.tenantId, connectionId, budgetedToolOptions);
+      msTokenCache.set(connectionId, promise);
+    }
+    return promise;
+  };
+
   const scopedStore = new Proxy(store, {
     get(target, prop, receiver) {
       if (prop === 'list') {
@@ -609,6 +632,7 @@ export async function runEdgeAgentCommand(
       budgetedToolFetch,
       getCachedToken,
       getCachedZohoToken,
+      getCachedMicrosoftToken,
       resolveAllowedConnectionId,
       resolveTargetConnections,
       emitPendingAction,

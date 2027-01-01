@@ -1,6 +1,25 @@
 # Changelog
 
-All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v5.0.0`.
+All notable changes to **WorkEnvoy** are documented in this file. Release history is verified against repository git tags and commits from `v2.3.1-hotfix` through `v5.1.0`.
+
+---
+
+## [5.1.0] — Microsoft / Outlook & Microsoft 365 Connector (Android `versionCode 25`)
+
+### Added
+- **Microsoft Graph OAuth 2.0 + PKCE Client (`src/edge/microsoft-async.ts`):**
+  - Supports personal Outlook / Hotmail / Live (`consumers`), university / work Microsoft 365 (`organizations`), and combined (`common`) Entra ID authorities.
+  - Strict HTTPS SSRF allowlist (`login.microsoftonline.com` and `graph.microsoft.com`), rejects embedded userinfo and explicit non-default ports, enforces `redirect: 'manual'`, 2 MB response cap, and 12s timeout.
+  - Provides `buildMicrosoftAuthorizeUrl`, `exchangeMicrosoftCodeAsync`, `refreshMicrosoftTokenAsync`, `getMicrosoftProfileAsync`, `listMicrosoftMessagesLiveAsync`, `readMicrosoftMessageLiveAsync`, `createMicrosoftDraftAsync` (draft-only), `sendMicrosoftConfirmedMessageAsync` (human-confirmed only), and `listMicrosoftCalendarsAsync`.
+- **OAuth Routes, Token Rotation, Sync, Confirmed Send & Disconnect (`src/edge/oauth/microsoft-routes.ts`, `src/edge/oauth/tokens.ts`, `src/edge/sync.ts`, `src/edge/routes/send-routes.ts`, `src/edge/routes/rpc-routes.ts`):**
+  - Added `/oauth/microsoft/link` (`GET`/`POST` with CSRF & rate limiting) and `/oauth/microsoft/callback` (`GET` with atomic state consume, encrypted `grant:m_*` vault record, and helpful `AADSTS65001` IT admin consent error page).
+  - Automatic refresh-token rotation with `REAUTH_REQUIRED` marking connections `status: 'reconnect'`; background sync imports `ms_*` mail sources and Outlook calendars; confirmed `draft.send` writes durable `pending` lock before calling Graph `/sendMail`; disconnect removes `grant:m_*` unconditionally.
+- **3 New Remote MCP & Edge Agent Tools (48 total, 0 send tools):**
+  - Added `outlook_list_messages_live`, `outlook_read_message_live`, and `outlook_create_draft` (draft-only) across `src/mcp/remote/tools-live.ts`, `src/mcp/remote.ts`, `src/edge/agent/tool-schemas.ts`, `src/edge/agent/tool-executors.ts`, `src/edge/agent/step-labels.ts`, and `src/edge/agent/prompt.ts`.
+- **Accounts UI, Chat Chips, Setup Page & Tests:**
+  - Added connected Outlook/M365 cards and the **Connect Outlook / Microsoft 365** card with tenant selector and collapsible **Self-hosting & Institute Setup** guidance in `src/ui/views/accounts.ts`.
+  - Added `OUTLOOK · M365` badges & reconnect routing in `src/ui/views/chat-view.ts` and `src/ui/components/composer-popovers.ts`, Outlook-aware copy in `src/ui/views/memory-panel.ts`, Haven `--info-*` styles in `src/ui/styles/07-mobile.css`, and optional `microsoftRedirectUri` on `/setup`.
+  - Added `tests/edge/microsoft-outlook.test.ts` (10 unit/integration tests) and Playwright desktop + mobile 390×844 coverage in `tests/browser/wave2b-ui.spec.ts`.
 
 ---
 

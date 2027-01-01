@@ -6,6 +6,7 @@ export interface SetupStatusSnapshot {
   baseUrlInferred: boolean;
   googleRedirectUri: string;
   zohoRedirectUri: string;
+  microsoftRedirectUri?: string;
   checks: {
     d1: boolean;
     masterKey: 'secret' | 'bootstrapped' | 'missing';
@@ -477,6 +478,7 @@ function buildSanitizedSnapshot(snapshot: SetupStatusSnapshot): SetupStatusSnaps
     baseUrlInferred: Boolean(snapshot.baseUrlInferred),
     googleRedirectUri: String(snapshot.googleRedirectUri ?? ''),
     zohoRedirectUri: String(snapshot.zohoRedirectUri ?? ''),
+    ...(snapshot.microsoftRedirectUri ? { microsoftRedirectUri: String(snapshot.microsoftRedirectUri) } : {}),
     checks: {
       d1: Boolean(snapshot.checks.d1),
       masterKey: snapshot.checks.masterKey,
@@ -605,6 +607,7 @@ export function renderGuidedSetupHtml(snapshot: SetupStatusSnapshot): Response {
   const safeBaseUrl = escapeHtml(safe.baseUrl);
   const safeGoogleRedirect = escapeHtml(safe.googleRedirectUri);
   const safeZohoRedirect = escapeHtml(safe.zohoRedirectUri);
+  const safeMicrosoftRedirect = escapeHtml(safe.microsoftRedirectUri || '/oauth/microsoft/callback');
 
   const isBeta = safe.mode === 'beta_multi_tenant';
   const modeLabel = isBeta ? 'Shared Beta (beta_multi_tenant)' : 'Personal Self-Hosted (self_hosted)';
@@ -801,6 +804,7 @@ ${HAVEN_SETUP_FONTS}
           <p><strong>Authorized Redirect URI:</strong></p>
           <div class="code-block">${safeGoogleRedirect}</div>
           <p class="check-desc">Optional Zoho Mail Redirect URI (if you later connect Zoho Mail): <code>${safeZohoRedirect}</code></p>
+          <p class="check-desc">Optional Microsoft / Outlook Redirect URI (if you later connect Outlook or M365): <code>${safeMicrosoftRedirect}</code></p>
         </div>
 
         <div class="step">

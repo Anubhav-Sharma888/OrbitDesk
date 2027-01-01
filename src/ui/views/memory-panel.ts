@@ -324,12 +324,14 @@ export function renderMemoryPanel(host: HTMLElement, ctx: MemoryPanelContext): v
   if (activeScope !== 'global') {
     const activeAccount = s.accounts.find(a => a.id === activeScope);
     const isZoho = activeAccount?.provider === 'zoho';
+    const isMicrosoft = activeAccount?.provider === 'microsoft';
+    const isNonGmail = isZoho || isMicrosoft;
     const hasMailRead = Boolean(activeAccount?.capabilities.includes('mail.read'));
     const canLearnVoice = Boolean(
       activeAccount &&
       activeAccount.status !== 'disconnected' &&
       !activeAccount.paused &&
-      !isZoho &&
+      !isNonGmail &&
       hasMailRead
     );
     const learnVoiceBtn = btn(
@@ -349,7 +351,7 @@ export function renderMemoryPanel(host: HTMLElement, ctx: MemoryPanelContext): v
     learnVoiceBtn.dataset.testid = 'memory-learn-voice';
     learnVoiceBtn.disabled = !canLearnVoice;
     if (!canLearnVoice) {
-      learnVoiceBtn.title = isZoho
+      learnVoiceBtn.title = isNonGmail
         ? '1-click Sent mail analysis currently supports Gmail accounts.'
         : !hasMailRead
           ? 'Grant mail.read permission to analyze Sent emails.'
@@ -365,7 +367,9 @@ export function renderMemoryPanel(host: HTMLElement, ctx: MemoryPanelContext): v
         'xs muted',
         isZoho
           ? 'Zoho voice profiles can be edited directly below.'
-          : 'Reads only your own authored Sent text (strips quoted replies) in 1 lightweight call.'
+          : isMicrosoft
+            ? 'Outlook voice profiles can be edited directly below.'
+            : 'Reads only your own authored Sent text (strips quoted replies) in 1 lightweight call.'
       )
     );
   }

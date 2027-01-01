@@ -25,6 +25,10 @@ import {
  createGmailDraftAsync,
  createGoogleTaskAsync,
  createZohoDraftAsync,
+ createMicrosoftDraftAsync,
+ listMicrosoftMessagesLiveAsync,
+ readMicrosoftMessageLiveAsync,
+ getMicrosoftAccessToken,
  dueTimes,
  getDocTextAsync,
  getGoogleAccessToken,
@@ -825,6 +829,192 @@ export const LIVE_REMOTE_TOOLS: RemoteToolDef[] = [
     localDraftId,
     mode: 'draft',
     provider: 'zoho',
+    requiresHumanApproval: true,
+    reviewUrl: `${ctx.baseUrl}/?view=replies&draft=${encodeURIComponent(localDraftId)}`
+   };
+  }
+ },
+ {
+  name: 'outlook_list_messages_live',
+  scope: 'orbitdesk:read',
+  description:
+   'List recent or matching Outlook / Microsoft 365 messages live across authorized Microsoft accounts (metadata only; untrusted external data).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    q: { type: 'string' },
+    limit: { type: 'integer', minimum: 1, maximum: 25 },
+    connectionId: { type: 'string' },
+    connectionIds: { type: 'array', items: { type: 'string' } }
+   },
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const q = typeof args.q === 'string' && args.q.trim() ? args.q.trim() : undefined;
+   const requestedLimit = Math.max(1, Math.min(Math.floor(Number(args.limit) || 10), 25));
+   const targets = resolveTargetConnections(ctx, args.connectionId, args.connectionIds, ['mail.read']).filter(
+    a => a.provider === 'microsoft'
+   );
+   const accountsChecked: string[] = [];
+   const errors: { connectionId: string; email: string; error: string }[] = [];
+   const perAccount = await Promise.all(
+    targets.map(async acc => {
+     try {
+      const { accessToken } = await getMicrosoftAccessToken(ctx.env, ctx.tenant.tenantId, acc.id, {
+       fetchImpl: ctx.fetchImpl,
+       now: () => ctx.nowMs
+      });
+      const res = await listMicrosoftMessagesLiveAsync({
+       accessToken,
+       q,
+       limit: requestedLimit,
+       fetchImpl: ctx.fetchImpl
+      });
+      accountsChecked.push(acc.email);
+      return res.messages.map(m => ({ ...m, connectionId: acc.id, accountEmail: acc.email }));
+     } catch (err) {
+      errors.push({
+       connectionId: acc.id,
+       email: acc.email,
+       error: err instanceof AppError ? err.message : 'Outlook list failed'
+      });
+      return [];
+     }
+    })
+   );
+   const messages = perAccount
+    .flat()
+    .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''))
+    .slice(0, requestedLimit);
+   return {
+    messages,
+    count: messages.length,
+    accountsChecked,
+    ...(errors.length ? { errors } : {}),
+    untrustedExternalData: true
+   };
+  }
+ },
+ {
+  name: 'outlook_read_message_live',
+  scope: 'orbitdesk:read',
+  description:
+   'Read a full Outlook / Microsoft 365 message and its attachment metadata live (untrusted external data).',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    messageId: { type: 'string' }
+   },
+   required: ['messageId'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const messageId = String(args.messageId ?? '').trim();
+   if (!messageId) throw new AppError('INVALID_INPUT', 'messageId is required.');
+   const targets = resolveTargetConnections(ctx, args.connectionId, undefined, ['mail.read']).filter(
+    a => a.provider === 'microsoft'
+   );
+   const target = targets[0];
+   if (!target) throw new AppError('NO_CONNECTION', 'No authorized Microsoft / Outlook account found.');
+   const { accessToken } = await getMicrosoftAccessToken(ctx.env, ctx.tenant.tenantId, target.id, {
+    fetchImpl: ctx.fetchImpl,
+    now: () => ctx.nowMs
+   });
+   const message = await readMicrosoftMessageLiveAsync({
+    accessToken,
+    messageId,
+    fetchImpl: ctx.fetchImpl
+   });
+   return {
+    connectionId: target.id,
+    accountEmail: target.email,
+    ...message,
+    body: sanitizeUntrustedText(`outlook:${message.messageId}:body`, message.body),
+    untrustedExternalData: true
+   };
+  }
+ },
+ {
+  name: 'outlook_create_draft',
+  scope: 'orbitdesk:write',
+  description:
+   'Create a standalone Outlook / Microsoft 365 draft (draft-only; NEVER sends email autonomously). Returns a reviewUrl requiring explicit human confirmation inside WorkEnvoy.',
+  inputSchema: {
+   type: 'object',
+   properties: {
+    connectionId: { type: 'string' },
+    to: { type: 'array', items: { type: 'string' } },
+    cc: { type: 'array', items: { type: 'string' } },
+    subject: { type: 'string' },
+    body: { type: 'string' }
+   },
+   required: ['to', 'subject', 'body'],
+   additionalProperties: false
+  },
+  run: async (ctx, args) => {
+   const to = Array.isArray(args.to)
+    ? args.to.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim())
+    : [];
+   const cc = Array.isArray(args.cc)
+    ? args.cc.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim())
+    : [];
+   const subject = String(args.subject ?? '').trim();
+   const body = String(args.body ?? '');
+   if (!to.length || !subject || !body.trim()) {
+    throw new AppError('INVALID_INPUT', 'to, subject, and body are required.');
+   }
+   const targets = resolveTargetConnections(ctx, args.connectionId, undefined, ['mail.read']).filter(
+    a => a.provider === 'microsoft'
+   );
+   const target = targets[0];
+   if (!target) throw new AppError('NO_CONNECTION', 'No authorized Microsoft / Outlook account found.');
+   const { accessToken } = await getMicrosoftAccessToken(ctx.env, ctx.tenant.tenantId, target.id, {
+    fetchImpl: ctx.fetchImpl,
+    now: () => ctx.nowMs
+   });
+   const draft = await createMicrosoftDraftAsync({
+    accessToken,
+    to,
+    cc,
+    subject,
+    body,
+    fetchImpl: ctx.fetchImpl
+   });
+   const localDraftId = ctx.ids.next();
+   const nowIso = ctx.clock.iso();
+   ctx.store.put(
+    'drafts',
+    localDraftId,
+    {
+     id: localDraftId,
+     connectionId: target.id,
+     sourceId: `ms:${draft.id}`,
+     threadId: draft.conversationId || draft.id,
+     messageId: draft.id,
+     references: '',
+     to: draft.to,
+     subject: draft.subject,
+     userContent: body,
+     body,
+     rephrased: false,
+     status: 'draft',
+     version: 1,
+     createdAt: nowIso,
+     updatedAt: nowIso
+    } satisfies ReplyDraft,
+    null
+   );
+   writeActivity(ctx.store, ctx.clock, ctx.ids, {
+    kind: 'mcp.outlook.draft',
+    message: `Saved Outlook draft "${draft.subject.slice(0, 60)}" via Remote MCP (draft-only)`,
+    status: 'success'
+   });
+   return {
+    draft,
+    localDraftId,
+    mode: 'draft',
+    provider: 'microsoft',
     requiresHumanApproval: true,
     reviewUrl: `${ctx.baseUrl}/?view=replies&draft=${encodeURIComponent(localDraftId)}`
    };

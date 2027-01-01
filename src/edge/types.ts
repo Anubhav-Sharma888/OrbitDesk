@@ -37,6 +37,9 @@ export interface EdgeEnv {
  GOOGLE_CLIENT_SECRET: string;
  ZOHO_CLIENT_ID?: string;
  ZOHO_CLIENT_SECRET?: string;
+ MICROSOFT_CLIENT_ID?: string;
+ MICROSOFT_CLIENT_SECRET?: string;
+ MICROSOFT_TENANT_ID?: string;
  AI_PROVIDER?: string;
  AI_API_KEY?: string;
  AI_API_KEYS?: string;

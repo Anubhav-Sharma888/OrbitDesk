@@ -129,4 +129,4 @@ Commands not intercepted in `handleApiRpc` load `ALL_STATE_KINDS` and delegate t
 | `/api/push/test` | `POST` | **First-party human session only** + same-origin | 10 req/hr (`push:test`) | Send a live RFC 8292/8291 Web Push test notification |
 | `/api/setup/status` | `GET` | Public (zero secrets) | None | Deployment readiness checklist JSON for `/setup` |
 | `/api/health` | `GET` | Public (zero secrets) | None | Health check returning `{ ok, version, mode }` |
-| `/mcp` | `POST` / `DELETE` | OAuth 2.1 Bearer (`orbitdesk:read\|write\|sync`) | 120 req/min | Streamable HTTP Remote MCP server (45 live tools; zero email-send tools) |
+| `/mcp` | `POST` / `DELETE` | OAuth 2.1 Bearer (`orbitdesk:read\|write\|sync`) | 120 req/min | Streamable HTTP Remote MCP server (48 live tools incl. `outlook_list_messages_live`, `outlook_read_message_live`, `outlook_create_draft`; zero email-send tools) |

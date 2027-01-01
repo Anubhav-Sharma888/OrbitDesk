@@ -411,7 +411,7 @@ describe('src/edge/agent/prompt.ts', () => {
   it('re-exports exact prompt and tool-policy sets imported by worker.ts without duplication', () => {
     const workerSource = readFileSync(resolve('src/edge/worker.ts'), 'utf8');
     expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('SECURITY BOUNDARY');
-    expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('gmail_create_draft or zoho_create_draft');
+    expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('gmail_create_draft, zoho_create_draft, or outlook_create_draft');
     expect(EDGE_AGENT_SYSTEM_PROMPT).toContain('Classroom is strictly read-only');
 
     // worker.ts must import the extracted prompt and tool-policy sets from ./agent/prompt.js

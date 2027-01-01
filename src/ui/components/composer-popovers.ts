@@ -86,6 +86,10 @@ function isZohoAccount(account: ConnectionView): boolean {
   return account.provider === 'zoho' || account.id.startsWith('zoho:');
 }
 
+function isMicrosoftAccount(account: ConnectionView): boolean {
+  return account.provider === 'microsoft' || account.id.startsWith('m_') || account.id.startsWith('ms:');
+}
+
 function isAccountUsable(account: ConnectionView): boolean {
   return account.status === 'active' && !account.paused;
 }
@@ -432,12 +436,13 @@ function renderAccountsOverlay(options: AccountsPopoverOptions, forceSheet: bool
 
   if (!options.accounts.length) {
     list.append(
-      el('p', 'small muted composer-popover-empty', 'No accounts connected yet. Connect a Google or Zoho account to start.')
+      el('p', 'small muted composer-popover-empty', 'No accounts connected yet. Connect a Google, Zoho, or Outlook account to start.')
     );
   } else {
     options.accounts.forEach((account, idx) => {
       const usable = isAccountUsable(account);
       const isZoho = isZohoAccount(account);
+      const isMicrosoft = isMicrosoftAccount(account);
       const status = accountStatusMeta(account);
       // Fail-closed: broken/paused accounts are always unchecked & disabled.
       const checked = usable && localAllowed.has(account.id);
@@ -469,6 +474,8 @@ function renderAccountsOverlay(options: AccountsPopoverOptions, forceSheet: bool
       nameRow.append(el('span', 'account-popover-email', account.email));
       if (isZoho) {
         nameRow.append(badge('ZOHO · Draft-only', 'iris zoho-chip-badge'));
+      } else if (isMicrosoft) {
+        nameRow.append(badge('OUTLOOK · M365', 'blue microsoft-chip-badge'));
       }
       if (!usable || status.tone === 'amber') {
         nameRow.append(badge(status.label, status.tone));

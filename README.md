@@ -6,14 +6,14 @@
 
 **Your Chat-First, privacy-first live AI agent for 9 Google Workspace apps, 11-provider BYOK streaming failover, and universal Remote MCP.**
 
-[![Release](https://img.shields.io/badge/release-v5.0.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.0.0)
+[![Release](https://img.shields.io/badge/release-v5.1.0-1A6F67?style=flat-square)](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.1.0)
 [![Design](https://img.shields.io/badge/design-Haven%20v4.0%20(95.8%2F100)-1A6F67?style=flat-square)](DESIGN.md)
-[![Tests](https://img.shields.io/badge/tests-567%20unit%20%C2%B7%2072%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
+[![Tests](https://img.shields.io/badge/tests-577%20unit%20%C2%B7%2072%20Playwright%20%C2%B7%20axe--core-2E6F5E?style=flat-square)](#verification--benchmarks)
 [![Android](https://img.shields.io/badge/Android-targetSdk%2036%20%C2%B7%20App%20Links-2563A6?style=flat-square)](#mobile-app--pwa)
 [![Web Push](https://img.shields.io/badge/Web%20Push-VAPID%20live-5B4B9E?style=flat-square)](#live-web-push-vapid--service-worker)
 [![Apps](https://img.shields.io/badge/Google%20Workspace-9%20apps-2E6F5E?style=flat-square)](#supported-google-workspace-apps)
 [![AI](https://img.shields.io/badge/BYOK%20Vault-11%20providers%20%2B%20failover-2563A6?style=flat-square)](#per-user-encrypted-byok-key-vault)
-[![MCP](https://img.shields.io/badge/MCP-45%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
+[![MCP](https://img.shields.io/badge/MCP-48%20live%20tools%20(OAuth%202.1)-5B4B9E?style=flat-square)](#remote-mcp--ai-clients)
 [![Cost](https://img.shields.io/badge/self--hosted-%E2%82%B90%20%2F%20%240-2E6F5E?style=flat-square)](docs/deploy-cloudflare-free.md)
 
 [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [RPC Reference](docs/rpc-reference.md) · [Design System](DESIGN.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [User Guide](docs/user-guide.md) · [₹0 Edge Deploy](docs/deploy-cloudflare-free.md)
@@ -25,16 +25,27 @@
 WorkEnvoy opens straight to a clean **Chat-First Live Agent** (inspired by Claude and Gemini) wired directly to your **personal, work, and student/edu Google accounts**. Pick which accounts the agent can touch per conversation, ask anything in plain English with **true SSE token streaming**, and let it fetch **real-time full context**—full email bodies, bounded text attachments, live Classroom assignments & materials, and live Calendar events—while keeping every irreversible action strictly under your control.
 
 **Dual Hosting Options:**
-- **₹0 Edge Platform (`v5.0.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
+- **₹0 Edge Platform (`v5.1.0`)** — **Cloudflare Workers + D1 SQLite + OAuth 2.1 + PKCE**, supporting both **self-hosted personal clouds** (Option B, unlimited users, **₹0 CASA cost**, 1-click deploy & auto-bootstrap) and **hosted 100-user betas** (Option A).
 - **Google Apps Script Host** — Gates 0–5 live-verified on **Version 7** ([`v1.0.0-gate5-verified`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v1.0.0-gate5-verified)).
 
-> **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation matching the exact saved snapshot), 6 write tools require explicit human confirmation cards, Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal WorkEnvoy storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **Microsoft/Outlook** & **WhatsApp** are intentionally excluded.
+> **Strict safety guarantees:** No autonomous email sending (`draft.send` always requires explicit human confirmation matching the exact saved snapshot), 6 write tools require explicit human confirmation cards, Google **Classroom**, **Drive**, **Contacts**, and **Slides** are strictly **read-only**, internal WorkEnvoy storage Sheets are write-protected (`FORBIDDEN_SPREADSHEET`), API keys never enter source/Sheets/exports/browser storage, and **WhatsApp** is intentionally excluded.
 
 ---
 
-## What's New in v5.0.0 (1-Click "Learn My Voice" & 1-Tap Draft Refinement Chips)
+## What's New in v5.1.0 (Microsoft / Outlook & Microsoft 365 Connector)
 
-WorkEnvoy **`v5.0.0`** (`versionCode 24`) completes the **Personalized Quota-Smart AI** milestone — learning your real voice from your own Sent emails and refining drafts in a single tap:
+WorkEnvoy **`v5.1.0`** (`versionCode 25`) adds full **Microsoft Graph OAuth 2.0 + PKCE** support for **personal Outlook / Hotmail / Live** and **university / work Microsoft 365** mailboxes:
+
+- **Personal & Institutional Outlook / M365 (`src/edge/microsoft-async.ts`, `src/edge/oauth/microsoft-routes.ts`):**
+  - Connect `@outlook.com` / `@hotmail.com` / `@live.com` directly, or link institutional Microsoft 365 accounts (e.g. `@op.iitg.ac.in`) with a tenant selector (`common`, `consumers`, `organizations`).
+  - Clear, actionable guidance when an institutional Entra ID tenant requires IT admin consent (`AADSTS65001` / `consent_required`).
+  - Strict HTTPS SSRF allowlist (`login.microsoftonline.com` + `graph.microsoft.com`, rejects non-default ports/credentials, `redirect: 'manual'`, 2 MB cap, 12s timeout) and encrypted `grant:m_*` storage.
+- **Full Sync, Confirmed Replies & 48-Tool Remote MCP:**
+  - Syncs Outlook mail (`ms_*`) and Outlook calendars into the unified workspace, supports human-confirmed `draft.send` with durable `pending` lock (`Mail.Send`), and cleanly deletes `grant:m_*` on disconnect.
+  - Adds **3 new Remote MCP tools** (**48 live tools total**, still **0 email-sending tools**): `outlook_list_messages_live`, `outlook_read_message_live`, and `outlook_create_draft` (draft-only).
+- **Accounts UI & Guided `/setup`:** Adds the **Connect Outlook / Microsoft 365** card with tenant picker & collapsible **Self-hosting & Institute Setup** details, Outlook badges in Ask AI chips & composer popovers, and optional `/oauth/microsoft/callback` on `/setup`.
+
+Previously in **`v5.0.0`** (`versionCode 24`) — 1-Click "Learn My Voice" & 1-Tap Draft Refinement Chips:
 
 - **1-Click "Learn from last 5 Sent emails" (`memory.voice.learn`):** Per-account button in **Settings → Memory** (reuses existing `mail.read` scope — zero re-auth). Strips all quoted inbound replies (`stripQuotedEmailReply()`), runs **1 lightweight background-routed call**, and extracts your real greetings, sign-offs, and cadence.
 - **1-Tap Draft Refinement Chips (`draft.refine`):** Compact **`Shorter`**, **`More formal`**, **`Warmer`**, and **`Bullets`** chips right on **Ask AI** approval cards and inside **Drafts** — rewriting in 1 tap and logging your preference into Tier 2 Memory with **0 extra LLM calls**.
@@ -42,10 +53,8 @@ WorkEnvoy **`v5.0.0`** (`versionCode 24`) completes the **Personalized Quota-Sma
 
 Previously in **`v4.8.0`** (`versionCode 23`) — Quota-Smart AI, Thread Reading & Grounded Prompt Craft:
 
-WorkEnvoy **`v4.8.0`** (`versionCode 23`) makes the agent **sharper while burning *fewer* free-tier AI requests per day**:
-
 - **Quota Guardrails & High-RPD Background Router:** Automatic background memory extraction is capped at **10/day** per local day (`memory_meta`) and routed to lightweight high-RPD models (`gemini-2.5-flash-lite` or tier-matched `groq`) — never silently escalating `free` → `byok_payg` and preserving primary `gemini-3.8-flash` quota.
-- **Full Gmail Thread Reading (`gmail_read_thread_live`):** Reads up to the last **5 messages** of a thread chronologically in **1 tool call** (now **45 live Remote MCP tools**, still 0 email-sending tools), preserving conversation context and cutting tool rounds by 30–40%.
+- **Full Gmail Thread Reading (`gmail_read_thread_live`):** Reads up to the last **5 messages** of a thread chronologically in **1 tool call** (now **48 live Remote MCP tools**, still 0 email-sending tools), preserving conversation context and cutting tool rounds by 30–40%.
 - **Recipient-Aware Tone Matching:** Matches mentioned names/emails against `keyPeople` entries across allowed accounts to tailor formality and salutation per recipient even within the same account.
 - **Grounded Briefing Format & Source Citations:** Organizes inbox/Classroom/schedule summaries under **Action Required**, **Upcoming Deadlines**, and **FYI** with concise source tags (`[Gmail · Dec 30]`, `[Zoho · Jan 1]`, `[Classroom · Course]`, `[Calendar · Jan 3]`).
 
@@ -110,7 +119,7 @@ Previously in **`v4.6.0`** (`versionCode 21`) & **`v4.5.0`**:
 | **6 Confirmation-Gated Write Tools** | Explicit `confirm_agent_action` cards gate `schedule_task_create`, `calendar_upsert_event_live`, `orbitdesk_create_doc`, `orbitdesk_append_sheet_row`, `orbitdesk_create_google_task`, and `orbitdesk_complete_google_task` |
 | **11-Provider AES-256-GCM BYOK Vault** | Per-tenant encrypted vault (`tenant_secrets` w/ AAD), comma/newline multi-key pools for `429`/`503` failover, explicit Free vs. PAYG tier gate, SSRF-guarded custom HTTPS endpoints |
 | **On-Device Voice Dictation** | Continuous tap-to-toggle speech input with 10s silence auto-off and smart punctuation (uses browser/device `SpeechRecognition`, no raw audio uploaded to WorkEnvoy) |
-| **45-Tool OAuth 2.1 Remote MCP** | Streamable HTTP `/mcp` with RFC 9728/8414 discovery, RFC 7591 DCR, and mandatory PKCE S256 (zero `send_email` / `draft.send` tools) |
+| **48-Tool OAuth 2.1 Remote MCP** | Streamable HTTP `/mcp` with RFC 9728/8414 discovery, RFC 7591 DCR, and mandatory PKCE S256 (zero `send_email` / `draft.send` tools) |
 | **Interactive `npm run setup` CLI** | Pure Node 24+ 6-step guided Cloudflare Workers + D1 onboarding (`scripts/setup.mjs`, supports `--check` and `--dry-run`) |
 | **Zoho Mail Full Parity (`v4.3.0`)** | Multi-region OAuth linking, background cron sync, Ask AI & Remote `/mcp` read/draft tools (`zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft`), and human-confirmed send with durable pending lock & `bodyHash` check *(requires manual `ZOHO_CLIENT_ID`/`ZOHO_CLIENT_SECRET`; mocked-fetch tested in CI)* |
 
@@ -188,7 +197,7 @@ Under **Schedule** (`routine.save` / `routine.runNow` / `routine.delete`), autom
 
 ## UI/UX & Screenshots
 
-WorkEnvoy **`v5.0.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
+WorkEnvoy **`v5.1.0`** uses the **Haven v4.0** design system—zero CSS gradients, zero neon glows, crisp `1px` hairlines, Morning Mist light mode (`#F3F6F5`), Deep Fjord dark mode (`#0F1616`), accessible semantic pastels, `rem` typography (`Plus Jakarta Sans 500–700`, `DM Sans 400–700`, `JetBrains Mono 400–600`), WCAG `>= 3:1` `--input-border`, and zero-`innerHTML` DOM rendering with strict `https://` URL sanitization.
 
 ### Desktop Gallery (`1440×900` — Haven v4.0)
 
@@ -258,7 +267,7 @@ Every capability is **strictly opt-in** per connected account using presets (`Pe
 | **Google Contacts** | `Off` · `Read only` | `contacts.readonly` | Strictly read-only People lookup |
 | **Google Slides** | `Off` · `Read only` | `presentations.readonly` | Strictly read-only slide text, tables, and speaker notes |
 
-> **Security & provider notes:** Incremental OAuth defaults `/oauth/login` and `/oauth/authorize` to minimal read-only scopes until expanded; public compliance pages live at **`/privacy`** and **`/terms`**; self-service wipe (`DELETE /api/account`) best-effort revokes upstream tokens and purges all 7 D1 tenant tables. Optional **Zoho Mail** is **chat-only** (`mode: 'draft'`, manual `ZOHO_CLIENT_ID`/`ZOHO_CLIENT_SECRET` required, not in `/mcp` or cron, **unverified live**). Google Chat’s REST API rejects personal `@gmail.com` accounts. **Microsoft/Outlook** and **WhatsApp** remain out of scope.
+> **Security & provider notes:** Incremental OAuth defaults `/oauth/login` and `/oauth/authorize` to minimal read-only scopes until expanded; public compliance pages live at **`/privacy`** and **`/terms`**; self-service wipe (`DELETE /api/account`) best-effort revokes upstream tokens and purges all 7 D1 tenant tables. Optional **Zoho Mail** (`ZOHO_CLIENT_ID`/`ZOHO_CLIENT_SECRET`) and **Microsoft / Outlook & M365** (`MICROSOFT_CLIENT_ID`/`MICROSOFT_CLIENT_SECRET`) support OAuth sync, Ask AI drafts, human-confirmed replies, and Remote MCP read/draft tools (**unverified live** in CI; university M365 tenants may require Entra ID admin consent). Google Chat’s REST API rejects personal `@gmail.com` accounts. **WhatsApp** remains out of scope.
 
 ---
 
@@ -343,6 +352,10 @@ npx wrangler secret put VAPID_SUBJECT          # e.g. mailto:you@example.com
 #   npx wrangler secret put ZOHO_CLIENT_ID
 #   npx wrangler secret put ZOHO_CLIENT_SECRET
 
+# Optional: Microsoft / Outlook & M365 OAuth (Personal + University/Work Entra ID)
+#   npx wrangler secret put MICROSOFT_CLIENT_ID
+#   npx wrangler secret put MICROSOFT_CLIENT_SECRET
+
 # Use `npm run deploy` (`wrangler deploy --config wrangler.toml`) so local wrangler.toml never collides with committed wrangler.jsonc
 npm run build:edge && npm run deploy
 ```
@@ -353,7 +366,7 @@ Follow [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) for both
 
 > **Tip for existing Gmail accounts:** Reconnect an existing Gmail account once from **Accounts** to grant `gmail.compose` so Chat-created drafts sync straight into Gmail's **Drafts** folder.
 >
-> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 5.0.0 24`.
+> **Release Versioning:** Bump `package.json`, `src/edge/worker.ts`, `src/mcp/remote.ts`, `android/app/build.gradle`, `docs/deploy-cloudflare-free.md`, and `README.md` atomically with `node scripts/bump-version.mjs 5.1.0 25`.
 
 ### 3. Legacy Google Apps Script Deployment
 
@@ -367,8 +380,9 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 - **Core tools (21):** `orbitdesk_workspace_summary`, `orbitdesk_list_accounts`, `orbitdesk_plan_connection`, `orbitdesk_list_tasks`, `orbitdesk_get_task`, `orbitdesk_create_task`, `orbitdesk_update_task`, `orbitdesk_complete_task`, `orbitdesk_categorize_task`, `orbitdesk_list_sources`, `orbitdesk_list_calendars`, `orbitdesk_add_to_calendar`, `orbitdesk_list_drafts`, `orbitdesk_create_reply_draft`, `orbitdesk_list_routes`, `orbitdesk_preview_route`, `orbitdesk_save_route`, `orbitdesk_list_activity`, `orbitdesk_sync_now`, `orbitdesk_run_agent`, `orbitdesk_update_settings`.
 - **Google Workspace tools (11):** `orbitdesk_list_google_tasklists`, `orbitdesk_list_google_tasks`, `orbitdesk_create_google_task`, `orbitdesk_complete_google_task`, `orbitdesk_search_drive`, `orbitdesk_read_doc`, `orbitdesk_create_doc`, `orbitdesk_read_sheet`, `orbitdesk_append_sheet_row`, `orbitdesk_search_contacts`, `orbitdesk_read_slides`.
-- **Live parity tools (9):** `gmail_list_live`, `gmail_read_live`, `gmail_read_attachment`, `gmail_create_draft`, `classroom_list_live`, `calendar_list_events_live`, `calendar_upsert_event_live`, `schedule_task_list`, `schedule_task_create`.
+- **Live parity tools (10):** `gmail_list_live`, `gmail_read_live`, `gmail_read_thread_live`, `gmail_read_attachment`, `gmail_create_draft`, `classroom_list_live`, `calendar_list_events_live`, `calendar_upsert_event_live`, `schedule_task_list`, `schedule_task_create`.
 - **Zoho Mail tools (3):** `zoho_list_messages_live`, `zoho_read_message_live`, `zoho_create_draft` (read & draft-only on `/mcp`).
+- **Microsoft / Outlook & M365 tools (3):** `outlook_list_messages_live`, `outlook_read_message_live`, `outlook_create_draft` (read & draft-only on `/mcp`).
 - **Intentionally absent:** `send_email` / `draft.send` (human approval required inside WorkEnvoy).
 
 ---
@@ -377,8 +391,8 @@ Connect **Antigravity**, **Gemini CLI**, **Claude**, or **ChatGPT** to your live
 
 WorkEnvoy offers **two ways** to run cleanly on your phone:
 
-1. **Android APK ([`v5.0.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.0.0), `versionCode 24`):**
-   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.0.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
+1. **Android APK ([`v5.1.0`](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.1.0), `versionCode 25`):**
+   - Download `WorkEnvoy-android-release.apk` (and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/Anubhav-Sharma888/WorkEnvoy/releases/tag/v5.1.0) (built with R8 minification & resource shrinking via [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)).
    - Hardened WebView (`setAllowFileAccess(false)`, origin-locked `OrbitDeskNative` bridge, strict `https://` allowlist with no userinfo), Android 16 edge-to-edge insets (`targetSdk 36`), **verified HTTPS Android App Links** (`/.well-known/assetlinks.json` + `/oauth/android-callback` with `no-store`/`no-referrer` safe fallback, configured via build-time **`ORBITDESK_APP_LINK_HOST`**) alongside `orbitdesk://auth` fallback, Keystore AES-256-GCM token storage, `refreshSession()` retry-on-401 recovery, and `usesCleartextTraffic="false"`.
    - **Signed Release Secrets (required for `v*` tag releases):** `ANDROID_RELEASE_KEYSTORE_B64`, `ORBITDESK_KEYSTORE_PASSWORD`, `ORBITDESK_KEY_ALIAS`, `ORBITDESK_KEY_PASSWORD` (plus optional repository variable **`ORBITDESK_APP_LINK_HOST`** for verified App Links).
    - *Note:* Web Push notifications are **not** supported inside the Android APK WebView — use the installed PWA for push alerts.
@@ -389,14 +403,14 @@ WorkEnvoy offers **two ways** to run cleanly on your phone:
 
 ## Verification & Benchmarks
 
-Verified on `v4.7.0` (commit `bf62187`):
+Verified on `v5.1.0`:
 
 ```sh
-npm run check:docs   # PASS — 7 docs verified, 0 broken links, 0 mojibake, 22/22 RPCs documented
+npm run check:docs   # PASS — 7 docs verified, 0 broken links, 0 mojibake, v5.1.0, 48 MCP tools, 29/29 RPCs documented
 npm run typecheck    # PASS — 0 errors
-npm test             # PASS — 57/57 files, 567/567 Vitest tests
+npm test             # PASS — 58/58 files, 577/577 Vitest tests
 npm run build        # PASS — Apps Script + web bundle (0 secret/edge/demo leaks)
-npm run build:edge   # PASS — dist/edge/worker.mjs (1509.6 KiB raw / 384.9 KiB gzipped)
+npm run build:edge   # PASS — dist/edge/worker.mjs (1602.1 KiB raw / 408.6 KiB gzipped)
 npm run test:browser # PASS — 13/13 specs, 72/72 Playwright tests (incl. 28/28 axe-core WCAG AA scans)
 ```
 
@@ -410,7 +424,7 @@ npm run test:browser # PASS — 13/13 specs, 72/72 Playwright tests (incl. 28/28
 | [SECURITY.md](SECURITY.md) | Threat model, data boundaries, honest Security Control Matrix, and audit disclosure |
 | [docs/rpc-reference.md](docs/rpc-reference.md) | Authoritative reference for all Edge & `AppService` RPC commands and companion HTTP/SSE routes |
 | [DESIGN.md](DESIGN.md) | Haven v4.0 design system tokens, WCAG contrast floor, and spatial architecture |
-| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v5.0.0` |
+| [CHANGELOG.md](CHANGELOG.md) | Release history from `v2.3.1-hotfix` through `v5.1.0` |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developer onboarding, local OAuth setup, test/a11y/Android/doc gates, and PR checklist |
 | [docs/deploy-cloudflare-free.md](docs/deploy-cloudflare-free.md) | ₹0 Cloudflare Workers + D1 setup, VAPID Web Push, Android App Links & MCP client configs |
 | [docs/user-guide.md](docs/user-guide.md) | Complete step-by-step end-user handbook (setup, 9 apps, AI agent, MCP, mobile, FAQ) |
@@ -428,4 +442,4 @@ npm run test:browser # PASS — 13/13 specs, 72/72 Playwright tests (incl. 28/28
 - **No autonomous sends** — sending real email always requires explicit owner confirmation matching the exact recipient, subject, body, and version (with `DRAFT_DIVERGED` protection against external Gmail edits), and 6 write tools require confirmation cards.
 - **Strict attachment & prompt-injection isolation** — `gmail_read_attachment` performs bounded text extraction only (`attachedInline: false` for binary PDFs/images) and passes untrusted external data through boundary sanitization (plus opt-in tool-less Dual-LLM Strict Quarantine Reader).
 - **Zero `innerHTML` & strict URL sanitization** — all assistant markdown, cards, and UI elements render safely via DOM nodes (`createElement` / `textContent`), rejecting non-`https://` and embedded-userinfo URLs.
-- **Excluded providers** — Microsoft/Outlook and WhatsApp are out of scope.
+- **Excluded providers** — WhatsApp is out of scope.

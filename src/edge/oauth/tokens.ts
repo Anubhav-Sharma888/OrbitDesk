@@ -5,6 +5,7 @@ import { EdgeD1Store } from '../d1-store.js';
 import { refreshGoogleToken } from '../google-async.js';
 import type { EdgeEnv, GoogleGrantRecord, TenantContext } from '../types.js';
 import { refreshZohoTokenAsync } from '../zoho-async.js';
+import { refreshMicrosoftTokenAsync } from '../microsoft-async.js';
 import {
  RATE_LIMIT_WINDOW_MS,
  REVOKE_RATE_LIMIT_MAX,
@@ -40,7 +41,8 @@ import {
  type OAuthHandlerOptions,
  type TenantRow,
  type TokenRow,
- type ZohoGrantRecord
+ type ZohoGrantRecord,
+ type MicrosoftGrantRecord
 } from './shared.js';
 
 export async function revokeRequestAuth(
@@ -593,6 +595,66 @@ export async function getZohoAccessToken(
  const updated: ZohoGrantRecord = {
   ...grant,
   accessToken: refreshed.accessToken,
+  expiresAt: nowMs + refreshed.expiresIn * 1000,
+  scopes: refreshed.scopes?.length ? refreshed.scopes : grant.scopes,
+  updatedAt: new Date(nowMs).toISOString()
+ };
+ await vault.setJson(`grant:${connectionId}`, updated);
+ return { accessToken: updated.accessToken, grant: updated };
+}
+
+// Helper for server-side edge routes to obtain a valid Microsoft Graph access token
+// for a tenant's encrypted Outlook / Microsoft 365 grant. NEVER return to MCP clients or LLMs!
+export async function getMicrosoftAccessToken(
+ env: EdgeEnv,
+ tenantId: string,
+ connectionId: string,
+ options: OAuthHandlerOptions = {}
+): Promise<{ accessToken: string; grant: MicrosoftGrantRecord }> {
+ const nowMs = (options.now ?? Date.now)();
+ const vault = createEdgeSecretVault(env, tenantId);
+ const grant = await vault.getJson<MicrosoftGrantRecord>(`grant:${connectionId}`);
+ if (!grant || grant.provider !== 'microsoft') {
+  throw new AppError('NO_CONNECTION', 'Microsoft / Outlook connection not found for this tenant');
+ }
+ if (grant.expiresAt > nowMs + 60_000) {
+  return { accessToken: grant.accessToken, grant };
+ }
+ if (!grant.refreshToken) {
+  throw new AppError('REAUTH_REQUIRED', 'Outlook access token expired; reconnect your account');
+ }
+ const clientId = env.MICROSOFT_CLIENT_ID?.trim();
+ const clientSecret = env.MICROSOFT_CLIENT_SECRET?.trim();
+ if (!clientId || !clientSecret) {
+  throw new AppError('SETUP_REQUIRED', 'Microsoft OAuth credentials are not configured on this server.');
+ }
+ let refreshed;
+ try {
+  refreshed = await refreshMicrosoftTokenAsync({
+   tenant: grant.tenantAuthority,
+   clientId,
+   clientSecret,
+   refreshToken: grant.refreshToken,
+   scopes: grant.scopes,
+   fetchImpl: options.fetchImpl
+  });
+ } catch (err) {
+  if (err instanceof AppError && err.code === 'REAUTH_REQUIRED') {
+   try {
+    const store = await EdgeD1Store.load(env.DB, tenantId, { now: () => nowMs, iso: () => new Date(nowMs).toISOString() });
+    const row = store.get<ConnectionView>('edge_connections', connectionId);
+    if (row) {
+     store.put('edge_connections', connectionId, { ...row.data, status: 'reconnect', error: err.message }, row.version);
+     await store.flush();
+    }
+   } catch {/* best-effort status persistence */}
+  }
+  throw err;
+ }
+ const updated: MicrosoftGrantRecord = {
+  ...grant,
+  accessToken: refreshed.accessToken,
+  refreshToken: refreshed.refreshToken ?? grant.refreshToken,
   expiresAt: nowMs + refreshed.expiresIn * 1000,
   scopes: refreshed.scopes?.length ? refreshed.scopes : grant.scopes,
   updatedAt: new Date(nowMs).toISOString()

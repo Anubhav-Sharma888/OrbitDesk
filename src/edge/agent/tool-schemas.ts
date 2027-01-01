@@ -265,6 +265,45 @@ export const EDGE_AGENT_CORE_TOOLS: AiToolDefinition[] = [
       required: ['connectionId', 'toAddress', 'subject', 'content'],
     },
   },
+  {
+    name: 'outlook_list_messages_live',
+    description: 'List recent or matching Outlook / Microsoft 365 messages live across allowed Microsoft accounts (read-only metadata).',
+    parameters: {
+      type: 'object',
+      properties: {
+        q: { type: 'string' },
+        limit: { type: 'number' },
+        connectionIds: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'outlook_read_message_live',
+    description: 'Read a full Outlook / Microsoft 365 message and attachment metadata live from an allowed Microsoft account (read-only).',
+    parameters: {
+      type: 'object',
+      properties: {
+        connectionId: { type: 'string' },
+        messageId: { type: 'string' },
+      },
+      required: ['connectionId', 'messageId'],
+    },
+  },
+  {
+    name: 'outlook_create_draft',
+    description: 'Save an Outlook / Microsoft 365 draft for human review (draft-only; NEVER sends email).',
+    parameters: {
+      type: 'object',
+      properties: {
+        connectionId: { type: 'string' },
+        to: { type: 'array', items: { type: 'string' } },
+        cc: { type: 'array', items: { type: 'string' } },
+        subject: { type: 'string' },
+        body: { type: 'string' },
+      },
+      required: ['connectionId', 'to', 'subject', 'body'],
+    },
+  },
 ];
 
 export const EDGE_AGENT_TOOLS: AiToolDefinition[] = [

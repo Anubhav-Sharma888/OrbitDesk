@@ -204,8 +204,8 @@ Expired OAuth codes, revoked/expired tokens, pending states, and stale MCP sessi
 
 - **Per-Tenant Data & Cryptographic Isolation:** Every D1 SQL query scopes by `tenant_id`; every `tenant_secrets` entry binds `tenant_id\0key` as AES-GCM AAD.
 - **Human-Only Privilege Boundary:** Dynamic MCP Bearer tokens can never execute `SESSION_ONLY_RPC_COMMANDS` (`draft.send`, `agent.action.confirm`, `ai.key.*`, `ai.usage.budget.save`, `ai.usage.week.reset`, `ai.usage.alerts.dismiss`, `routine.save|delete|runNow`, `memory.*`), `/api/drafts/send`, `/api/account`, or `/api/push/*`.
-- **Prompt-Injection Isolation:** External Gmail, Zoho, attachment, Classroom, and Calendar payloads are tagged `untrustedExternalData: true`, wrapped with boundary sanitization (`sanitizeUntrustedText` / `stripControlAndBoundaryMarkers`), isolated from inline binary forwarding (`attachedInline: false`), optionally distilled via a tool-less Quarantine Reader, and can never bypass confirmation gates.
-- **Transport, CSP & Secret Redaction:** Strict security headers (`HSTS`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, SHA-256 `script-src` CSP), SSRF allowlists for custom AI/Zoho/push URLs, and `scrubKey()` redaction on all errors and activity logs.
+- **Prompt-Injection Isolation:** External Gmail, Zoho, Outlook/M365, attachment, Classroom, and Calendar payloads are tagged `untrustedExternalData: true`, wrapped with boundary sanitization (`sanitizeUntrustedText` / `stripControlAndBoundaryMarkers`), isolated from inline binary forwarding (`attachedInline: false`), optionally distilled via a tool-less Quarantine Reader, and can never bypass confirmation gates.
+- **Transport, CSP & Secret Redaction:** Strict security headers (`HSTS`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, SHA-256 `script-src` CSP), SSRF allowlists for custom AI/Zoho/Microsoft/push URLs, and `scrubKey()` redaction on all errors and activity logs.
 
 ### 13. 2-Tier Personal Memory & Cross-Chat Recall (`src/shared/memory.ts`, `src/edge/memory.ts`)
 
@@ -214,14 +214,14 @@ Expired OAuth codes, revoked/expired tokens, pending states, and stale MCP sessi
 - **Recipient-Aware Tone Matching (`v4.8.0`):** `extractMatchedContacts()` matches names/emails in the user query against `keyPeople` entries across allowed profiles, surfacing `## Matched Recipient / Contact Context` even within the same account.
 - **Quota Guardrails & Background Router (`v4.8.0`):** Automatic background extraction is capped at `MAX_DAILY_AUTO_EXTRACTIONS = 10` per local day (`memory_meta`) and routed via `resolveBackgroundAiStatus()` to lightweight high-RPD models (`gemini-2.5-flash-lite` or tier-matched `groq`) without ever escalating `free` → `byok_payg`.
 - **1-Click "Learn My Voice" & Draft Chips (`v5.0.0`):** `memory.voice.learn` reads only the user's own last 5 `in:sent` Gmail messages (`stripQuotedEmailReply()` removes quoted inbound replies), runs 1 lightweight background-routed call, and updates the account's Tier 1 profile + up to 2 style facts. `draft.refine` rewrites drafts in 1 tap (`shorter`, `formal`, `warmer`, `bullets`) and deterministically logs a `draft_edit` Tier 2 preference fact with 0 extra LLM calls.
-- **Full Thread Reading (`v4.8.0`):** `gmail_read_thread_live` (45th Remote MCP tool + Edge Agent tool) reads up to the last 5 messages of a Gmail thread in 1 call (bounded `3,500` chars/message, `12,000` chars/thread), cutting tool rounds and saving RPD quota.
+- **Full Thread Reading & Outlook Parity (`v4.8.0–v5.1.0`):** `gmail_read_thread_live` reads up to the last 5 messages of a Gmail thread in 1 call (bounded `3,500` chars/message, `12,000` chars/thread). `v5.1.0` adds Microsoft Graph OAuth 2.0 + PKCE (`src/edge/microsoft-async.ts`, `src/edge/oauth/microsoft-routes.ts`) for personal Outlook and institutional Microsoft 365 accounts with 3 new Remote MCP tools (`outlook_list_messages_live`, `outlook_read_message_live`, `outlook_create_draft` — **48 live tools total**, 0 send tools).
 - **Strict Account Scoping & Anti-Poisoning:** `buildMemoryPromptBlock()` injects only `'global'` + active conversation `allowedConnectionIds` inside `<USER_MEMORY_PROFILE>`. Background extraction via `ctx.waitUntil(...)` reads strictly from trusted `role: 'user'` messages and explicit user draft edits (`source: 'draft_edit'`) — never untrusted inbound email/Doc/Classroom tool outputs.
 
 ---
 
 ## Key Sequence Flows
 
-### 1. Google / Zoho OAuth 2.1 + PKCE Account Connect
+### 1. Google / Zoho / Microsoft OAuth 2.1 + PKCE Account Connect
 
 ```mermaid
 sequenceDiagram

@@ -56,6 +56,21 @@ export interface ZohoGrantRecord {
  updatedAt: string;
 }
 
+export interface MicrosoftGrantRecord {
+ connectionId: string;
+ provider: 'microsoft';
+ tenantAuthority: string;
+ microsoftUserId: string;
+ email: string;
+ displayName: string;
+ accessToken: string;
+ refreshToken?: string;
+ expiresAt: number;
+ scopes: string[];
+ capabilities: Capability[];
+ updatedAt: string;
+}
+
 export interface OAuthHandlerOptions {
  fetchImpl?: typeof fetch;
  now?: () => number;

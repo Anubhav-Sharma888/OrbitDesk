@@ -75,12 +75,17 @@ import {
  syncGmailAsync,
  upsertCalendarEventAsync
 } from '../../edge/google-async.js';
-import { getGoogleAccessToken, getZohoAccessToken, type OrbitDeskScope } from '../../edge/oauth21.js';
+import { getGoogleAccessToken, getMicrosoftAccessToken, getZohoAccessToken, type OrbitDeskScope } from '../../edge/oauth21.js';
 import {
  createZohoDraftAsync,
  listZohoMessagesLiveAsync,
  readZohoMessageLiveAsync
 } from '../../edge/zoho-async.js';
+import {
+ createMicrosoftDraftAsync,
+ listMicrosoftMessagesLiveAsync,
+ readMicrosoftMessageLiveAsync
+} from '../../edge/microsoft-async.js';
 import { sanitizeUntrustedSnippet, sanitizeUntrustedText } from '../../edge/agent/helpers.js';
 import type { EdgeEnv, TenantContext } from '../../edge/types.js';
 
@@ -143,10 +148,14 @@ export {
   syncGmailAsync,
   upsertCalendarEventAsync,
   getGoogleAccessToken,
+  getMicrosoftAccessToken,
   getZohoAccessToken,
   createZohoDraftAsync,
   listZohoMessagesLiveAsync,
   readZohoMessageLiveAsync,
+  createMicrosoftDraftAsync,
+  listMicrosoftMessagesLiveAsync,
+  readMicrosoftMessageLiveAsync,
   sanitizeUntrustedSnippet,
   sanitizeUntrustedText,
   syncTenantAsync,

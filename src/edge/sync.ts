@@ -14,8 +14,9 @@ import {
   syncClassroomAsync,
   syncGmailAsync,
 } from './google-async.js';
-import { getGoogleAccessToken, getZohoAccessToken, type OAuthHandlerOptions } from './oauth21.js';
+import { getGoogleAccessToken, getMicrosoftAccessToken, getZohoAccessToken, type OAuthHandlerOptions } from './oauth21.js';
 import { listZohoMessagesLiveAsync } from './zoho-async.js';
+import { listMicrosoftCalendarsAsync, listMicrosoftMessagesLiveAsync } from './microsoft-async.js';
 import { scrubKey } from './agent/ai-provider.js';
 import { addActivity } from './runtime.js';
 import type { EdgeEnv } from './types.js';
@@ -91,6 +92,58 @@ export async function syncTenantAsync(
           };
           tasksSvc.importSource(item);
           sourcesAdded++;
+        }
+        const row = store.get<ConnectionView>('edge_connections', account.id);
+        if (row) {
+          store.put(
+            'edge_connections',
+            account.id,
+            { ...row.data, status: 'active', lastSync: clock.iso(), error: undefined },
+            row.version
+          );
+        }
+        syncedAccounts++;
+        continue;
+      }
+
+      if (account.provider === 'microsoft') {
+        const { accessToken, grant } = await getMicrosoftAccessToken(env, tenantId, account.id, budgetedOptions);
+        const caps = new Set(grant.capabilities);
+        if (caps.has('mail.read')) {
+          const listed = await listMicrosoftMessagesLiveAsync({
+            accessToken,
+            limit: 8,
+            fetchImpl: budgetedFetch,
+          });
+          for (const msg of listed.messages) {
+            const safeMsId = `ms_${String(msg.messageId).replace(/[^-A-Za-z0-9_]/g, '_').slice(0, 110)}`;
+            const item: SourceItem = {
+              connectionId: account.id,
+              id: safeMsId,
+              type: 'gmail',
+              title: msg.subject || '(No subject)',
+              text: msg.bodyPreview || msg.subject || '',
+              receivedAt: msg.receivedAt || clock.iso(),
+              updatedAt: msg.receivedAt || clock.iso(),
+              sender: msg.fromAddress || msg.from || undefined,
+              threadId: msg.conversationId || msg.messageId,
+            };
+            tasksSvc.importSource(item);
+            sourcesAdded++;
+          }
+        }
+        if (caps.has('calendar.list') || caps.has('calendar.read') || caps.has('calendar.write')) {
+          const cals = await listMicrosoftCalendarsAsync({
+            accessToken,
+            connectionId: account.id,
+            fetchImpl: budgetedFetch,
+          });
+          for (const cal of cals) {
+            const key = `cal:${account.id}:${ids.hash(cal.id)}`;
+            const existing = store.get<CalendarView>('calendars', key);
+            store.put('calendars', key, cal, existing?.version ?? null);
+            calendarsFound++;
+          }
         }
         const row = store.get<ConnectionView>('edge_connections', account.id);
         if (row) {

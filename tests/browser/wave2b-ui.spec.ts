@@ -395,8 +395,22 @@ test('zohoConnectCardRegionsAndChipBadgeAcrossViewports', async ({ page, context
     await expect(connectLink).toHaveAttribute('href', `/oauth/zoho/link?region=${encodeURIComponent(region)}`);
   }
 
+  // Microsoft / Outlook & M365 connect card (personal + institute Entra ID)
+  const msCard = page.getByTestId('microsoft-connect-card');
+  await expect(msCard).toBeVisible();
+  await expect(msCard).toContainText('Connect Outlook / Microsoft 365');
+  await expect(msCard).toContainText('MICROSOFT_CLIENT_ID');
+  await expect(msCard).toContainText('MICROSOFT_CLIENT_SECRET');
+  const msTenantSelect = page.getByTestId('microsoft-tenant-select');
+  const msConnectLink = page.getByTestId('microsoft-connect-link');
+  for (const tenant of ['common', 'consumers', 'organizations']) {
+    await msTenantSelect.selectOption(tenant);
+    await expect(msConnectLink).toHaveAttribute('href', `/oauth/microsoft/link?tenant=${encodeURIComponent(tenant)}`);
+  }
+
   // Mobile 390x844 overflow check
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(zohoCard).toBeVisible();
+  await expect(msCard).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

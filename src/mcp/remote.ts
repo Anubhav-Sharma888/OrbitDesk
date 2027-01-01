@@ -55,7 +55,7 @@ export {
 };
 
 export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
-export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '5.0.0' };
+export const REMOTE_SERVER_INFO = { name: 'orbitdesk-remote-mcp', version: '5.1.0' };
 const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_BATCH_SIZE = 20;
 const MCP_RATE_LIMIT_MAX = 120;
@@ -103,6 +103,9 @@ const MCP_TOOL_RECORD_KINDS: Record<string, readonly string[] | null> = {
  zoho_list_messages_live: ['edge_connections'],
  zoho_read_message_live: ['edge_connections'],
  zoho_create_draft: ['edge_connections', 'drafts', 'activity'],
+ outlook_list_messages_live: ['edge_connections'],
+ outlook_read_message_live: ['edge_connections'],
+ outlook_create_draft: ['edge_connections', 'drafts', 'activity'],
  classroom_list_live: ['edge_connections'],
  calendar_list_events_live: ['edge_connections'],
  calendar_upsert_event_live: ['edge_connections', 'calendars', 'settings'],
